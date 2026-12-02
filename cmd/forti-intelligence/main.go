@@ -150,9 +150,10 @@ func main() {
 			return
 		}
 	case "http", "streamable-http", "streamable_http":
-		// Web filter lookups and refreshes may run for the refresh timeout;
-		// the HTTP write deadline must not cut their responses short.
-		writeTimeout := max(2*time.Minute, cfg.RefreshTimeoutDuration()+30*time.Second)
+		// Both tool calls and background refresh work may outlast the default
+		// HTTP budget; allow either configured timeout plus response overhead.
+		writeTimeout := max(2*time.Minute,
+			max(cfg.RequestTimeoutDuration(), cfg.RefreshTimeoutDuration())+30*time.Second)
 		// Use a generous shutdown timeout to allow in-flight requests to complete
 		shutdownTimeout := 30 * time.Second
 		if err := runHTTP(ctx, mcpServer, cfg.Server.ListenAddress, cfg.Server.MCPPath, cfg.Server.HTTPBearerToken, writeTimeout, shutdownTimeout, logger, func() map[string]any { return inventoryHealth(store) }, func() bool { return inventoryReady(store) }); err != nil {
