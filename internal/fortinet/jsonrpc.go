@@ -124,7 +124,16 @@ func newTLSHTTPClient(name, caFile string, insecureSkipVerify bool) (*http.Clien
 	}
 	// Deadlines come from the request context. A fixed client timeout would
 	// cut calls short when server.request_timeout is longer than that value.
-	return &http.Client{Transport: transport}, nil
+	return &http.Client{
+		Transport: transport,
+		// Appliance endpoints are configured explicitly. Never replay a login
+		// password or session-bearing JSON body at a redirected URL, including
+		// another path on the same origin. Returning the response lets the
+		// existing HTTP error path report the original 3xx status.
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}, nil
 }
 
 // productName names the appliance in messages and hints.
