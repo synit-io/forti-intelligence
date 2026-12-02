@@ -64,7 +64,7 @@ Both settings are optional and require a syslog target. Start v2.3.1 with your e
 - A least-privilege JSON API administrator per appliance/profile
 - HTTPS access from the MCP host to the configured FortiManager and optional FortiAnalyzer profiles, and DNS access for hostname lookups
 
-The official MCP Go SDK is pinned to v1.8.0, which supports MCP protocol `2026-07-28` and older negotiated versions.
+The official MCP Go SDK is pinned to v1.9.0, which supports MCP protocol `2026-07-28` and older negotiated versions.
 
 Dependency maintenance is configured in [`.github/dependabot.yml`](../.github/dependabot.yml). Dependabot checks daily for Go module updates (including indirect dependencies), Docker image updates, and GitHub Actions updates, including major releases. Keep dependency pins on stable releases: Dependabot excludes prereleases when the current version is stable. Review update pull requests and their CI results before merging.
 
