@@ -132,6 +132,10 @@ func addReadTool[In any](s *Server, name, title, description string, run func(co
 			// Apply request timeout to the tool context to prevent unbounded execution
 			toolCtx, timeoutCancel := context.WithTimeout(ctx, s.config.RequestTimeoutDuration())
 			defer timeoutCancel()
+			if err := s.admit(toolCtx); err != nil {
+				return s.toolError(ctx, req, name, err)
+			}
+			defer s.releaseSlot()
 
 			// Every call logs its duration and where the time went (waiting for
 			// the serial request lane, on the wire, retries, slowest resource),

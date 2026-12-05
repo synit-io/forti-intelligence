@@ -6,6 +6,8 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,6 +25,10 @@ type Config struct {
 	Server   ServerConfig    `yaml:"server"`
 	Profiles []ProfileConfig `yaml:"profiles"`
 	Rating   RatingConfig    `yaml:"rating"`
+	// Defaults is accepted only so existing configurations that define a YAML
+	// anchor at the top level (`defaults: &defaults {...}`) keep loading. Its
+	// content is never applied on its own; merge it explicitly where needed.
+	Defaults map[string]any `yaml:"defaults,omitempty"`
 }
 
 // RatingConfig controls FortiGuard URL ratings for rate_url. The
@@ -152,6 +158,35 @@ func Default() Config {
 	}
 }
 
+var configEnvReference = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
+
+// expandConfigEnv substitutes ${NAME} references with environment values and
+// fails when a referenced variable is unset or empty. Substituting an empty
+// string would otherwise disable a bearer token or blank a password without
+// any indication. A literal "$" that is not followed by "{NAME}" is kept, so
+// passwords containing "$" survive unchanged.
+func expandConfigEnv(contents []byte) ([]byte, error) {
+	var missing []string
+	seen := make(map[string]struct{})
+	expanded := configEnvReference.ReplaceAllFunc(contents, func(match []byte) []byte {
+		name := string(configEnvReference.FindSubmatch(match)[1])
+		value, ok := os.LookupEnv(name)
+		if !ok || value == "" {
+			if _, known := seen[name]; !known {
+				seen[name] = struct{}{}
+				missing = append(missing, name)
+			}
+			return match
+		}
+		return []byte(value)
+	})
+	if len(missing) > 0 {
+		slices.Sort(missing)
+		return nil, fmt.Errorf("environment variable %s is unset or empty; set it or write the value literally", strings.Join(missing, ", "))
+	}
+	return expanded, nil
+}
+
 // tryConfigPath expands ~ and checks if the file exists.
 // Returns the expanded path if readable, empty string otherwise.
 func tryConfigPath(path string) string {
@@ -189,8 +224,13 @@ func Load(path string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("read config %q: %w", path, err)
 	}
-	contents = []byte(os.ExpandEnv(string(contents)))
-	if err := yaml.Unmarshal(contents, &cfg); err != nil {
+	contents, err = expandConfigEnv(contents)
+	if err != nil {
+		return Config{}, fmt.Errorf("expand config %q: %w", path, err)
+	}
+	// Unknown keys fail the load: a misspelt allow-list or token key must not
+	// silently leave the server unrestricted or unauthenticated.
+	if err := yaml.Load(contents, &cfg, yaml.WithKnownFields()); err != nil {
 		return Config{}, fmt.Errorf("parse config %q: %w", path, err)
 	}
 	if err := cfg.normalizeAndValidate(); err != nil {
@@ -215,6 +255,16 @@ func (c *Config) normalizeAndValidate() error {
 	}
 	if !strings.HasPrefix(c.Server.MCPPath, "/") {
 		c.Server.MCPPath = "/" + c.Server.MCPPath
+	}
+	switch strings.Trim(strings.ToLower(c.Server.MCPPath), "/") {
+	case "healthz", "ready", "metrics":
+		return fmt.Errorf("server.mcp_path %q conflicts with the built-in /healthz, /ready and /metrics routes", c.Server.MCPPath)
+	}
+	// Without authentication of some kind any client could choose the identity
+	// recorded for its calls, so the header needs an authenticating proxy or a
+	// required bearer token.
+	if c.Server.Audit.Syslog.UserHeader != "" && !c.Server.HTTPTrustedProxy && strings.TrimSpace(c.Server.HTTPBearerToken) == "" {
+		return fmt.Errorf("server.audit.syslog.user_header requires server.http_trusted_proxy or server.http_bearer_token: an unauthenticated caller could otherwise choose its own audit identity")
 	}
 	if c.Server.RefreshInterval == "" {
 		c.Server.RefreshInterval = defaults.RefreshInterval

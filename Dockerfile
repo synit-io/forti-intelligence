@@ -17,10 +17,10 @@ LABEL org.opencontainers.image.title="Forti Intelligence" \
 COPY --from=build /out/forti-intelligence /forti-intelligence
 COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/doc/forti-intelligence/
 EXPOSE 8080
-# /ready reports whether the first inventory snapshot exists. When
-# FORTI_MCP_HTTP_TOKEN is set, the check sends it as a bearer token.
+# Auto mode reads the probe port and bearer token from the same YAML as
+# the server. Keep the port in YAML aligned with the container command.
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
-    CMD ["/forti-intelligence", "--healthcheck", "http://127.0.0.1:8080/ready"]
+    CMD ["/forti-intelligence", "--healthcheck=auto"]
 ENV FORTI_INTELLIGENCE_CONFIG=/etc/forti-intelligence/config.yaml
 ENTRYPOINT ["/forti-intelligence"]
 CMD ["--transport", "http", "--listen", "0.0.0.0:8080"]

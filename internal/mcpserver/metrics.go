@@ -41,6 +41,7 @@ func (s *Server) Prometheus(health map[string]any) string {
 		fmt.Fprintf(&builder, "# HELP %s %s\n# TYPE %s gauge\n%s %g\n", name, help, name, name, value)
 	}
 	writeGauge("forti_intelligence_up", "Forti Intelligence MCP server is running", 1)
+	fmt.Fprintf(&builder, "# HELP forti_intelligence_http_unauthorized_total HTTP requests rejected by bearer authentication\n# TYPE forti_intelligence_http_unauthorized_total counter\nforti_intelligence_http_unauthorized_total %d\n", RejectedAuthRequests())
 	if health != nil {
 		writeGauge("forti_intelligence_inventory_ready", "1 when an inventory snapshot has been published", boolGauge(health["inventory_ready"]))
 		writeGauge("forti_intelligence_refresh_in_progress", "1 while an inventory refresh is running", boolGauge(health["refresh_in_progress"]))

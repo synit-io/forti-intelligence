@@ -3,10 +3,15 @@ package mcpserver
 import (
 	"context"
 	"crypto/subtle"
+	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -36,6 +41,36 @@ type Server struct {
 	auditTools map[string]struct{}
 	toolMu     sync.Mutex
 	toolStats  map[string]*toolStat
+	// admission bounds how many tool calls execute at once. Each call can hold
+	// a FortiManager lane slot, a response buffer and background work, so an
+	// unbounded number of concurrent calls multiplies appliance load.
+	admission chan struct{}
+}
+
+// maxConcurrentToolCalls is the number of tool calls that may run at once.
+// Further calls wait for a slot until their own request timeout ends.
+const maxConcurrentToolCalls = 16
+
+// admit waits for one of the tool-call slots. A caller that cannot get a slot
+// before its deadline is told the server is busy instead of queueing behind
+// every other call.
+func (s *Server) admit(ctx context.Context) error {
+	if s.admission == nil {
+		return nil
+	}
+	select {
+	case s.admission <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("the server is busy: %d tool calls are already running and this one did not start in time (%v); retry shortly", maxConcurrentToolCalls, ctx.Err())
+	}
+}
+
+func (s *Server) releaseSlot() {
+	if s.admission == nil {
+		return
+	}
+	<-s.admission
 }
 
 func New(app *service.Service, serverConfig config.ServerConfig, logger *slog.Logger) *Server {
@@ -55,6 +90,7 @@ func NewWithAudit(app *service.Service, serverConfig config.ServerConfig, logger
 		logger:     logger,
 		audit:      audit,
 		auditTools: make(map[string]struct{}),
+		admission:  make(chan struct{}, maxConcurrentToolCalls),
 	}
 	server.mcp = mcp.NewServer(&mcp.Implementation{Name: ServerName, Version: ServerVersion}, &mcp.ServerOptions{
 		Logger:       sdkLogger(logger),
@@ -85,20 +121,102 @@ func (s *Server) StreamableHTTPHandler() http.Handler {
 }
 
 // Authorize requires Authorization: Bearer when token is set. The scheme is
-// case-insensitive. An empty token leaves the handler open.
+// case-insensitive. An empty token leaves the handler open. Rejections are
+// counted and logged (rate-limited) so token guessing, a rotated token and a
+// stale client are visible in the diagnostics and in the metrics.
 func Authorize(token string, next http.Handler) http.Handler {
+	return AuthorizeWithLogger(token, slog.Default(), next)
+}
+
+// AuthorizeWithLogger is Authorize with an explicit diagnostics logger.
+func AuthorizeWithLogger(token string, logger *slog.Logger, next http.Handler) http.Handler {
 	configured := strings.TrimSpace(token)
 	if configured == "" || next == nil {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !bearerMatches(r.Header.Get("Authorization"), configured) {
+			rejectedAuthTotal.Add(1)
+			logAuthRejection(logger, r)
 			w.Header().Set("WWW-Authenticate", `Bearer realm="forti-intelligence"`)
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// rejectedAuthTotal counts requests refused by the bearer check.
+var rejectedAuthTotal atomic.Int64
+
+// RejectedAuthRequests reports how many HTTP requests failed authentication.
+func RejectedAuthRequests() int64 { return rejectedAuthTotal.Load() }
+
+const authRejectionLogInterval = 5 * time.Second
+
+var (
+	authLogMu         sync.Mutex
+	authLogLast       time.Time
+	authLogSuppressed int64
+)
+
+// logAuthRejection records a refused request without its credentials. Repeated
+// attempts are summarised instead of writing one line per request.
+func logAuthRejection(logger *slog.Logger, r *http.Request) {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	authLogMu.Lock()
+	now := time.Now()
+	if !authLogLast.IsZero() && now.Sub(authLogLast) < authRejectionLogInterval {
+		authLogSuppressed++
+		authLogMu.Unlock()
+		return
+	}
+	suppressed := authLogSuppressed
+	authLogSuppressed = 0
+	authLogLast = now
+	authLogMu.Unlock()
+	attrs := []any{"remote", r.RemoteAddr, "host", r.Host, "path", r.URL.Path, "authorization_present", r.Header.Get("Authorization") != ""}
+	if suppressed > 0 {
+		attrs = append(attrs, "suppressed_since_last", suppressed)
+	}
+	logger.Warn("MCP request rejected: invalid or missing bearer token", attrs...)
+}
+
+// GuardLoopbackHost rejects requests that reach a loopback listener with a
+// non-loopback Host header. The MCP Streamable HTTP handler applies the same
+// DNS-rebinding check to /mcp; the operational routes need it as well.
+func GuardLoopbackHost(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if local, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok && local != nil {
+			host, _, err := net.SplitHostPort(local.String())
+			if err == nil && isLoopbackName(host) && !isLoopbackName(requestHostname(r.Host)) {
+				http.Error(w, "Forbidden: invalid Host header "+strconv.Quote(r.Host), http.StatusForbidden)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func requestHostname(host string) string {
+	if name, _, err := net.SplitHostPort(host); err == nil {
+		return name
+	}
+	return strings.Trim(host, "[]")
+}
+
+func isLoopbackName(host string) bool {
+	name := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if name == "" {
+		return false
+	}
+	if name == "localhost" {
+		return true
+	}
+	address, err := netip.ParseAddr(strings.Trim(name, "[]"))
+	return err == nil && address.Unmap().IsLoopback()
 }
 
 func bearerMatches(header, configured string) bool {

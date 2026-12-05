@@ -3,8 +3,11 @@ server:
   mcp_path: "/mcp"
   # Required for HTTP deployments exposed beyond localhost unless a trusted
   # reverse proxy authenticates every request. Optional for stdio/local use.
-  http_bearer_token: "${FORTI_MCP_HTTP_TOKEN}"
-  # Set only when a trusted reverse proxy authenticates every request.
+  # Uncomment for bearer authentication and set FORTI_MCP_HTTP_TOKEN.
+  # http_bearer_token: "${FORTI_MCP_HTTP_TOKEN}"
+  # Set only when a trusted reverse proxy authenticates every request. The
+  # audit user header below is read only when this is true or a bearer token is
+  # set: an unauthenticated caller must not choose its own audit identity.
   # http_trusted_proxy: true
   # By default, audit JSON goes to stdout for HTTP and stderr for stdio.
   # Uncomment to also forward audit records to a syslog collector.
@@ -12,7 +15,7 @@ server:
   #   syslog:
   #     target: "tls://logs.example.net:6514"
   #     ca_file: "/etc/forti-intelligence/syslog-ca.pem"  # optional private CA
-  #     user_header: "X-Authenticated-User"  # header overwritten by your authenticating proxy
+  #     user_header: "X-Authenticated-User"  # requires http_trusted_proxy or http_bearer_token
   #     system_id: "forti-prod-eu1"          # stable name for this MCP service
   #     suppress_http_stdout: true  # HTTP: use syslog, with stderr on send failure
   refresh_interval: "1h"

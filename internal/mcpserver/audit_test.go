@@ -46,16 +46,16 @@ func TestAuditRecordsDispatchedMCPActions(t *testing.T) {
 	seen := make(map[string]bool)
 	for _, tc := range []struct {
 		name, method, params, tool, outcome string
-		handled                             bool
+		handled, unregistered               bool
 	}{
-		{"list", "tools/list", "{}", "", "ok", false},
-		{"refresh", "tools/call", `{"name":"refresh_inventory","arguments":{}}`, "refresh_inventory", "ok", true},
-		{"success", "tools/call", `{"name":"audit_probe","arguments":{"value":"test-private-argument"}}`, "audit_probe", "ok", true},
-		{"unknown", "tools/call", `{"name":"test-private-tool","arguments":{}}`, "", "error", false},
-		{"disabled", "tools/call", `{"name":"rate_url","arguments":{}}`, "", "error", false},
-		{"invalid arguments", "tools/call", `{"name":"audit_probe","arguments":{"value":123}}`, "audit_probe", "error", false},
-		{"handler error", "tools/call", `{"name":"audit_probe","arguments":{"value":"fail"}}`, "audit_probe", "error", true},
-		{"recovered panic", "tools/call", `{"name":"audit_probe","arguments":{"value":"panic"}}`, "audit_probe", "error", true},
+		{"list", "tools/list", "{}", "", "ok", false, false},
+		{"refresh", "tools/call", `{"name":"refresh_inventory","arguments":{}}`, "refresh_inventory", "ok", true, false},
+		{"success", "tools/call", `{"name":"audit_probe","arguments":{"value":"test-private-argument"}}`, "audit_probe", "ok", true, false},
+		{"unknown", "tools/call", `{"name":"unknown-tool","arguments":{}}`, "unknown-tool", "error", false, true},
+		{"disabled", "tools/call", `{"name":"rate_url","arguments":{}}`, "rate_url", "error", false, true},
+		{"invalid arguments", "tools/call", `{"name":"audit_probe","arguments":{"value":123}}`, "audit_probe", "error", false, false},
+		{"handler error", "tools/call", `{"name":"audit_probe","arguments":{"value":"fail"}}`, "audit_probe", "error", true, false},
+		{"recovered panic", "tools/call", `{"name":"audit_probe","arguments":{"value":"panic"}}`, "audit_probe", "error", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			local.Reset()
@@ -81,13 +81,14 @@ func TestAuditRecordsDispatchedMCPActions(t *testing.T) {
 				t.Fatalf("unexpected MCP response: %s", response.Body)
 			}
 			var event struct {
-				Timestamp  time.Time
-				ID         string `json:"audit_id"`
-				Transport  string
-				Method     string
-				Tool       string
-				Outcome    string
-				DurationMS *int64 `json:"duration_ms"`
+				Timestamp        time.Time
+				ID               string `json:"audit_id"`
+				Transport        string
+				Method           string
+				Tool             string
+				ToolUnregistered bool `json:"tool_unregistered"`
+				Outcome          string
+				DurationMS       *int64 `json:"duration_ms"`
 			}
 			decoder := json.NewDecoder(bytes.NewReader(local.Bytes()))
 			decoder.DisallowUnknownFields()
@@ -98,7 +99,7 @@ func TestAuditRecordsDispatchedMCPActions(t *testing.T) {
 				t.Fatalf("expected one safe JSON line, got %q", &local)
 			}
 			if event.ID == "" || seen[event.ID] || event.Timestamp.IsZero() || event.Timestamp.Location() != time.UTC ||
-				event.Transport != "http" || event.Method != tc.method || event.Tool != tc.tool || event.Outcome != tc.outcome ||
+				event.Transport != "http" || event.Method != tc.method || event.Tool != tc.tool || event.ToolUnregistered != tc.unregistered || event.Outcome != tc.outcome ||
 				event.DurationMS == nil || *event.DurationMS < 0 {
 				t.Fatalf("unexpected audit record %s", &local)
 			}
@@ -131,7 +132,7 @@ func TestHTTPAuditSyslogIdentity(t *testing.T) {
 	cfg.Server.HTTPBearerToken = "test-private-token"
 	audit, err := NewAuditLog(&local, config.AuditSyslogConfig{
 		Target: "tcp://" + collector.Addr().String(), UserHeader: "x-audit-user", SystemID: "mcp-1",
-	}, logger)
+	}, logger, WithTrustedAuditUser(true))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,5 +222,23 @@ func TestHTTPAuditSyslogIdentity(t *testing.T) {
 				t.Fatalf("local audit differs from base record: %s", &local)
 			}
 		})
+	}
+}
+
+func TestAuditUserRequiresTrustedProxy(t *testing.T) {
+	settings := config.AuditSyslogConfig{Target: "tcp://127.0.0.1:514", UserHeader: "X-Audit-User"}
+	untrusted, err := NewAuditLog(io.Discard, settings, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trusted, err := NewAuditLog(io.Discard, settings, nil, WithTrustedAuditUser(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := untrusted.auditUser([]string{"alice"}); got != "" {
+		t.Fatalf("untrusted listener recorded user %q", got)
+	}
+	if got := trusted.auditUser([]string{"alice"}); got != "alice" {
+		t.Fatalf("trusted listener recorded user %q, want alice", got)
 	}
 }

@@ -24,13 +24,16 @@ import (
 )
 
 type auditEvent struct {
-	Timestamp  time.Time `json:"timestamp"`
-	ID         string    `json:"audit_id"`
-	Transport  string    `json:"transport"`
-	Method     string    `json:"method"`
-	Tool       string    `json:"tool,omitempty"`
-	Outcome    string    `json:"outcome"`
-	DurationMS int64     `json:"duration_ms"`
+	Timestamp time.Time `json:"timestamp"`
+	ID        string    `json:"audit_id"`
+	Transport string    `json:"transport"`
+	Method    string    `json:"method"`
+	Tool      string    `json:"tool,omitempty"`
+	// UnregisteredTool marks a call to a tool that is disabled by configuration
+	// or does not exist, so an administrator can see which name was requested.
+	UnregisteredTool bool   `json:"tool_unregistered,omitempty"`
+	Outcome          string `json:"outcome"`
+	DurationMS       int64  `json:"duration_ms"`
 
 	user        string
 	httpLocalIP netip.Addr
@@ -58,14 +61,17 @@ func (s *Server) auditRequests(next mcp.MethodHandler) mcp.MethodHandler {
 			if syslog := s.audit.syslog; syslog != nil {
 				addr, _ := ctx.Value(http.LocalAddrContextKey).(net.Addr)
 				event.httpLocalIP = auditSocketIP(addr)
-				if syslog.userHeader != "" {
-					event.user = auditHeaderUser(extra.Header[syslog.userHeader])
-				}
+				// The user header is only trustworthy when an authenticating
+				// proxy sets it; configuration requires http_trusted_proxy then.
+				event.user = s.audit.auditUser(extra.Header[syslog.userHeader])
 			}
 		}
 		if call, ok := req.(*mcp.CallToolRequest); ok && call.Params != nil {
-			if _, registered := s.auditTools[call.Params.Name]; registered {
-				event.Tool = call.Params.Name
+			if name := auditToolName(call.Params.Name); name != "" {
+				event.Tool = name
+				if _, registered := s.auditTools[name]; !registered {
+					event.UnregisteredTool = true
+				}
 			}
 		}
 		result, err := next(context.WithValue(ctx, auditIDKey{}, event.ID), method, req)
@@ -78,6 +84,27 @@ func (s *Server) auditRequests(next mcp.MethodHandler) mcp.MethodHandler {
 		s.audit.write(event)
 		return result, err
 	}
+}
+
+// auditUser returns the configured identity header value only when forwarding
+// is enabled, a header is configured, and the listener authenticates its
+// callers. Otherwise any caller could choose its own audit identity.
+func (a *AuditLog) auditUser(values []string) string {
+	if a == nil || a.syslog == nil || a.syslog.userHeader == "" || !a.trustedProxy {
+		return ""
+	}
+	return auditHeaderUser(values)
+}
+
+// auditToolName bounds and sanitises a requested tool name so a caller cannot
+// write control characters into the audit record.
+func auditToolName(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" || len(name) > 128 || !utf8.ValidString(name) ||
+		strings.ContainsFunc(name, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		return ""
+	}
+	return name
 }
 
 func auditHeaderUser(values []string) string {
@@ -100,12 +127,30 @@ type AuditLog struct {
 	logger             *slog.Logger
 	syslog             *auditSyslog
 	suppressHTTPStdout bool
+	trustedProxy       bool
+	failureMu          sync.Mutex
+	lastFailureLog     time.Time
 }
+
+// AuditOption adjusts an AuditLog at construction.
+type AuditOption func(*AuditLog)
+
+// WithTrustedAuditUser marks the listener as authenticating its callers (an
+// authenticating reverse proxy or a required bearer token). Only then is the
+// configured audit user header trusted; otherwise a caller could choose its own
+// audit identity.
+func WithTrustedAuditUser(trusted bool) AuditOption {
+	return func(a *AuditLog) { a.trustedProxy = trusted }
+}
+
+// auditFailureLogInterval rate-limits "forwarding failed" lines so a sustained
+// collector outage does not write one warning per request.
+const auditFailureLogInterval = 30 * time.Second
 
 // NewAuditLog validates syslog settings. It connects on the first event.
 // A nil output selects stdout for HTTP and stderr for stdio.
 // When HTTP stdout is suppressed, forwarding failures fall back to stderr.
-func NewAuditLog(output io.Writer, settings config.AuditSyslogConfig, logger *slog.Logger) (*AuditLog, error) {
+func NewAuditLog(output io.Writer, settings config.AuditSyslogConfig, logger *slog.Logger, opts ...AuditOption) (*AuditLog, error) {
 	address, tlsConfig, err := settings.Endpoint()
 	if err != nil {
 		return nil, err
@@ -114,6 +159,9 @@ func NewAuditLog(output io.Writer, settings config.AuditSyslogConfig, logger *sl
 		logger = slog.Default()
 	}
 	audit := &AuditLog{output: output, logger: logger, suppressHTTPStdout: settings.SuppressHTTPStdout}
+	for _, opt := range opts {
+		opt(audit)
+	}
 	if address != "" {
 		audit.syslog = &auditSyslog{
 			address: address, tlsConfig: tlsConfig, gate: make(chan struct{}, 1),
@@ -150,9 +198,22 @@ func (a *AuditLog) write(event auditEvent) {
 			} else if err == errAuditSyslogClosed {
 				return
 			}
-			a.logger.Warn("MCP audit syslog forwarding failed", "audit_id", event.ID, "error", err)
+			a.logForwardFailure(event.ID, err)
 		}
 	}
+}
+
+// logForwardFailure reports a forwarding error at most once per interval.
+func (a *AuditLog) logForwardFailure(id string, err error) {
+	a.failureMu.Lock()
+	now := time.Now()
+	if !a.lastFailureLog.IsZero() && now.Sub(a.lastFailureLog) < auditFailureLogInterval {
+		a.failureMu.Unlock()
+		return
+	}
+	a.lastFailureLog = now
+	a.failureMu.Unlock()
+	a.logger.Warn("MCP audit syslog forwarding failed", "audit_id", id, "error", err)
 }
 
 func (a *AuditLog) marshal(id string, event any) []byte {

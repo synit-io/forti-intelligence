@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -36,7 +38,7 @@ func TestInventoryHealthReportsReadiness(t *testing.T) {
 func TestReadyStaysJSONAndAuthenticated(t *testing.T) {
 	store := inventory.NewStore(map[string]fortinet.Manager{}, 0, 1)
 	mcp := &mcpserver.Server{}
-	mux := newHTTPMux(http.NotFoundHandler(), "/mcp", "secret", mcp, func() map[string]any {
+	mux := newHTTPMux(http.NotFoundHandler(), "/mcp", "secret", nil, mcp, func() map[string]any {
 		return inventoryHealth(store)
 	}, func() bool { return inventoryReady(store) })
 
@@ -100,7 +102,7 @@ func TestRunHealthcheck(t *testing.T) {
 	}))
 	defer open.Close()
 	t.Setenv("FORTI_MCP_HTTP_TOKEN", "")
-	if code := runHealthcheck(open.URL); code != 0 {
+	if code := runHealthcheck(open.URL, "", ""); code != 0 {
 		t.Fatalf("open probe = %d", code)
 	}
 
@@ -113,23 +115,23 @@ func TestRunHealthcheck(t *testing.T) {
 	}))
 	defer guarded.Close()
 	t.Setenv("FORTI_MCP_HTTP_TOKEN", "secret")
-	if code := runHealthcheck(guarded.URL); code != 0 {
+	if code := runHealthcheck(guarded.URL, "", ""); code != 0 {
 		t.Fatalf("authorized probe = %d", code)
 	}
 	t.Setenv("FORTI_MCP_HTTP_TOKEN", "wrong")
-	if code := runHealthcheck(guarded.URL); code == 0 {
+	if code := runHealthcheck(guarded.URL, "", ""); code == 0 {
 		t.Fatal("wrong token was accepted")
 	}
-	if code := runHealthcheck("http://127.0.0.1:1/"); code == 0 {
+	if code := runHealthcheck("http://127.0.0.1:1/", "", ""); code == 0 {
 		t.Fatal("unreachable probe succeeded")
 	}
-	if code := runHealthcheck("://bad"); code == 0 {
+	if code := runHealthcheck("://bad", "", ""); code == 0 {
 		t.Fatal("invalid URL succeeded")
 	}
 }
 
 func TestOperationalRoutesStayOpenWithoutToken(t *testing.T) {
-	mux := newHTTPMux(http.NotFoundHandler(), "/mcp", "", &mcpserver.Server{}, func() map[string]any {
+	mux := newHTTPMux(http.NotFoundHandler(), "/mcp", "", nil, &mcpserver.Server{}, func() map[string]any {
 		return map[string]any{"inventory_ready": false}
 	}, func() bool { return false })
 	response := httptest.NewRecorder()
@@ -137,5 +139,33 @@ func TestOperationalRoutesStayOpenWithoutToken(t *testing.T) {
 	if response.Code != http.StatusOK {
 		body, _ := io.ReadAll(response.Body)
 		t.Fatalf("healthz = %d %s", response.Code, body)
+	}
+}
+
+func TestHealthcheckUsesConfiguredTokenOnlyForAuto(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("server:\n  listen_address: \"0.0.0.0:9443\"\n  http_bearer_token: \"config-token\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FORTI_INTELLIGENCE_CONFIG", filepath.Join(t.TempDir(), "missing.yaml"))
+	t.Setenv("FORTI_MCP_HTTP_TOKEN", "")
+	target, token, err := healthcheckTarget("auto", path, "")
+	if err != nil || target != "http://127.0.0.1:9443/ready" || token != "config-token" {
+		t.Fatalf("auto probe = %q, %q, %v", target, token, err)
+	}
+
+	t.Setenv("FORTI_MCP_HTTP_TOKEN", "env-token")
+	target, token, err = healthcheckTarget("AUTO", path, "[::1]:8081")
+	if err != nil || target != "http://[::1]:8081/ready" || token != "config-token" {
+		t.Fatalf("overridden auto probe = %q, %q, %v", target, token, err)
+	}
+
+	const explicitURL = "http://mcp.example:8080/healthz"
+	for _, envToken := range []string{"env-token", ""} {
+		t.Setenv("FORTI_MCP_HTTP_TOKEN", envToken)
+		target, token, err = healthcheckTarget(explicitURL, path, "")
+		if err != nil || target != explicitURL || token != envToken {
+			t.Fatalf("explicit probe = %q, %q, %v", target, token, err)
+		}
 	}
 }

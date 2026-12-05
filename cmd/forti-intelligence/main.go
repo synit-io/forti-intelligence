@@ -35,7 +35,7 @@ func main() {
 	debug := flag.Bool("debug", false, "Enable debug-level logging")
 	logJSON := flag.Bool("log-json", false, "Write logs as JSON. FORTI_INTELLIGENCE_LOG_JSON=1 does the same.")
 	versionFlag := flag.Bool("version", false, "Print version and exit")
-	healthcheck := flag.String("healthcheck", "", "GET this URL and exit 0 only when it returns HTTP 200. Sends Authorization: Bearer from FORTI_MCP_HTTP_TOKEN when that variable is set.")
+	healthcheck := flag.String("healthcheck", "", "Exit 0 only on HTTP 200. Use \"auto\" to probe with the server configuration, or pass a URL to use FORTI_MCP_HTTP_TOKEN.")
 	flag.Parse()
 
 	if *versionFlag {
@@ -43,7 +43,7 @@ func main() {
 		os.Exit(0)
 	}
 	if strings.TrimSpace(*healthcheck) != "" {
-		os.Exit(runHealthcheck(*healthcheck))
+		os.Exit(runHealthcheck(*healthcheck, *configPath, *listen))
 	}
 
 	// Determine log level
@@ -75,7 +75,8 @@ func main() {
 		logger.Error("configuration failed", "error", err)
 		os.Exit(2)
 	}
-	audit, err := mcpserver.NewAuditLog(nil, cfg.Server.Audit.Syslog, logger)
+	audit, err := mcpserver.NewAuditLog(nil, cfg.Server.Audit.Syslog, logger,
+		mcpserver.WithTrustedAuditUser(cfg.Server.HTTPTrustedProxy || strings.TrimSpace(cfg.Server.HTTPBearerToken) != ""))
 	if err != nil {
 		logger.Error("configuration failed", "error", err)
 		os.Exit(2)
@@ -133,12 +134,28 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// A second signal exits at once. Shutdown waits for background work, and an
+	// operator who sends a second SIGTERM should not have to wait for it.
+	go func() {
+		<-ctx.Done()
+		force := make(chan os.Signal, 1)
+		signal.Notify(force, os.Interrupt, syscall.SIGTERM)
+		defer signal.Stop(force)
+		select {
+		case <-force:
+			logger.Warn("second shutdown signal received; exiting without waiting for background work")
+			os.Exit(130)
+		case <-time.After(90 * time.Second):
+		}
+	}()
 	// Inventory loads in the background so the MCP transport answers at once;
 	// tools report "still loading" until the first snapshot is published.
 	store.Start(ctx)
-	// Stop the refresh loop first, then wait for refresh_inventory and web
-	// filter loads, then close clients. Defers run in reverse order.
+	// Stop the refresh loop first, cancel detached work, then wait for
+	// refresh_inventory and web filter loads, then close clients. Defers run in
+	// reverse order.
 	defer app.WaitBackground()
+	defer app.Shutdown()
 	defer store.Stop()
 	logger.Info("inventory refresh started in background", "refresh_interval", cfg.RefreshIntervalDuration(), "refresh_timeout", cfg.RefreshTimeoutDuration())
 
@@ -246,10 +263,11 @@ func buildClients(cfg config.Config, logger *slog.Logger) (map[string]fortinet.M
 // healthManagers lets /healthz report per-profile transient denials.
 var healthManagers map[string]fortinet.Manager
 
-// inventoryReady is true once the first snapshot has been published. A later
-// refresh keeps serving that snapshot, so the process stays ready.
+// inventoryReady is true once a refresh published inventory that a tool can
+// use. A later refresh keeps serving that snapshot, so the process stays ready;
+// a first refresh that produced only errors is not ready.
 func inventoryReady(store *inventory.Store) bool {
-	return store.HasSnapshot()
+	return store.Usable()
 }
 
 // inventoryHealth summarizes inventory readiness for /healthz. The endpoint
@@ -264,7 +282,7 @@ func inventoryHealth(store *inventory.Store) map[string]any {
 		}
 	}
 	health := map[string]any{
-		"inventory_ready":     !snapshot.GeneratedAt.IsZero(),
+		"inventory_ready":     snapshot.Usable(),
 		"refresh_in_progress": snapshot.RefreshInProgress,
 		"devices":             len(snapshot.Devices),
 		"unavailable_devices": len(snapshot.UnavailableDevices),
@@ -291,7 +309,7 @@ func inventoryHealth(store *inventory.Store) map[string]any {
 }
 
 func runHTTP(ctx context.Context, mcpServer *mcpserver.Server, address, mcpPath, bearerToken string, writeTimeout, shutdownTimeout time.Duration, logger *slog.Logger, health func() map[string]any, ready func() bool) error {
-	mux := newHTTPMux(mcpServer.StreamableHTTPHandler(), mcpPath, bearerToken, mcpServer, health, ready)
+	mux := newHTTPMux(mcpServer.StreamableHTTPHandler(), mcpPath, bearerToken, logger, mcpServer, health, ready)
 	server := &http.Server{
 		Addr:              address,
 		Handler:           mux,
@@ -330,18 +348,18 @@ func runHTTP(ctx context.Context, mcpServer *mcpserver.Server, address, mcpPath,
 // newHTTPMux serves MCP and the operational routes. When bearerToken is set,
 // /healthz, /ready, and /metrics require it. The MCP handler authenticates
 // itself, including when the token is empty.
-func newHTTPMux(mcpHandler http.Handler, mcpPath, bearerToken string, mcp *mcpserver.Server, health func() map[string]any, ready func() bool) http.Handler {
+func newHTTPMux(mcpHandler http.Handler, mcpPath, bearerToken string, logger *slog.Logger, mcp *mcpserver.Server, health func() map[string]any, ready func() bool) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle(mcpPath, mcpHandler)
-	mux.Handle("/healthz", mcpserver.Authorize(bearerToken, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	mux.Handle("/healthz", mcpserver.GuardLoopbackHost(mcpserver.AuthorizeWithLogger(bearerToken, logger, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		body := map[string]any{"ok": true, "time": time.Now().UTC()}
 		if health != nil {
 			maps.Copy(body, health())
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(body)
-	})))
-	mux.Handle("/ready", mcpserver.Authorize(bearerToken, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	}))))
+	mux.Handle("/ready", mcpserver.GuardLoopbackHost(mcpserver.AuthorizeWithLogger(bearerToken, logger, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if ready != nil && !ready() {
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -349,8 +367,8 @@ func newHTTPMux(mcpHandler http.Handler, mcpPath, bearerToken string, mcp *mcpse
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]bool{"ready": true})
-	})))
-	mux.Handle("/metrics", mcpserver.Authorize(bearerToken, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	}))))
+	mux.Handle("/metrics", mcpserver.GuardLoopbackHost(mcpserver.AuthorizeWithLogger(bearerToken, logger, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		var snapshot map[string]any
 		if health != nil {
@@ -360,8 +378,34 @@ func newHTTPMux(mcpHandler http.Handler, mcpPath, bearerToken string, mcp *mcpse
 			return
 		}
 		_, _ = io.WriteString(w, mcp.Prometheus(snapshot))
-	})))
+	}))))
 	return mux
+}
+
+// healthcheckTarget uses the server configuration only for the automatic
+// probe. An explicit URL accepts only a token supplied in the environment.
+func healthcheckTarget(rawURL, configPath, listen string) (target, token string, err error) {
+	raw := strings.TrimSpace(rawURL)
+	if raw != "" && !strings.EqualFold(raw, "auto") {
+		return raw, strings.TrimSpace(os.Getenv("FORTI_MCP_HTTP_TOKEN")), nil
+	}
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		return "", "", err
+	}
+	if listen != "" {
+		cfg.Server.ListenAddress = listen
+	}
+	address := strings.TrimSpace(cfg.Server.ListenAddress)
+	host, port, splitErr := net.SplitHostPort(address)
+	if splitErr != nil || port == "" {
+		return "", "", fmt.Errorf("invalid healthcheck listen address %q", address)
+	}
+	switch host {
+	case "", "0.0.0.0", "::", "[::]":
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port) + "/ready", strings.TrimSpace(cfg.Server.HTTPBearerToken), nil
 }
 
 func logJSONRequested() bool {
@@ -374,19 +418,29 @@ func logJSONRequested() bool {
 }
 
 // runHealthcheck is the process probe used by the container HEALTHCHECK.
-// Distroless has no shell or wget. Exit 0 only on HTTP 200.
-func runHealthcheck(rawURL string) int {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+// Distroless has no shell or wget. Exit 0 only on HTTP 200. The bearer token
+// and, for "auto", the probe address come from the same configuration the
+// server uses, so a token written in YAML does not make the probe fail.
+func runHealthcheck(rawURL, configPath, listen string) int {
+	target, token, err := healthcheckTarget(rawURL, configPath, listen)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "healthcheck: %v\n", err)
 		return 1
 	}
-	if token := strings.TrimSpace(os.Getenv("FORTI_MCP_HTTP_TOKEN")); token != "" {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "healthcheck: %v\n", err)
+		return 1
+	}
+	if token != "" {
 		request.Header.Set("Authorization", "Bearer "+token)
 	}
-	client := &http.Client{Timeout: 8 * time.Second}
+	client := &http.Client{
+		Timeout:       8 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	response, err := client.Do(request)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "healthcheck: %v\n", err)

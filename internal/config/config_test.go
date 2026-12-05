@@ -107,9 +107,11 @@ func TestAuditSyslogIdentityConfiguration(t *testing.T) {
 	const target = "tcp://logs.example.net:514"
 	for _, tc := range []struct {
 		name, target, userHeader, systemID, wantError string
+		trustedProxy                                  bool
 	}{
 		{name: "both omitted"},
-		{name: "both configured", target: target, userHeader: "x-Audit-User_1", systemID: strings.Repeat("é", 64)},
+		{name: "both configured", target: target, userHeader: "x-Audit-User_1", systemID: strings.Repeat("é", 64), trustedProxy: true},
+		{name: "user header without trusted proxy", target: target, userHeader: "X-Audit-User", wantError: "user_header requires server.http_trusted_proxy"},
 		{name: "user header needs a target", userHeader: "X-Audit-User", wantError: "user_header requires server.audit.syslog.target"},
 		{name: "system ID needs a target", target: " ", systemID: "mcp-1", wantError: "system_id requires server.audit.syslog.target"},
 		{name: "header with spaces", target: target, userHeader: "X Audit User", wantError: "valid HTTP header field name"},
@@ -122,8 +124,12 @@ func TestAuditSyslogIdentityConfiguration(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "audit.yaml")
-			contents := fmt.Sprintf("server:\n  audit:\n    syslog:\n      target: %q\n      user_header: %q\n      system_id: %q\n",
-				tc.target, tc.userHeader, tc.systemID)
+			trustedProxy := ""
+			if tc.trustedProxy {
+				trustedProxy = "  http_trusted_proxy: true\n"
+			}
+			contents := fmt.Sprintf("server:\n%s  audit:\n    syslog:\n      target: %q\n      user_header: %q\n      system_id: %q\n",
+				trustedProxy, tc.target, tc.userHeader, tc.systemID)
 			if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -316,5 +322,46 @@ func TestToolConfiguration(t *testing.T) {
 				t.Fatal("inventory_status must stay enabled")
 			}
 		})
+	}
+}
+
+// B4: only ${NAME} is a reference. A bare "$" in a password survives, and an
+// unset or empty variable fails the load instead of blanking a credential.
+func TestExpandConfigEnvReferences(t *testing.T) {
+	t.Setenv("FORTI_TEST_VALUE", "resolved")
+	t.Setenv("FORTI_TEST_EMPTY", "")
+	expanded, err := expandConfigEnv([]byte("a: ${FORTI_TEST_VALUE}\nb: pa$$word\nc: $HOME\nd: 100$\n"))
+	if err != nil {
+		t.Fatalf("expandConfigEnv() error = %v", err)
+	}
+	if want := "a: resolved\nb: pa$$word\nc: $HOME\nd: 100$\n"; string(expanded) != want {
+		t.Fatalf("expandConfigEnv() = %q, want %q", expanded, want)
+	}
+	for _, name := range []string{"FORTI_TEST_UNSET", "FORTI_TEST_EMPTY"} {
+		if _, err := expandConfigEnv([]byte("token: ${" + name + "}")); err == nil || !strings.Contains(err.Error(), name) {
+			t.Fatalf("expandConfigEnv(unset %s) error = %v, want a missing-variable error", name, err)
+		}
+	}
+	os.Unsetenv("FORTI_TEST_VALUE")
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("server:\n  http_bearer_token: \"${FORTI_TEST_VALUE}\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "FORTI_TEST_VALUE") {
+		t.Fatalf("Load() with an unset reference error = %v, want it to name the variable", err)
+	}
+}
+
+// B3: a path that shadows a built-in endpoint would make one of the two
+// handlers unreachable, so the configuration is rejected.
+func TestLoadRejectsReservedMCPPath(t *testing.T) {
+	for _, path := range []string{"/healthz", "/ready/", "/metrics"} {
+		file := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(file, []byte("server:\n  mcp_path: "+path+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(file); err == nil || !strings.Contains(err.Error(), "conflicts") {
+			t.Fatalf("Load(mcp_path %s) error = %v, want a conflict error", path, err)
+		}
 	}
 }
