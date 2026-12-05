@@ -12,7 +12,9 @@ import (
 func dataFromResult(result any) any {
 	switch typed := result.(type) {
 	case map[string]any:
-		if data := field(typed, "data", "payload", "records", "results", "items"); data != nil {
+		// response is the object a FortiManager proxy answer wraps a managed
+		// FortiGate's REST answer in.
+		if data := field(typed, "data", "payload", "records", "results", "items", "response"); data != nil {
 			return dataFromResult(data)
 		}
 		return typed

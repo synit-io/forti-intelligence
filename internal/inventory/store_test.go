@@ -39,6 +39,36 @@ func TestADOMLevelFailureStillMarksProfileStale(t *testing.T) {
 	if len(snapshot.Profiles) != 1 || !snapshot.Profiles[0].Stale || snapshot.Profiles[0].Error == "" {
 		t.Fatalf("profiles = %#v, want stale profile after package read failure", snapshot.Profiles)
 	}
+	if !store.Usable() {
+		t.Fatal("package read failure hid available device inventory")
+	}
+}
+
+func TestFailedGroupMemberReadRetainsMembership(t *testing.T) {
+	manager := &groupRefreshManager{group: fortinet.DeviceGroup{
+		Name: "branches", Members: []fortinet.PackageMember{{Device: "fgt-1"}},
+	}}
+	store := NewStore(map[string]fortinet.Manager{"fmg": manager}, 0, 1)
+	store.Refresh(context.Background())
+	manager.group.Members = nil
+	manager.group.MemberError = "group members unavailable"
+
+	snapshot := store.Refresh(context.Background())
+	if len(snapshot.Devices) != 1 || !reflect.DeepEqual(snapshot.Devices[0].Groups, []string{"branches"}) {
+		t.Fatalf("devices = %#v, want last successful membership", snapshot.Devices)
+	}
+	if len(snapshot.Errors) != 1 || snapshot.Errors[0].Stage != "list_device_groups" || !snapshot.Profiles[0].Stale {
+		t.Fatalf("errors = %#v, profiles = %#v", snapshot.Errors, snapshot.Profiles)
+	}
+}
+
+type groupRefreshManager struct {
+	refreshTestManager
+	group fortinet.DeviceGroup
+}
+
+func (m *groupRefreshManager) ListDeviceGroups(context.Context, string) ([]fortinet.DeviceGroup, error) {
+	return []fortinet.DeviceGroup{m.group}, nil
 }
 
 type adomLevelFailureManager struct {
@@ -58,6 +88,9 @@ func TestRefreshLogsUnderlyingApplianceError(t *testing.T) {
 	snapshot := store.Refresh(context.Background())
 	if len(snapshot.Errors) != 1 || snapshot.Errors[0].Stage != "list_adoms" {
 		t.Fatalf("errors = %#v, want list_adoms error", snapshot.Errors)
+	}
+	if store.Usable() {
+		t.Fatal("snapshot with only a failed profile reported ready")
 	}
 	output := logs.String()
 	for _, want := range []string{"inventory refresh stage failed", "profile=fmg", "stage=list_adoms", "code -11", "No permission for the resource"} {

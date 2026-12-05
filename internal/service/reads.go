@@ -205,6 +205,9 @@ func (s *Service) readPolicyTables(ctx context.Context, manager fortinet.Manager
 			reads[table] = read
 		}
 	}
+	// The package oid comes from the inventory snapshot, which takes the
+	// store's lock; read it before cacheMu so the two locks are never nested.
+	packageOID := s.packageOID(manager.Name(), adom, pkg)
 	now := time.Now()
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
@@ -224,7 +227,7 @@ func (s *Service) readPolicyTables(ctx context.Context, manager fortinet.Manager
 			read = fortinet.PolicyTableRead{}
 			reads[table] = read
 		}
-		s.policyCache[policyTableKey(manager.Name(), adom, pkg, table)] = policyCacheEntry{created: now, inventoryAt: snapshotAt, packageOID: s.packageOID(manager.Name(), adom, pkg), policies: read.Policies}
+		s.policyCache[policyTableKey(manager.Name(), adom, pkg, table)] = policyCacheEntry{created: now, inventoryAt: snapshotAt, packageOID: packageOID, policies: read.Policies}
 	}
 	return reads
 }

@@ -20,6 +20,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/synit-io/forti-intelligence/internal/config"
 )
@@ -162,6 +163,14 @@ func (c *rpcClient) setSession(session string) {
 
 func (c *rpcClient) clearSession() {
 	c.setSession("")
+}
+
+func (c *rpcClient) invalidateSession(session string) {
+	c.sessionMu.Lock()
+	defer c.sessionMu.Unlock()
+	if c.session == session {
+		c.session = ""
+	}
 }
 
 const (
@@ -359,9 +368,7 @@ func (c *rpcClient) callOnce(ctx context.Context, method string, params []map[st
 			return result, nil
 		}
 		if attempt == 0 && c.profile.APIKey == "" && isSessionError(err) {
-			if session == "" || c.currentSession() == session {
-				c.clearSession()
-			}
+			c.invalidateSession(session)
 			continue
 		}
 		return nil, err
@@ -370,33 +377,38 @@ func (c *rpcClient) callOnce(ctx context.Context, method string, params []map[st
 }
 
 func (c *rpcClient) ensureSession(ctx context.Context) error {
-	c.loginMu.Lock()
-	defer c.loginMu.Unlock()
-	if c.currentSession() != "" {
+	// The login is a request like any other: it takes the serial lane before
+	// loginMu (the only order used anywhere) so it cannot interleave with an
+	// in-flight read of the same credential and be answered with a spurious
+	// code -11.
+	return c.withLaneHeld(ctx, func(ctx context.Context) error {
+		c.loginMu.Lock()
+		defer c.loginMu.Unlock()
+		if c.currentSession() != "" {
+			return nil
+		}
+		if c.profile.Username == "" || c.profile.Password == "" {
+			return fmt.Errorf("profile %q has no usable username/password", c.profile.Name)
+		}
+		loginResult, loginErr := c.post(ctx, "exec", []map[string]any{{
+			"url": "/sys/login/user",
+			"data": map[string]any{
+				"user":   c.profile.Username,
+				"passwd": c.profile.Password,
+			},
+		}}, "")
+		if loginErr != nil {
+			return fmt.Errorf("%s login: %w", c.profile.Name, loginErr)
+		}
+		// Publish the token while still holding the login lock and lane.
+		// Appliances may return it in the envelope or in the result.
+		session := sessionFromResult(loginResult)
+		if session == "" {
+			return fmt.Errorf("%s login succeeded without a session token", c.profile.Name)
+		}
+		c.setSession(session)
 		return nil
-	}
-	if c.profile.Username == "" || c.profile.Password == "" {
-		return fmt.Errorf("profile %q has no usable username/password", c.profile.Name)
-	}
-	result, err := c.post(ctx, "exec", []map[string]any{{
-		"url": "/sys/login/user",
-		"data": map[string]any{
-			"user":   c.profile.Username,
-			"passwd": c.profile.Password,
-		},
-	}}, "")
-	if err != nil {
-		return fmt.Errorf("%s login: %w", c.profile.Name, err)
-	}
-
-	// Fortinet appliances return the session at the JSON-RPC envelope level.
-	// A few firmware builds also echo it in the result, so accept both forms.
-	session := sessionFromResult(result)
-	if session == "" {
-		return fmt.Errorf("%s login succeeded without a session token", c.profile.Name)
-	}
-	c.setSession(session)
-	return nil
+	})
 }
 
 func (c *rpcClient) post(ctx context.Context, method string, params []map[string]any, session string) (any, error) {
@@ -415,12 +427,11 @@ func (c *rpcClient) post(ctx context.Context, method string, params []map[string
 			Hint:    c.productName() + " returned a response that the client could not decode.",
 		}, err)
 	}
-	if err := resultStatusError(result); err != nil {
+	proxied := strings.TrimPrefix(firstRPCResource(params), "/") == "sys/proxy/json"
+	if err := statusError(result, proxied); err != nil {
 		err = errorWithResource(err, firstRPCResource(params))
-		if strings.TrimPrefix(firstRPCResource(params), "/") == "sys/proxy/json" {
-			// The per-target FortiOS answer (HTTP status, error text) is the
-			// only way to tell a FortiOS-side rejection from a FortiManager one.
-			err = errorWithDetail(err, "FortiGate response: "+truncate(compactJSON(dataFromResult(result)), 600))
+		if errors.Is(err, errRelayedFortiGate) {
+			err = errorWithDetail(err, "FortiGate response: "+truncate(compactJSON(redactSecrets(dataFromResult(result))), 600))
 			if status := findIntField(result, "http_status"); status != 0 {
 				err = errorWithFortiGateStatus(err, status)
 				if hint := fortiOSStatusHint(status); hint != "" {
@@ -437,6 +448,11 @@ func (c *rpcClient) post(ctx context.Context, method string, params []map[string
 				result = map[string]any{"result": result, "session": session}
 			}
 		}
+	}
+	if !hasLoginParam(params) {
+		// A permitted read can still carry credentials; the login answer is
+		// the only one that must keep them.
+		result = redactSecrets(result)
 	}
 	return result, nil
 }
@@ -486,9 +502,7 @@ func (c *rpcClient) callBatchOnce(ctx context.Context, method string, params []m
 			return result, nil
 		}
 		if attempt == 0 && c.profile.APIKey == "" && sessionFailure {
-			if session == "" || c.currentSession() == session {
-				c.clearSession()
-			}
+			c.invalidateSession(session)
 			continue
 		}
 		return result, err
@@ -551,7 +565,7 @@ func (c *rpcClient) postBatch(ctx context.Context, method string, params []map[s
 			items[index].Err = fmt.Errorf("%s API result: %w", c.profile.Name, itemErr)
 			continue
 		}
-		items[index].Value = value
+		items[index].Value = redactSecrets(value)
 	}
 	for index := range items {
 		if !seen[index] {
@@ -563,12 +577,14 @@ func (c *rpcClient) postBatch(ctx context.Context, method string, params []map[s
 
 func (c *rpcClient) postResponse(ctx context.Context, method string, params []map[string]any, session string) (rpcResponse, error) {
 	if err := c.policy.check(method, params); err != nil {
+		// The request never left the server; errPolicyBlocked keeps
+		// isSessionError from treating the rejection as an expired session.
 		return rpcResponse{}, newRPCFailure(ErrorInfo{
 			Kind:     ErrorKindInvalid,
 			Message:  fmt.Sprintf("%s request blocked by the MCP server before sending: %v", c.profile.Name, err),
 			Resource: firstRPCResource(params),
 			Hint:     "The server only sends read requests, FortiAnalyzer log search tasks, and the FortiGuard rating lookup; this request is outside that boundary.",
-		}, nil)
+		}, errPolicyBlocked)
 	}
 	payload := map[string]any{
 		"id":     c.nextID(),
@@ -724,6 +740,12 @@ func isSessionError(err error) bool {
 	if err == nil {
 		return false
 	}
+	// A request the local policy blocked never reached the appliance, and a
+	// FortiGate-relayed body is the managed device's answer, not FortiManager's
+	// verdict on our session. Neither may trigger a re-login.
+	if errors.Is(err, errPolicyBlocked) || errors.Is(err, errRelayedFortiGate) {
+		return false
+	}
 	// Diagnostic hints and resource names are not authentication evidence.
 	message := err.Error()
 	if failure, ok := errors.AsType[*rpcFailure](err); ok {
@@ -739,16 +761,23 @@ func isSessionError(err error) bool {
 }
 
 func resultStatusError(result any) error {
-	var walk func(any, string) error
-	walk = func(value any, inheritedResource string) error {
+	return statusError(result, false)
+}
+
+func statusError(result any, proxied bool) error {
+	var walk func(any, string, bool) error
+	walk = func(value any, inheritedResource string, relayed bool) error {
 		switch typed := value.(type) {
 		case []any:
 			for _, child := range typed {
-				if err := walk(child, inheritedResource); err != nil {
+				if err := walk(child, inheritedResource, relayed); err != nil {
 					return err
 				}
 			}
 		case map[string]any:
+			// FortiManager reports its own status on the outer result. A
+			// managed target has a separate status and FortiOS response.
+			relayed = relayed || proxied && field(typed, "target") != nil
 			resource := inheritedResource
 			if current := stringValueValue(field(typed, "url", "resource", "path")); current != "" {
 				resource = current
@@ -761,21 +790,25 @@ func resultStatusError(result any) error {
 					info.Code = code
 					info.Message = message
 					info.Resource = resource
-					return newRPCFailure(info, nil)
+					failure := newRPCFailure(info, nil)
+					if relayed {
+						return markRelayedFortiGate(failure)
+					}
+					return failure
 				}
 			}
 			for key, child := range typed {
 				if strings.EqualFold(key, "status") || strings.EqualFold(key, "url") || strings.EqualFold(key, "resource") || strings.EqualFold(key, "path") {
 					continue
 				}
-				if err := walk(child, resource); err != nil {
+				if err := walk(child, resource, relayed || proxied && strings.EqualFold(key, "response")); err != nil {
 					return err
 				}
 			}
 		}
 		return nil
 	}
-	return walk(result, "")
+	return walk(result, "", false)
 }
 
 func firstRPCResource(params []map[string]any) string {
@@ -1024,8 +1057,12 @@ func compactJSON(value any) string {
 }
 
 func truncate(value string, max int) string {
-	if len(value) <= max {
+	if max <= 0 || len(value) <= max {
 		return value
 	}
-	return value[:max] + "..."
+	cut := max
+	for cut > 0 && !utf8.RuneStart(value[cut]) {
+		cut--
+	}
+	return value[:cut] + "..."
 }

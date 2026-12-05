@@ -180,10 +180,13 @@ func logSearchIdentity(request LogSearchRequest, filter string) string {
 // ID, so the caller can continue it.
 func (c *FortiAnalyzer) SearchLogs(ctx context.Context, request LogSearchRequest) (LogSearchResult, error) {
 	if request.ADOM == "" {
-		if len(c.rpc.profile.ADOMs) == 1 {
+		switch len(c.rpc.profile.ADOMs) {
+		case 1:
 			request.ADOM = c.rpc.profile.ADOMs[0]
-		} else {
-			request.ADOM = "root"
+		case 0:
+			return LogSearchResult{}, fmt.Errorf("ADOM is required: FortiAnalyzer profile %q has no ADOM configured; set analyzer_adom or profiles[%q].adoms", c.Name(), c.Name())
+		default:
+			return LogSearchResult{}, fmt.Errorf("ADOM is required: FortiAnalyzer profile %q has several ADOMs (%s); set analyzer_adom", c.Name(), strings.Join(c.rpc.profile.ADOMs, ", "))
 		}
 	}
 	if err := c.validateADOM(request.ADOM); err != nil {
@@ -344,7 +347,9 @@ func (c *FortiAnalyzer) SearchLogs(ctx context.Context, request LogSearchRequest
 			c.timeFormat.Store(int32(index + 1))
 			break
 		}
-		if DescribeError(err).Kind != ErrorKindInvalid || ctx.Err() != nil {
+		if !timeFormatError(err) || ctx.Err() != nil {
+			// Only a rejected time format can be fixed by the next format; an
+			// invalid filter or log type would just create another search.
 			break
 		}
 	}
@@ -616,12 +621,41 @@ func (c *FortiAnalyzer) Read(ctx context.Context, resource string, data map[stri
 	if err != nil {
 		return nil, fmt.Errorf("FortiAnalyzer read %s: %w", resource, err)
 	}
-	if strings.Contains(strings.ToLower(resource), "/logsearch/") {
-		// A search's progress, counts and records belong together: an empty
-		// record list alone would look like a finished search without matches.
+	if needsRawLogSearchEnvelope(resource) {
+		// A search's progress and records belong together: an empty record list
+		// alone would look like a finished search without matches.
 		return result, nil
 	}
 	return dataFromResult(result), nil
+}
+
+// needsRawLogSearchEnvelope reports whether a log search read must keep the
+// JSON-RPC envelope. Progress and record reads do, because percentage, matched
+// and the record array live in different envelope levels. count reads do not:
+// they answer a single count object, and returning the envelope there would
+// bury the value under the search wrapper.
+func needsRawLogSearchEnvelope(resource string) bool {
+	lower := strings.ToLower(resource)
+	if !strings.Contains(lower, "/logsearch/") {
+		return false
+	}
+	return !strings.Contains(lower, "/logsearch/count/")
+}
+
+// timeFormatError reports whether an invalid search submit is about the time
+// range, which the next time format may fix.
+func timeFormatError(err error) bool {
+	info := DescribeError(err)
+	if info.Kind != ErrorKindInvalid {
+		return false
+	}
+	message := strings.ToLower(info.Message)
+	for _, marker := range []string{"time", "date", "timestamp", "format", "utc", "timezone", "time zone", "offset"} {
+		if strings.Contains(message, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *FortiAnalyzer) Close() error {

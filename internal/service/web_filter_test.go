@@ -603,6 +603,17 @@ func TestRateURLBoundsSilentRatingFortiGate(t *testing.T) {
 	if output.Rating.Source != "none" || output.Rating.Cached || !strings.Contains(output.Rating.Error, "timed out") {
 		t.Fatalf("rating = %#v", output.Rating)
 	}
+	// A different path must not reuse the original success.
+	output, err = app.RateURL(context.Background(), RateURLInput{URL: "www.heise.de/other", Device: "edge-1"})
+	if err != nil || output.Rating.Cached || output.Rating.Error == "" {
+		t.Fatalf("different path: rating = %#v, error = %v", output.Rating, err)
+	}
+	// Recovery must be visible to the next call for the same URL.
+	proxy.silent["edge-1"] = false
+	output, err = app.RateURL(context.Background(), RateURLInput{URL: "www.heise.de/other", Device: "edge-1"})
+	if err != nil || output.Rating.Cached || len(output.Rating.Categories) != 1 {
+		t.Fatalf("after recovery: rating = %#v, error = %v", output.Rating, err)
+	}
 }
 
 // countingPolicyManager counts package policy reads and can slow them down.

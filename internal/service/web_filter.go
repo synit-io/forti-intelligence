@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/synit-io/forti-intelligence/internal/config"
 	"github.com/synit-io/forti-intelligence/internal/fortinet"
 	"github.com/synit-io/forti-intelligence/internal/inventory"
 )
@@ -537,6 +538,7 @@ func (s *Service) CheckWebFilter(ctx context.Context, input CheckWebFilterInput)
 			output.Complete = false
 			output.Warnings = append(output.Warnings, fmt.Sprintf("Policy usage in ADOM %s is still being read; profile decisions are complete, but policies and devices are missing. Repeat the lookup shortly for them.", adom))
 		case config.packagesFailed:
+			output.Complete = false
 			output.Warnings = append(output.Warnings, fmt.Sprintf("Policy usage in ADOM %s could not be verified completely because package or policy reads failed; see errors.", adom))
 		}
 		output.Summary.PoliciesEvaluated += config.policyCount()
@@ -666,7 +668,11 @@ func (s *Service) CheckWebFilter(ctx context.Context, input CheckWebFilterInput)
 	if len(output.Profiles) == 0 && input.PolicyID > 0 && output.Complete {
 		output.Warnings = append(output.Warnings, fmt.Sprintf("Policy %d on %s applies no web filter profile in the packages read (no web filter profile, UTM or the policy disabled, or the policy is not in this device's packages); web filtering does not act on traffic of this policy unless live configuration differs.", input.PolicyID, input.Device))
 	} else if len(output.Profiles) == 0 {
-		if input.Device != "" {
+		if !output.Complete {
+			// Reads failed, so "no profile" is not a finding about the
+			// configuration.
+			output.Warnings = append(output.Warnings, "No web filter profile could be evaluated because part of the configuration could not be read; the absence of a web filter profile is not established. See errors and warnings, then repeat the lookup.")
+		} else if input.Device != "" {
 			output.Warnings = append(output.Warnings, fmt.Sprintf("No web filter profile is applied by an enabled policy on %s; web filtering does not act on this traffic there unless live configuration differs.", input.Device))
 		} else {
 			output.Warnings = append(output.Warnings, "No web filter profiles were read in the selected scope; check errors and the ADOM selection.")
@@ -807,12 +813,12 @@ func (s *Service) attachPackageStatus(ctx context.Context, manager fortinet.Mana
 			memberKey[i] = member.Device + "/" + member.VDOM
 		}
 		shared, flightErr := s.sharedRead(ctx, "pkgstatus\x00"+prefix+strings.Join(memberKey, ","), func() (any, error) {
-			return reader.PackageStatusBatch(ctx, adom, missing)
+			return readPackageStatuses(ctx, reader, adom, missing)
 		})
-		var read map[string]fortinet.PackageStatus
+		var read packageStatusRead
 		err := flightErr
 		if flightErr == nil {
-			read, _ = shared.(map[string]fortinet.PackageStatus)
+			read, _ = shared.(packageStatusRead)
 		}
 		if err != nil {
 			*warnings = append(*warnings, fmt.Sprintf("Package installation status in ADOM %s unavailable: %v; config_status from inventory is shown instead.", adom, err))
@@ -824,7 +830,12 @@ func (s *Service) attachPackageStatus(ctx context.Context, manager fortinet.Mana
 		}
 		for _, member := range missing {
 			key := member.Device + "/" + member.VDOM
-			status, found := read[key]
+			if failure, failed := read.failures[key]; failed {
+				// Never cache or display a failure as the installed state.
+				*warnings = append(*warnings, fmt.Sprintf("Package installation status for %s in ADOM %s unavailable: %v.", key, adom, failure))
+				continue
+			}
+			status, found := read.statuses[key]
 			if found {
 				statuses[key] = status
 			}
@@ -911,11 +922,10 @@ func (s *Service) liveRating(ctx context.Context, profile string, snapshot inven
 	evidence := RatingEvidence{Source: "none", Profile: profile}
 	// FortiGuard rates host and path; the scheme and a bare trailing slash
 	// only change the request, not the rating.
-	rateTarget := strings.TrimSuffix(target.Full, "/")
-	// The category is global, so a recent rating of the same URL answers
-	// whichever FortiGate the caller named.
+	rateTarget := target.Full
+	// A successful rating is reusable for the same URL on this profile.
 	epoch := s.cacheEpoch.Load()
-	cacheKey := profile + "\x00" + strings.ToLower(rateTarget)
+	cacheKey := profile + "\x00" + rateTarget
 	s.webFilter.mu.Lock()
 	cached, hit := s.webFilter.ratings[cacheKey]
 	s.webFilter.mu.Unlock()
@@ -1145,7 +1155,7 @@ func (s *Service) webFilterLoadFor(reader fortinet.WebFilterReader, manager fort
 			}
 			s.webFilter.mu.Unlock()
 		}()
-		ctx, cancel := context.WithTimeout(context.Background(), s.cfg.RefreshTimeoutDuration())
+		ctx, cancel := context.WithTimeout(s.backgroundContext(), s.cfg.RefreshTimeoutDuration())
 		defer cancel()
 		// The reads run one after another: the account's request lane is
 		// serial anyway, and queueing them all at once would make every
@@ -1342,6 +1352,9 @@ func (s *Service) loadPolicySet(ctx context.Context, manager fortinet.Manager, a
 // ADOM. Failures (often a permission boundary) are cached like successes so
 // a denied read is not repeated on every lookup.
 func (s *Service) globalWebFilterConfig(ctx context.Context, reader fortinet.WebFilterReader, managerName string) *webFilterConfig {
+	if !s.globalADOMAllowed(managerName) {
+		return &webFilterConfig{created: time.Now(), warnings: []string{fmt.Sprintf("The global ADOM of %s was not read because the profile's ADOM allowlist does not name \"global\"; profiles and tables defined only there stay unresolved.", managerName)}}
+	}
 	epoch := s.cacheEpoch.Load()
 	key := managerName + "\x00\x00global"
 	s.webFilter.mu.Lock()
@@ -1384,6 +1397,17 @@ func (s *Service) globalWebFilterConfig(ctx context.Context, reader fortinet.Web
 		s.webFilter.mu.Unlock()
 	}
 	return config
+}
+
+// globalADOMAllowed reports whether a profile may read the FortiManager global
+// database. A profile with an ADOM allowlist that does not name "global" keeps
+// its reads inside the allowed ADOMs.
+func (s *Service) globalADOMAllowed(managerName string) bool {
+	configured, err := s.cfg.Profile(managerName, config.ProductFortiManager)
+	if err != nil || len(configured.ADOMs) == 0 {
+		return true
+	}
+	return containsFold(configured.ADOMs, "global")
 }
 
 // webFilterPolicyUsage maps profile name to the enabled policies that apply

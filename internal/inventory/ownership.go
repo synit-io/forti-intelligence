@@ -111,8 +111,9 @@ func (s *Store) ResolveIPOwnership(query OwnershipQuery) (OwnershipResult, error
 			result.Profiles = append(result.Profiles, profile)
 		}
 	}
+	adomProfiles := profilesHoldingADOM(s.snapshot, query.ADOM)
 	for _, failure := range s.snapshot.Errors {
-		if query.Profile != "" && failure.Profile != query.Profile || query.ADOM != "" && failure.ADOM != "" && failure.ADOM != query.ADOM || query.Device != "" && failure.Device != "" && failure.Device != query.Device {
+		if !failureInScope(failure, query.Profile, query.ADOM, query.Device, adomProfiles) {
 			continue
 		}
 		result.Errors = append(result.Errors, failure)
@@ -124,6 +125,40 @@ func (s *Store) ResolveIPOwnership(query OwnershipQuery) (OwnershipResult, error
 	}
 	result.Ambiguous = len(owners) > 1
 	return result, nil
+}
+
+// profilesHoldingADOM names the profiles that hold the requested ADOM, so a
+// profile-level failure can still be attributed when only the ADOM was queried.
+func profilesHoldingADOM(snapshot Snapshot, adom string) map[string]bool {
+	if adom == "" {
+		return nil
+	}
+	profiles := make(map[string]bool)
+	for _, record := range snapshot.ADOMs {
+		if record.ADOM.Name == adom {
+			profiles[record.Profile] = true
+		}
+	}
+	return profiles
+}
+
+// failureInScope reports whether a refresh failure belongs to the queried
+// profile, ADOM and device. A failure without an ADOM belongs to the scope only
+// when its profile holds the queried ADOM; otherwise it would attribute another
+// profile's problem to the requested one.
+func failureInScope(failure RefreshError, profile, adom, device string, adomProfiles map[string]bool) bool {
+	if profile != "" && failure.Profile != profile {
+		return false
+	}
+	if adom != "" {
+		switch {
+		case failure.ADOM == adom:
+		case failure.ADOM == "" && adomProfiles[failure.Profile]:
+		default:
+			return false
+		}
+	}
+	return device == "" || failure.Device == "" || failure.Device == device
 }
 
 func scopedNotices(notices []DeviceNotice, profile, adom, device string) []DeviceNotice {

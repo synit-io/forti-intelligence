@@ -18,21 +18,40 @@ type webTarget struct {
 	Full string
 }
 
+// maxWebTargetLength bounds the URL under evaluation. FortiOS itself accepts
+// no longer URLs, and an unbounded value would be matched against every entry
+// of every web filter profile.
+const maxWebTargetLength = 4096
+
+// maxURLFilterPatternLength bounds the pattern this evaluator compiles. A very
+// long pattern costs time in every lookup and is not a configuration the
+// FortiGate accepts either.
+const maxURLFilterPatternLength = 1024
+
 func parseWebTarget(raw string) (webTarget, error) {
 	value := strings.TrimSpace(raw)
 	if value == "" {
 		return webTarget{}, fmt.Errorf("url is required")
 	}
+	if len(value) > maxWebTargetLength {
+		return webTarget{}, fmt.Errorf("url is longer than %d bytes; pass one URL or hostname", maxWebTargetLength)
+	}
 	if !strings.Contains(value, "://") {
+		if hasSchemePrefix(value) {
+			// "https:/example.com" would otherwise be read as host "https".
+			return webTarget{}, fmt.Errorf("invalid url %q; write the address in full, for example https://www.example.com/path", raw)
+		}
 		value = "http://" + value
 	}
 	parsed, err := url.Parse(value)
 	if err != nil || parsed.Host == "" {
 		return webTarget{}, fmt.Errorf("invalid url %q; use a hostname or a full address such as https://www.example.com/path", raw)
 	}
-	host := strings.ToLower(parsed.Hostname())
+	// A trailing dot is the same DNS name; match it like the pattern side,
+	// which drops it in splitURLPattern.
+	host := strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
 	if net.ParseIP(host) == nil {
-		if err := validateDestinationHostname(strings.TrimSuffix(host, ".")); err != nil {
+		if err := validateDestinationHostname(host); err != nil {
 			return webTarget{}, fmt.Errorf("invalid url %q: %w", raw, err)
 		}
 	}
@@ -44,6 +63,25 @@ func parseWebTarget(raw string) (webTarget, error) {
 		path = ""
 	}
 	return webTarget{Host: host, Path: path, Full: host + path}, nil
+}
+
+// hasSchemePrefix reports a scheme-like prefix that is not followed by "//",
+// such as https:/example.com. Without this check the value is taken for a host
+// name and the URL is evaluated against the wrong host.
+func hasSchemePrefix(value string) bool {
+	prefix, rest, found := strings.Cut(value, ":")
+	if !found || prefix == "" || !strings.HasPrefix(rest, "/") {
+		return false
+	}
+	for _, character := range prefix {
+		switch {
+		case character >= 'a' && character <= 'z', character >= 'A' && character <= 'Z':
+		case character >= '0' && character <= '9', character == '+', character == '-', character == '.':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // splitURLPattern removes a scheme and separates host and path parts of a
@@ -130,6 +168,9 @@ func matchURLFilterEntry(entry fortinet.URLFilterEntry, target webTarget) urlFil
 	}
 	if strings.TrimSpace(entry.URL) == "" {
 		return urlFilterMatch{}
+	}
+	if len(entry.URL) > maxURLFilterPatternLength {
+		return urlFilterMatch{Unresolved: true, Note: fmt.Sprintf("entry %d has a %d-byte pattern, longer than the %d bytes this evaluator compiles; verify it on the FortiGate", entry.ID, len(entry.URL), maxURLFilterPatternLength)}
 	}
 	var matched bool
 	switch entry.Type {

@@ -238,3 +238,100 @@ func TestDNSCacheSeparatesRecordsAndNegatives(t *testing.T) {
 		t.Fatal("host with a live CNAME was evicted")
 	}
 }
+
+// B1: a FortiManager proxy answer wraps each device's REST response, and the
+// rows live inside it. Summarizers read through recordsOf, which must unwrap
+// that envelope instead of returning the wrapper as a record.
+func TestRecordsOfUnwrapsProxyResponseEnvelope(t *testing.T) {
+	proxyData := []any{map[string]any{
+		"target": "adom/test-adom-primary/device/edge",
+		"status": map[string]any{"code": 0},
+		"response": map[string]any{
+			"http_status": 200,
+			"results": []any{
+				map[string]any{"name": "tunnel-a", "incoming_bytes": 10},
+				map[string]any{"name": "tunnel-b", "incoming_bytes": 20},
+			},
+		},
+	}}
+	rows := recordsOf(proxyData)
+	if len(rows) != 2 || rows[0]["name"] != "tunnel-a" || rows[1]["name"] != "tunnel-b" {
+		t.Fatalf("recordsOf(proxy envelope) = %#v, want the two tunnel rows", rows)
+	}
+	// A proxy answer without rows must not surface the envelope as a record.
+	empty := recordsOf([]any{map[string]any{"target": "edge", "response": map[string]any{"http_status": 404, "status": "error"}}})
+	if len(empty) != 0 {
+		t.Fatalf("recordsOf(error envelope) = %#v, want no rows", empty)
+	}
+}
+
+// L6: a port-forwarding VIP applies only to its external port range. The
+// parser stores a VIP's external address in Subnet/ExternalIP and splits it into
+// StartIP/EndIP, so the fixture carries both.
+func TestVIPExternalPortGatesTranslation(t *testing.T) {
+	resolver := newAddressResolver([]fortinet.AddressObject{{
+		Name: "vip-web", Type: "vip", Subnet: "203.0.113.10 255.255.255.255",
+		StartIP: "203.0.113.10", EndIP: "203.0.113.10", ExternalIP: "203.0.113.10", MappedIP: "10.0.0.10",
+		ExternalPort: "8443",
+	}})
+	flow := PolicyLookupInput{DestinationPort: 443, Protocol: "tcp"}
+	if matched, known, _ := resolver.side([]string{"vip-web"}, false, net.ParseIP("203.0.113.10"), false, &flow); matched || !known {
+		t.Fatalf("VIP destination outside forwarded port: matched=%v known=%v", matched, known)
+	}
+	flow.DestinationPort = 8443
+	if matched, known, _ := resolver.side([]string{"vip-web"}, false, net.ParseIP("203.0.113.10"), false, &flow); !matched || !known {
+		t.Fatalf("VIP destination on forwarded port: matched=%v known=%v", matched, known)
+	}
+	if mapped := resolver.mappedIPs([]string{"vip-web"}, net.ParseIP("203.0.113.10"), 8443, "tcp"); len(mapped) != 1 {
+		t.Fatalf("mappedIPs on the VIP port = %v, want the mapped address", mapped)
+	}
+	if mapped := resolver.mappedIPs([]string{"vip-web"}, net.ParseIP("203.0.113.10"), 443, "tcp"); len(mapped) != 0 {
+		t.Fatalf("mappedIPs on another port = %v, want no translation", mapped)
+	}
+	if evidence := resolver.translations([]string{"vip-web"}, net.ParseIP("203.0.113.10"), 443, "tcp"); len(evidence) != 0 {
+		t.Fatalf("translations on another port = %v, want no translation", evidence)
+	}
+	if evidence := resolver.translations([]string{"vip-web"}, net.ParseIP("203.0.113.10"), 8443, "tcp"); len(evidence) != 1 {
+		t.Fatalf("translations on the VIP port = %v, want one entry", evidence)
+	}
+}
+
+// L14 and L15: NTP is UDP only, and a service object that restricts the
+// protocol without a port range covers every port of that protocol.
+func TestServiceResolverProtocolOnlyObjects(t *testing.T) {
+	if builtinProtocolPort(builtinServices["ntp"], "tcp", 123) {
+		t.Fatal("NTP matched TCP; NTP is UDP only")
+	}
+	if !builtinProtocolPort(builtinServices["ntp"], "udp", 123) {
+		t.Fatal("NTP did not match UDP 123")
+	}
+	resolver := newServiceResolver([]fortinet.ServiceObject{{Name: "any-tcp", Protocol: "TCP"}})
+	matched, known := resolver.matchesOne("any-tcp", PolicyLookupInput{Protocol: "tcp", DestinationPort: 65000})
+	if !matched || !known {
+		t.Fatalf("protocol-only service = matched %v known %v, want a definitive match", matched, known)
+	}
+	if matched, known := resolver.matchesOne("any-tcp", PolicyLookupInput{Protocol: "udp", DestinationPort: 65000}); matched {
+		t.Fatalf("protocol-only TCP service matched UDP (known %v)", known)
+	}
+}
+
+// S12: the global ADOM is only read when the profile's ADOM allowlist names it,
+// so an operator who restricted the profile does not get an unrequested read.
+func TestGlobalADOMReadFollowsTheAllowlist(t *testing.T) {
+	cfg := config.Default()
+	cfg.Profiles = []config.ProfileConfig{{Name: "fmg", Product: config.ProductFortiManager, ADOMs: []string{"test-adom-primary"}}}
+	svc := New(cfg, inventory.NewStore(nil, 0, 1), nil, nil)
+	if svc.globalADOMAllowed("fmg") {
+		t.Fatal("the global ADOM was read although the allowlist excludes it")
+	}
+	cfg.Profiles[0].ADOMs = []string{"test-adom-primary", "Global"}
+	svc = New(cfg, inventory.NewStore(nil, 0, 1), nil, nil)
+	if !svc.globalADOMAllowed("fmg") {
+		t.Fatal("the global ADOM was not read although the allowlist names it")
+	}
+	// Without an allowlist every ADOM of the profile is readable, as before.
+	cfg.Profiles[0].ADOMs = nil
+	if !New(cfg, inventory.NewStore(nil, 0, 1), nil, nil).globalADOMAllowed("fmg") {
+		t.Fatal("a profile without an allowlist was restricted")
+	}
+}

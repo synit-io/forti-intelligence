@@ -2,6 +2,7 @@ package inventory
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -93,21 +94,21 @@ type Store struct {
 	refreshTimeout time.Duration
 	maxConcurrent  int
 
-	mu            sync.RWMutex
-	snapshot      Snapshot
-	ownership     map[netip.Prefix][]OwnershipCandidate
-	deviceIndex   map[string][]int
-	completedAt   time.Time
-	startedAt     time.Time
-	lastRefresh   time.Duration
-	ready         chan struct{}
-	readyOnce     sync.Once
-	refreshGate   chan struct{}
-	afterRefresh  func(context.Context, Snapshot)
-	loggerMu    sync.RWMutex
-	logger      *slog.Logger
-	cancel      context.CancelFunc
-	wg          sync.WaitGroup
+	mu           sync.RWMutex
+	snapshot     Snapshot
+	ownership    map[netip.Prefix][]OwnershipCandidate
+	deviceIndex  map[string][]int
+	completedAt  time.Time
+	startedAt    time.Time
+	lastRefresh  time.Duration
+	ready        chan struct{}
+	readyOnce    sync.Once
+	refreshGate  chan struct{}
+	afterRefresh func(context.Context, Snapshot)
+	loggerMu     sync.RWMutex
+	logger       *slog.Logger
+	cancel       context.CancelFunc
+	wg           sync.WaitGroup
 }
 
 const (
@@ -727,9 +728,17 @@ func (s *Store) refreshADOM(ctx context.Context, name string, manager fortinet.M
 		return result
 	}
 	groups, groupErr, groupAttempts := inventoryCallWithAttempts(ctx, callSem, profileSem, func() ([]fortinet.DeviceGroup, error) { return manager.ListDeviceGroups(ctx, adom.Name) })
+	groupsIncomplete := groupErr != nil
 	if groupErr != nil {
 		result.hadError = true
 		result.errors = append(result.errors, refreshErrorFrom(name, adom.Name, "", "", "list_device_groups", groupErr, groupAttempts))
+	}
+	for _, group := range groups {
+		if group.MemberError != "" {
+			groupsIncomplete = true
+			result.hadError = true
+			result.errors = append(result.errors, refreshErrorFrom(name, adom.Name, "", "", "list_device_groups", errors.New(group.MemberError), groupAttempts))
+		}
 	}
 	packages, packageErr, packageAttempts := inventoryCallWithAttempts(ctx, callSem, profileSem, func() ([]fortinet.PolicyPackage, error) { return manager.ListPolicyPackages(ctx, adom.Name) })
 	if packageErr != nil {
@@ -806,6 +815,11 @@ func (s *Store) refreshADOM(ctx context.Context, name string, manager fortinet.M
 			if interfaceResult.InterfaceError != nil {
 				readFailure(device, "list_interfaces", interfaceResult.InterfaceError, attempts)
 				retain()
+			} else if len(interfaceResult.Interfaces) == 0 && hasPrevious && len(previousDevice.Interfaces) > 0 {
+				// An empty answer is not a device without interfaces: keep the
+				// last known list and record that this read proved nothing.
+				readFailure(device, "list_interfaces", fmt.Errorf("list interfaces for %s/%s returned no interface", adom.Name, device.Name), attempts)
+				retain()
 			} else {
 				device.Interfaces = interfaceResult.Interfaces
 				device.VDOMs = vdomsFromInterfaces(interfaceResult.Interfaces, device.VDOMs)
@@ -817,7 +831,7 @@ func (s *Store) refreshADOM(ctx context.Context, name string, manager fortinet.M
 			}
 		}
 
-		if groupErr != nil {
+		if groupsIncomplete {
 			if hasPrevious {
 				device.Groups = append([]string(nil), previousDevice.Groups...)
 			}
@@ -1085,6 +1099,33 @@ func (s *Store) HasSnapshot() bool {
 	return !s.snapshot.GeneratedAt.IsZero()
 }
 
+// Usable reports whether the published inventory can answer queries. The first
+// refresh always publishes, even when every read failed; a snapshot that holds
+// nothing but errors must not be reported as ready, or a readiness probe would
+// pass while every query fails.
+func (s *Store) Usable() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.snapshot.Usable()
+}
+
+// Usable reports whether this snapshot has devices or a successful refresh.
+func (snapshot Snapshot) Usable() bool {
+	if snapshot.GeneratedAt.IsZero() {
+		return false
+	}
+	if len(snapshot.Devices) > 0 || len(snapshot.Profiles) == 0 {
+		return true
+	}
+	for _, state := range snapshot.Profiles {
+		if state.LastSuccess.IsZero() {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 // LastRefreshDuration is how long the most recent refresh took, including a
 // refresh that published only errors.
 func (s *Store) LastRefreshDuration() time.Duration {
@@ -1220,11 +1261,10 @@ func packageTargetsForDevice(packages []fortinet.PolicyPackage, device fortinet.
 	seen := make(map[string]struct{})
 	for _, pkg := range packages {
 		if len(pkg.Members) == 0 {
-			target := fortinet.PackageTarget{Package: pkg.Name}
-			if _, exists := seen[target.Package+"\x00"+target.VDOM]; !exists {
-				result = append(result, target)
-				seen[target.Package+"\x00"+target.VDOM] = struct{}{}
-			}
+			// FortiManager reports a package scope only for the devices a
+			// package is installed on; a package without scope members is
+			// unassigned. Treating it as installed everywhere would report its
+			// policies as active on every device.
 			continue
 		}
 		for _, member := range pkg.Members {

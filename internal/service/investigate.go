@@ -160,6 +160,10 @@ func (s *Service) Investigate(ctx context.Context, input InvestigateInput) (Inve
 				scoped.DestinationIP = hop.DestinationIP
 				if len(hop.Route.Ingress) > 0 {
 					scoped.SourceInterface = hop.Route.Ingress[0]
+					// The remaining ingress selectors (a zone, or further
+					// interfaces of an ECMP ingress) must narrow the candidate
+					// policies too; taking only the first drops them.
+					scoped.sourceInterfaceSelectors = append([]string(nil), hop.Route.Ingress[1:]...)
 				}
 				policy, policyErr := s.LookupPolicies(ctx, scoped)
 				if policy.Query.SourceIP != "" {
@@ -197,8 +201,14 @@ func (s *Service) Investigate(ctx context.Context, input InvestigateInput) (Inve
 		if output.Rating != nil {
 			ids := make([]string, 0, len(output.Rating.Rating.Categories))
 			for _, item := range output.Rating.Rating.Categories {
-				if item.ID != 0 || item.Name != "" {
+				// A category the server could not resolve has no id; its name
+				// is the only usable value, and "0" would read as a real id.
+				if item.ID != 0 {
 					ids = append(ids, strconv.Itoa(item.ID))
+					continue
+				}
+				if name := strings.TrimSpace(item.Name); name != "" {
+					ids = append(ids, name)
 				}
 			}
 			category = strings.Join(ids, ",")

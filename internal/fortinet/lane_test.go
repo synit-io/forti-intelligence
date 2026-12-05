@@ -88,7 +88,7 @@ func TestProxyErrorIncludesFortiGateResponse(t *testing.T) {
 		request, _ := decodeRPC(t, r)
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": []any{map[string]any{
 			"status": map[string]any{"code": 0}, "url": "/sys/proxy/json",
-			"data": []any{map[string]any{"target": "adom/test-adom-primary/device/fgt", "status": map[string]any{"code": -6, "message": "Invalid url"}, "response": map[string]any{"http_status": 404, "status": "error"}}},
+			"data": []any{map[string]any{"target": "adom/test-adom-primary/device/fgt", "status": map[string]any{"code": -6, "message": "Invalid url"}, "response": map[string]any{"http_status": 404, "status": "error", "password": "test-secret"}}},
 		}}})
 	}))
 	defer server.Close()
@@ -99,6 +99,47 @@ func TestProxyErrorIncludesFortiGateResponse(t *testing.T) {
 	_, err = client.ProxyGet(context.Background(), "test-adom-primary", "fgt", "", "/api/v2/monitor/firewall/policy-lookup/?srcintf=port1")
 	if err == nil || !strings.Contains(err.Error(), "FortiGate response") || !strings.Contains(err.Error(), "404") {
 		t.Fatalf("proxy error = %v, want FortiGate response detail", err)
+	}
+	if strings.Contains(err.Error(), "test-secret") || strings.Contains(DescribeError(err).Message, "test-secret") {
+		t.Fatalf("proxy error leaked a credential: %v", err)
+	}
+}
+
+func TestProxyRenewsExpiredManagerSession(t *testing.T) {
+	var logins atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		request, parameter := decodeRPC(t, r)
+		result := map[string]any{"url": parameter["url"], "status": map[string]any{"code": 0}}
+		response := map[string]any{"id": request["id"], "result": []any{result}}
+		if parameter["url"] == "/sys/login/user" {
+			logins.Add(1)
+			response["session"] = "new-session"
+		} else if request["session"] == "old-session" {
+			result["status"] = map[string]any{"code": -11, "message": "session expired"}
+		} else {
+			result["data"] = []any{map[string]any{"target": "adom/test-adom-primary/device/fgt", "response": map[string]any{"http_status": 200}}}
+		}
+		_ = json.NewEncoder(w).Encode(response)
+	}))
+	defer server.Close()
+	profile := apiKeyProfile("fmg", config.ProductFortiManager, server.URL)
+	profile.APIKey, profile.Username, profile.Password = "", "test-user", "test-password"
+	client, err := NewFortiManager(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.rpc.setSession("old-session")
+	var calls sync.WaitGroup
+	for range 4 {
+		calls.Go(func() {
+			if _, err := client.ProxyGet(context.Background(), "test-adom-primary", "fgt", "", "/api/v2/monitor/system/status"); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	calls.Wait()
+	if got := logins.Load(); got != 1 {
+		t.Fatalf("logins = %d, want one session renewal", got)
 	}
 }
 

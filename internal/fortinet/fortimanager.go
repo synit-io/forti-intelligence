@@ -214,7 +214,10 @@ func (c *FortiManager) ListDeviceGroups(ctx context.Context, adom string) ([]Dev
 			if position < len(items) {
 				memberErr = items[position].Err
 			}
-			return nil, fmt.Errorf("list members for device group %q in ADOM %q: %w", groups[index].Name, adom, memberErr)
+			// One unreadable member table must not hide every other group:
+			// keep the group and record why its membership is unknown.
+			groups[index].MemberError = fmt.Sprintf("list members for device group %q in ADOM %q: %v", groups[index].Name, adom, memberErr)
+			continue
 		}
 		groups[index].Members = parsePackageMembersResult(items[position].Value)
 	}
@@ -395,6 +398,7 @@ func (c *FortiManager) ListPackagePolicyTables(ctx context.Context, adom, packag
 		return results
 	}
 	items, err := c.callBatchReads(ctx, adom, params, false)
+	policy6Rejected := false
 	for index, table := range names {
 		var value any
 		itemErr := err
@@ -412,6 +416,14 @@ func (c *FortiManager) ListPackagePolicyTables(ctx context.Context, adom, packag
 			results[table] = PolicyTableRead{Policies: policies, Err: fullErr}
 			continue
 		}
+		if itemErr != nil && table == "policy6" && DescribeError(itemErr).Kind == ErrorKindInvalid && ctx.Err() == nil {
+			// An absent legacy table and a rejected projection answer the same
+			// way, so the decision needs the policy table: it is made below,
+			// once every table has been parsed.
+			results[table] = PolicyTableRead{Err: fmt.Errorf("list %s in ADOM %q package %q: %w", table, adom, packageName, itemErr)}
+			policy6Rejected = true
+			continue
+		}
 		if itemErr != nil {
 			results[table] = PolicyTableRead{Err: fmt.Errorf("list %s in ADOM %q package %q: %w", table, adom, packageName, itemErr)}
 			continue
@@ -422,7 +434,27 @@ func (c *FortiManager) ListPackagePolicyTables(ctx context.Context, adom, packag
 		}
 		results[table] = PolicyTableRead{Policies: policies}
 	}
+	if policy6Rejected && !hasConsolidatedIPv6(results["policy"].Policies) && ctx.Err() == nil {
+		// The ADOM has no IPv6 data in its policy table, so policy6 is the
+		// legacy IPv6 table and the projection may have been what failed.
+		// Read full records before reporting the table as unreadable.
+		policies, fullErr := c.listPolicies(ctx, adom, packageName, "policy6", nil, false)
+		results["policy6"] = PolicyTableRead{Policies: NormalizeLegacyIPv6Policies(policies), Err: fullErr}
+	}
 	return results
+}
+
+// hasConsolidatedIPv6 reports whether a policy table already carries IPv6
+// addresses. FortiOS 6.4+ ADOMs keep IPv6 policies in policy and have no
+// policy6 table, so this distinguishes them from an old ADOM whose policy6
+// projection was rejected.
+func hasConsolidatedIPv6(policies []FirewallPolicy) bool {
+	for _, policy := range policies {
+		if len(policy.SourceAddresses6) > 0 || len(policy.DestinationAddresses6) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *FortiManager) ListAddresses(ctx context.Context, adom string) ([]AddressObject, error) {
@@ -779,12 +811,26 @@ func (c *FortiManager) ListRoutesBatch(ctx context.Context, adom string, targets
 
 // PackageStatusBatch reads FortiManager's stored package installation state
 // for each device VDOM (/pm/config/adom/<adom>/_package/status/<dev>/<vdom>).
-// The result is keyed "device/vdom"; unreadable targets are omitted.
+// The result is keyed "device/vdom"; unreadable targets are omitted, so use
+// PackageStatusBatchWithErrors to tell them from targets without a package.
 func (c *FortiManager) PackageStatusBatch(ctx context.Context, adom string, targets []PackageMember) (map[string]PackageStatus, error) {
-	if err := c.validateADOM(adom); err != nil {
+	result, err := c.PackageStatusBatchWithErrors(ctx, adom, targets)
+	if err != nil {
 		return nil, err
 	}
-	results := make(map[string]PackageStatus, len(targets))
+	return result.Statuses, nil
+}
+
+// PackageStatusBatchWithErrors reads the stored package installation state and
+// keeps each target's read error, so a caller can retry only what failed.
+func (c *FortiManager) PackageStatusBatchWithErrors(ctx context.Context, adom string, targets []PackageMember) (PackageStatusResult, error) {
+	if err := c.validateADOM(adom); err != nil {
+		return PackageStatusResult{}, err
+	}
+	result := PackageStatusResult{
+		Statuses: make(map[string]PackageStatus, len(targets)),
+		Errors:   make(map[string]error),
+	}
 	params := make([]map[string]any, 0, len(targets))
 	keys := make([]PackageMember, 0, len(targets))
 	for _, target := range targets {
@@ -799,28 +845,27 @@ func (c *FortiManager) PackageStatusBatch(ctx context.Context, adom string, targ
 		params = append(params, map[string]any{"url": normalizePath("pm", "config", "adom", adom, "_package", "status", target.Device, vdom)})
 	}
 	if len(params) == 0 {
-		return results, nil
+		return result, nil
 	}
 	items, err := c.callBatchWithSingleFallback(ctx, adom, params)
 	if err != nil {
-		return nil, fmt.Errorf("read package status in ADOM %q: %w", adom, err)
+		return PackageStatusResult{}, fmt.Errorf("read package status in ADOM %q: %w", adom, err)
 	}
-	var firstErr error
 	for index, key := range keys {
+		target := key.Device + "/" + key.VDOM
 		if index >= len(items) || items[index].Err != nil {
-			if index < len(items) && firstErr == nil {
-				firstErr = items[index].Err
+			itemErr := errors.New("no result returned")
+			if index < len(items) {
+				itemErr = items[index].Err
 			}
+			result.Errors[target] = fmt.Errorf("read package status for %s in ADOM %q: %w", target, adom, itemErr)
 			continue
 		}
 		if status, ok := parsePackageStatus(items[index].Value, key.Device, key.VDOM); ok {
-			results[key.Device+"/"+key.VDOM] = status
+			result.Statuses[target] = status
 		}
 	}
-	if len(results) == 0 && firstErr != nil {
-		return nil, fmt.Errorf("read package status in ADOM %q: %w", adom, firstErr)
-	}
-	return results, nil
+	return result, nil
 }
 
 // callBatchWithSingleFallback reads params in envelopes of at most eight
@@ -884,7 +929,7 @@ func (c *FortiManager) callBatchReads(ctx context.Context, adom string, params [
 		case len(params) > 1 && ctx.Err() == nil && (kind == ErrorKindInvalid || kind == ErrorKindTimeout || kind == ErrorKindResponse):
 			// The envelope as a whole failed: read the items one by one so a
 			// single slow, oversized or rejected table cannot fail the rest.
-			return c.callSingleReadItems(ctx, params), nil
+			return c.callSingleReadItems(ctx, adom, params, true), nil
 		default:
 			return nil, err
 		}
@@ -949,7 +994,7 @@ func (c *FortiManager) rereadDenied(ctx context.Context, adom string, params []m
 				results[position] = rpcBatchItem{Value: value, Err: err}
 			}
 		} else {
-			results = c.callSingleReadItems(ctx, reread)
+			results = c.callSingleReadItems(ctx, adom, reread, false)
 		}
 		for position, index := range denied {
 			result := results[position]
@@ -978,11 +1023,22 @@ func (c *FortiManager) alignADOMContext(ctx context.Context, adom string) {
 	}}, false)
 }
 
-func (c *FortiManager) callSingleReadItems(ctx context.Context, params []map[string]any) []rpcBatchItem {
+// callSingleReadItems reads each param on its own. Unless the caller already
+// performed a denial re-read (it holds the lane and passes recheck=false), a
+// denial is re-checked after an ADOM-aligned pause like a batched read, so a
+// spurious code -11 is not reported as a missing permission.
+func (c *FortiManager) callSingleReadItems(ctx context.Context, adom string, params []map[string]any, recheck bool) []rpcBatchItem {
 	items := make([]rpcBatchItem, len(params))
+	var denied []int
 	for index, param := range params {
 		value, err := c.rpc.callWith(ctx, "get", []map[string]any{param}, false)
 		items[index] = rpcBatchItem{Value: value, Err: err}
+		if err != nil && DescribeError(err).Kind == ErrorKindPermission {
+			denied = append(denied, index)
+		}
+	}
+	if recheck && len(denied) > 0 {
+		c.rereadDenied(ctx, adom, params, denied, items)
 	}
 	return items
 }

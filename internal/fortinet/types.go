@@ -45,6 +45,10 @@ type DeviceGroup struct {
 	Name    string          `json:"name"`
 	Members []PackageMember `json:"members,omitempty"`
 	Raw     map[string]any  `json:"raw,omitempty"`
+	// MemberError reports that the group itself was read but its member table
+	// failed. The group stays in the list so one unreadable group does not hide
+	// the others; its membership is simply unknown.
+	MemberError string `json:"member_error,omitempty"`
 }
 
 type PolicyPackage struct {
@@ -182,11 +186,29 @@ type PackageStatus struct {
 	VDOM    string `json:"vdom"`
 	Package string `json:"package,omitempty"`
 	Status  string `json:"status"`
+	// Error explains why the stored state could not be read. Status is then
+	// "unknown", so the value is not mistaken for "no package installed".
+	Error string `json:"error,omitempty"`
 }
 
 // PackageStatusReader is an optional Manager capability.
 type PackageStatusReader interface {
 	PackageStatusBatch(context.Context, string, []PackageMember) (map[string]PackageStatus, error)
+}
+
+// PackageStatusResult carries the stored installation state of several device
+// VDOMs plus the per-target read errors. A target in Errors could not be read;
+// a target in neither map has no stored package state.
+type PackageStatusResult struct {
+	Statuses map[string]PackageStatus
+	Errors   map[string]error
+}
+
+// PackageStatusErrorReader is an optional extension of PackageStatusReader. It
+// reports why a target's stored state could not be read instead of silently
+// omitting it, so callers do not cache a failure as "no package installed".
+type PackageStatusErrorReader interface {
+	PackageStatusBatchWithErrors(context.Context, string, []PackageMember) (PackageStatusResult, error)
 }
 
 // RouteTarget names one device VDOM whose static routes should be read.

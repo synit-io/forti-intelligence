@@ -143,6 +143,63 @@ func checkProxy(param map[string]any, ratingOnly bool) error {
 	return fmt.Errorf("proxy action %q is not permitted", action)
 }
 
+// secretFieldNames are the appliance fields whose values are credentials. A
+// read that is otherwise permitted can still return them next to useful data
+// (an IPsec PSK beside the tunnel list, an SNMP community beside the interface),
+// so the value is replaced before it reaches a client.
+var secretFieldNames = map[string]bool{
+	"password":          true,
+	"passwd":            true,
+	"password2":         true,
+	"passwd2":           true,
+	"psksecret":         true,
+	"psk":               true,
+	"privatekey":        true,
+	"privatekeydata":    true,
+	"secretkey":         true,
+	"apikey":            true,
+	"authkey":           true,
+	"key":               false, // a route or object key is not a secret
+	"token":             true,
+	"community":         true,
+	"snmpcommunity":     true,
+	"snmptrapcommunity": true,
+}
+
+// redactSecrets replaces credential values in a decoded appliance answer with
+// a marker. The field name stays, so a caller sees that the value exists
+// without receiving it.
+func redactSecrets(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		for key, item := range typed {
+			if isSecretField(key) {
+				if text, ok := item.(string); ok && text == "" {
+					continue
+				}
+				if item == nil {
+					continue
+				}
+				typed[key] = "<redacted>"
+				continue
+			}
+			typed[key] = redactSecrets(item)
+		}
+		return typed
+	case []any:
+		for index, item := range typed {
+			typed[index] = redactSecrets(item)
+		}
+		return typed
+	}
+	return value
+}
+
+func isSecretField(name string) bool {
+	normalized := strings.ToLower(strings.NewReplacer("-", "", "_", "", " ", "").Replace(strings.TrimSpace(name)))
+	return secretFieldNames[normalized]
+}
+
 // sensitiveResource blocks reads of administrator, credential, and private
 // key material. Troubleshooting reads do not need those paths, and a URL
 // built from a device or object name must not be able to reach them.

@@ -12,9 +12,21 @@ import (
 type requestLane struct {
 	mu   sync.Mutex
 	busy bool
-	high []chan struct{}
-	low  []chan struct{}
+	high []laneWaiter
+	low  []laneWaiter
 }
+
+// laneWaiter is one queued request. since ages the waiter, so background work
+// is not starved by a steady stream of interactive requests.
+type laneWaiter struct {
+	ready chan struct{}
+	since time.Time
+}
+
+// laneAgingThreshold is how long a background request may wait before it is
+// served ahead of newly arrived interactive requests. Without it, continuous
+// tool traffic could hold the inventory refresh for its whole timeout.
+const laneAgingThreshold = 2 * time.Second
 
 func (l *requestLane) acquire(ctx context.Context) error {
 	low := isBackground(ctx)
@@ -24,7 +36,7 @@ func (l *requestLane) acquire(ctx context.Context) error {
 		l.mu.Unlock()
 		return nil
 	}
-	waiter := make(chan struct{})
+	waiter := laneWaiter{ready: make(chan struct{}), since: time.Now()}
 	if low {
 		l.low = append(l.low, waiter)
 	} else {
@@ -32,11 +44,11 @@ func (l *requestLane) acquire(ctx context.Context) error {
 	}
 	l.mu.Unlock()
 	select {
-	case <-waiter:
+	case <-waiter.ready:
 		return nil
 	case <-ctx.Done():
 		l.mu.Lock()
-		removed := removeWaiter(&l.high, waiter) || removeWaiter(&l.low, waiter)
+		removed := removeWaiter(&l.high, waiter.ready) || removeWaiter(&l.low, waiter.ready)
 		l.mu.Unlock()
 		if !removed {
 			// The lane was handed over just as the context ended; pass it on.
@@ -49,8 +61,12 @@ func (l *requestLane) acquire(ctx context.Context) error {
 func (l *requestLane) release() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	var next chan struct{}
+	var next laneWaiter
 	switch {
+	case len(l.low) > 0 && time.Since(l.low[0].since) >= laneAgingThreshold:
+		// Ageing: this background request has waited long enough to be served
+		// before newly arrived interactive ones.
+		next, l.low = l.low[0], l.low[1:]
 	case len(l.high) > 0:
 		next, l.high = l.high[0], l.high[1:]
 	case len(l.low) > 0:
@@ -59,12 +75,12 @@ func (l *requestLane) release() {
 		l.busy = false
 		return
 	}
-	close(next) // the lane stays busy and passes to the next waiter
+	close(next.ready) // the lane stays busy and passes to the next waiter
 }
 
-func removeWaiter(queue *[]chan struct{}, waiter chan struct{}) bool {
+func removeWaiter(queue *[]laneWaiter, waiter chan struct{}) bool {
 	for index, candidate := range *queue {
-		if candidate == waiter {
+		if candidate.ready == waiter {
 			*queue = append((*queue)[:index], (*queue)[index+1:]...)
 			return true
 		}

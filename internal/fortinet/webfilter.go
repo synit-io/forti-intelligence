@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/url"
 	"sort"
 	"strconv"
@@ -524,11 +525,12 @@ func (c *FortiManager) LookupURLRating(ctx context.Context, adom, device, vdom, 
 			postRefused = true
 			continue
 		}
-		if kind == ErrorKindInvalid {
+		if kind == ErrorKindInvalid && DescribeError(err).FortiGateStatus == http.StatusMethodNotAllowed {
+			// Only HTTP 405 proves the FortiGate refuses this method. A 400 or
+			// 404 means the request or the resource is wrong, which must not
+			// block the rating lookup for the next call.
 			methodRejected = true
-			if status := DescribeError(err).FortiGateStatus; status != 0 {
-				rejectedStatus = status
-			}
+			rejectedStatus = http.StatusMethodNotAllowed
 		}
 		if ctx.Err() != nil || kind == ErrorKindPermission || kind == ErrorKindAuth || kind == ErrorKindDeviceUnavailable || kind == ErrorKindTimeout {
 			break

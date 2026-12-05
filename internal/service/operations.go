@@ -397,12 +397,12 @@ func (s *Service) packageInstallStatuses(ctx context.Context, reader fortinet.Pa
 		memberKey[i] = member.Device + "/" + member.VDOM
 	}
 	shared, err := s.sharedRead(ctx, "pkgstatus\x00"+prefix+strings.Join(memberKey, ","), func() (any, error) {
-		return reader.PackageStatusBatch(ctx, adom, missing)
+		return readPackageStatuses(ctx, reader, adom, missing)
 	})
 	if err != nil {
 		return nil, err
 	}
-	read, _ := shared.(map[string]fortinet.PackageStatus)
+	read, _ := shared.(packageStatusRead)
 	now := time.Now()
 	s.webFilter.mu.Lock()
 	if s.cacheWriteAllowed(epoch) {
@@ -410,24 +410,51 @@ func (s *Service) packageInstallStatuses(ctx context.Context, reader fortinet.Pa
 			s.webFilter.status = map[string]packageStatusEntry{}
 		}
 		evictOlderThan(s.webFilter.status, webFilterConfigTTL, func(entry packageStatusEntry) time.Time { return entry.created })
-		for _, member := range missing {
-			key := member.Device + "/" + member.VDOM
-			status, found := read[key]
-			if found {
-				statuses[key] = status
-			}
-			s.webFilter.status[prefix+key] = packageStatusEntry{created: now, status: status, found: found}
+	}
+	for _, member := range missing {
+		key := member.Device + "/" + member.VDOM
+		if failure, failed := read.failures[key]; failed {
+			// A failed read says nothing about the installed package, so it
+			// is reported and not cached; the next call tries again.
+			statuses[key] = fortinet.PackageStatus{Device: member.Device, VDOM: member.VDOM, Status: "unknown", Error: failure.Error()}
+			continue
 		}
-	} else {
-		for _, member := range missing {
-			key := member.Device + "/" + member.VDOM
-			if status, found := read[key]; found {
-				statuses[key] = status
-			}
+		status, found := read.statuses[key]
+		if found {
+			statuses[key] = status
+		}
+		if s.cacheWriteAllowed(epoch) {
+			s.webFilter.status[prefix+key] = packageStatusEntry{created: now, status: status, found: found}
 		}
 	}
 	s.webFilter.mu.Unlock()
 	return statuses, nil
+}
+
+// packageStatusRead separates the stored package states that were read from
+// the targets whose read failed, so a failure is never cached as an absent
+// package.
+type packageStatusRead struct {
+	statuses map[string]fortinet.PackageStatus
+	failures map[string]error
+}
+
+// readPackageStatuses reads the stored installation state of several device
+// VDOMs in one batch, using the per-target error report when the Manager
+// provides it.
+func readPackageStatuses(ctx context.Context, reader fortinet.PackageStatusReader, adom string, members []fortinet.PackageMember) (any, error) {
+	if errorReader, ok := reader.(fortinet.PackageStatusErrorReader); ok {
+		result, err := errorReader.PackageStatusBatchWithErrors(ctx, adom, members)
+		if err != nil {
+			return nil, err
+		}
+		return packageStatusRead{statuses: result.Statuses, failures: result.Errors}, nil
+	}
+	statuses, err := reader.PackageStatusBatch(ctx, adom, members)
+	if err != nil {
+		return nil, err
+	}
+	return packageStatusRead{statuses: statuses}, nil
 }
 
 // CountFortiAnalyzerLogs submits a Log View search and then reads its count.
@@ -807,6 +834,12 @@ func (s *Service) snapshotGeneratedAt() time.Time {
 // resolveAnalyzerADOM uses the requested FortiAnalyzer ADOM, the single
 // ADOM configured on the profile, or root when the profile allows every ADOM.
 func (s *Service) resolveAnalyzerADOM(profile, requested string) (adom, source string, err error) {
+	return s.resolveAnalyzerADOMField(profile, requested, "analyzer_adom")
+}
+
+// resolveAnalyzerADOMField names the caller's own field in the error, so an
+// investigate request is told to set log_adom rather than analyzer_adom.
+func (s *Service) resolveAnalyzerADOMField(profile, requested, field string) (adom, source string, err error) {
 	requested = strings.TrimSpace(requested)
 	if requested != "" {
 		return requested, "request", nil
@@ -822,7 +855,7 @@ func (s *Service) resolveAnalyzerADOM(profile, requested string) (adom, source s
 	if len(configured.ADOMs) == 1 {
 		return configured.ADOMs[0], "configured", nil
 	}
-	return "", "", fmt.Errorf("analyzer_adom is required; FortiAnalyzer profile %q has several ADOMs (%s)", analyzer.Name(), strings.Join(configured.ADOMs, ", "))
+	return "", "", fmt.Errorf("%s is required; FortiAnalyzer profile %q has several ADOMs (%s)", field, analyzer.Name(), strings.Join(configured.ADOMs, ", "))
 }
 
 func parseClock(value string) (time.Time, error) {
@@ -913,24 +946,68 @@ func monitorRecords(value any) ([]map[string]any, monitorMetadata, int) {
 	return nil, monitorMetadata{}, 0
 }
 
+// appendProxyRows adds one row to rows. A FortiManager proxy answer wraps each
+// device's FortiOS REST response in a response object (with the target and the
+// transport status next to it), so the rows are inside that object; the
+// envelope itself is metadata, not a record.
+func appendProxyRows(rows []map[string]any, row map[string]any) []map[string]any {
+	nested, wrapped := row["response"]
+	if !wrapped {
+		return append(rows, row)
+	}
+	return append(rows, envelopeRows(nested)...)
+}
+
+// envelopeRows reads the rows out of a proxy response object. The object holds
+// the device's REST payload next to transport metadata (http_status, status,
+// target), so only its row-bearing values produce records: an answer that
+// carries no rows yields none instead of the envelope itself.
+func envelopeRows(value any) []map[string]any {
+	switch typed := value.(type) {
+	case []any, []map[string]any:
+		return recordsOf(typed)
+	case map[string]any:
+		for _, key := range []string{"results", "objects", "records", "sessions", "data"} {
+			nested, ok := typed[key]
+			if !ok || nested == nil {
+				continue
+			}
+			if rows := recordsOf(nested); len(rows) > 0 {
+				return rows
+			}
+		}
+	}
+	return nil
+}
+
 func recordsOf(value any) []map[string]any {
 	switch typed := value.(type) {
 	case nil:
 		return nil
 	case []map[string]any:
-		return append([]map[string]any(nil), typed...)
+		rows := make([]map[string]any, 0, len(typed))
+		for _, row := range typed {
+			rows = appendProxyRows(rows, row)
+		}
+		return rows
 	case []any:
 		rows := make([]map[string]any, 0, len(typed))
 		for _, item := range typed {
 			if row, ok := item.(map[string]any); ok {
-				rows = append(rows, row)
+				rows = appendProxyRows(rows, row)
 			}
 		}
 		return rows
 	case map[string]any:
-		for _, key := range []string{"objects", "results", "records", "sessions", "data"} {
+		for _, key := range []string{"response", "objects", "results", "records", "sessions", "data"} {
 			nested, ok := typed[key]
 			if !ok || nested == nil {
+				continue
+			}
+			if key == "response" {
+				if rows := envelopeRows(nested); len(rows) > 0 {
+					return rows
+				}
 				continue
 			}
 			switch nested.(type) {

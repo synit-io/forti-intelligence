@@ -48,7 +48,7 @@ type RouteLookupOutput struct {
 // next hop that is an inventoried FortiGate interface.
 type RoutePath struct {
 	Hops []RouteHop `json:"hops"`
-	// End says why the walk stopped: leaves_managed_network,
+	// End says why the walk stopped: leaves_managed_network, local_gateway,
 	// destination_connected, no_route, blackhole, ambiguous_next_hop,
 	// tentative_decision, loop or max_hops.
 	End string `json:"end"`
@@ -250,6 +250,7 @@ func (s *Service) resolveRouteAddress(ctx context.Context, input RouteLookupInpu
 	if input.Live {
 		output.LiveRoute = s.liveRoute(ctx, snapshot, base.Scope, tuple.dst)
 	}
+	output.RouteResult.Errors = dedupeRefreshErrors(output.RouteResult.Errors)
 	return output, nil
 }
 
@@ -399,6 +400,10 @@ func (s *Service) followRoute(ctx context.Context, snapshot inventory.Snapshot, 
 			path.End = "destination_connected"
 			path.Note = fmt.Sprintf("%s/%s reaches %s on a connected network (%s).", device.Name, vdom, tuple.dst, strings.Join(decision.EgressInterfaces, ", "))
 			return path
+		case len(decision.NextHops) == 0 && localGateways(device, decision.Gateways):
+			path.End = "local_gateway"
+			path.Note = fmt.Sprintf("%s/%s routes %s to a gateway that is one of its own interface addresses (%s): the next hop is local (a tunnel endpoint, a loopback or the device itself), so the configured path stops here and the downstream filtering of that path stays unverified.", device.Name, vdom, tuple.dst, strings.Join(decision.Gateways, ", "))
+			return path
 		case len(decision.NextHops) == 0:
 			path.End = "leaves_managed_network"
 			path.Note = fmt.Sprintf("%s/%s has a configured next hop %s with no exact inventoried FortiGate interface owner. The trace ends at this inventory boundary; downstream routing and filtering remain unverified. Check the carrying policy and web filtering at each managed hop.", device.Name, vdom, strings.Join(decision.Gateways, ", "))
@@ -514,13 +519,63 @@ func (s *Service) routeResolver(ctx context.Context, device fortinet.Device, vdo
 	// Only address tables are read, in one request; routing never needs
 	// service objects.
 	objects := s.policyObjects(ctx, manager, device.ADOM, ipv6, false, snapshotAt)
-	result.Errors = append(result.Errors, objects.errors...)
+	// The same ADOM read serves every device of the ADOM, so its error would
+	// otherwise be reported once per device.
+	result.Errors = dedupeRefreshErrors(append(result.Errors, objects.errors...))
 	notes := []string{"Rule address objects were resolved with their ADOM values; per-device dynamic mappings were not evaluated."}
+	if len(objects.errors) > 0 {
+		notes = append(notes, "Rule address objects could not be read completely, so policy-route and SD-WAN rules that name address objects stay undecided.")
+	}
 	notes = append(notes, objects.warnings...)
 	if len(objects.addresses) == 0 {
 		return nil, notes
 	}
 	return newAddressResolver(objects.addresses), notes
+}
+
+// dedupeRefreshErrors drops repeated structured errors. One ADOM-level read
+// serves every device of the ADOM, so its failure would otherwise be listed
+// once per device.
+func dedupeRefreshErrors(errors []inventory.RefreshError) []inventory.RefreshError {
+	seen := make(map[string]struct{}, len(errors))
+	deduped := make([]inventory.RefreshError, 0, len(errors))
+	for _, item := range errors {
+		key := strings.Join([]string{item.Profile, item.ADOM, item.Device, item.Package, item.Stage, item.Resource, item.Message}, "\x00")
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		deduped = append(deduped, item)
+	}
+	return deduped
+}
+
+// localGateways reports whether every gateway of the decision is an address of
+// the device itself. Such a next hop is local (tunnel endpoint, loopback or the
+// device itself), not a step beyond the managed network.
+func localGateways(device fortinet.Device, gateways []string) bool {
+	if len(gateways) == 0 {
+		return false
+	}
+	for _, gateway := range gateways {
+		address, err := netip.ParseAddr(gateway)
+		if err != nil {
+			return false
+		}
+		local := false
+		for _, iface := range device.Interfaces {
+			// Only the device's own address is a local next hop. An address
+			// inside one of its subnets is the normal peering gateway.
+			if configured := net.ParseIP(strings.TrimSpace(iface.IP)); configured != nil && configured.Equal(net.IP(address.AsSlice())) {
+				local = true
+				break
+			}
+		}
+		if !local {
+			return false
+		}
+	}
+	return true
 }
 
 func routeVDOM(vdom string) string {

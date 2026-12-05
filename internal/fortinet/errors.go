@@ -191,6 +191,30 @@ func containsAny(value string, needles ...string) bool {
 	return false
 }
 
+// errPolicyBlocked marks a request the local read-only policy rejected before
+// it was sent. It carries no information about the appliance session.
+var errPolicyBlocked = errors.New("request blocked by the read-only policy")
+
+// errRelayedFortiGate marks failure text that came from a FortiGate behind
+// FortiManager. Its wording is the device's, not FortiManager's.
+var errRelayedFortiGate = errors.New("relayed FortiGate response")
+
+// markRelayedFortiGate records that a structured failure's message came from a
+// proxied FortiGate, so session detection does not read it as FortiManager's
+// own answer.
+func markRelayedFortiGate(err error) error {
+	var failure *rpcFailure
+	if !errors.As(err, &failure) {
+		return err
+	}
+	cause := failure.cause
+	if cause == nil || !errors.Is(cause, errRelayedFortiGate) {
+		cause = errors.Join(errRelayedFortiGate, cause)
+	}
+	info := failure.info
+	return &rpcFailure{info: info, cause: cause}
+}
+
 func errorWithResource(err error, resource string) error {
 	if err == nil || resource == "" {
 		return err

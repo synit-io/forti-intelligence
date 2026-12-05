@@ -18,6 +18,11 @@ import (
 )
 
 type PolicyLookupInput struct {
+	// sourceInterfaceSelectors holds the interface and zone names a route
+	// trace resolved for the packet's ingress. It is set by investigate, where
+	// several selectors belong to one hop, and is not part of the tool input.
+	sourceInterfaceSelectors []string
+
 	Profile         string `json:"profile,omitempty" jsonschema:"FortiManager profile name; all inventoried FortiManager profiles are searched when omitted"`
 	ADOM            string `json:"adom,omitempty" jsonschema:"Limit candidates to one ADOM"`
 	Device          string `json:"device,omitempty" jsonschema:"Limit candidates to one managed FortiGate name"`
@@ -655,7 +660,11 @@ func (s *Service) runLiveLookups(ctx context.Context, output *PolicyLookupOutput
 		output.Warnings = append(output.Warnings, fmt.Sprintf("%d further live policy lookups were skipped (at most %d per call); narrow the lookup with device, source_interface or protocol for live evidence on every path.", capped, maxLiveLookups))
 	}
 	if outOfBudget > 0 {
-		output.Warnings = append(output.Warnings, fmt.Sprintf("%d live policy lookups were skipped because the remaining request budget could not wait for a FortiGate answer; the configured verdicts are complete.", outOfBudget))
+		message := fmt.Sprintf("%d live policy lookups were skipped because the remaining request budget could not wait for a FortiGate answer.", outOfBudget)
+		if output.Complete {
+			message += " The configured verdicts are complete."
+		}
+		output.Warnings = append(output.Warnings, message)
 	}
 	if afterTimeout > 0 {
 		output.Warnings = append(output.Warnings, fmt.Sprintf("%d live policy lookups were skipped on FortiGates that did not answer a previous lookup within %d s.", afterTimeout, fortinet.PolicyLookupTimeoutSeconds))
@@ -925,8 +934,17 @@ func policyDeviceScopes(device fortinet.Device, wanted string) []fortinet.Device
 // protocol so one flow does not borrow another's route.
 func (s *Service) policyCandidate(ctx context.Context, device fortinet.Device, sourceIP net.IP, destinationIPs []net.IP, input PolicyLookupInput, snapshotAt time.Time) (candidateState, bool) {
 	source, _ := matchingInterfaces(device.Interfaces, sourceIP, nil, input.SourceInterface)
+	if len(input.sourceInterfaceSelectors) > 0 {
+		source = uniqueStrings(append(source, matchingSelectorInterfaces(device.Interfaces, input.sourceInterfaceSelectors)...))
+	}
 	if input.SourceInterface != "" && len(source) == 0 {
 		return candidateState{}, false
+	}
+	if input.SourceInterface != "" && len(source) > 1 {
+		// An explicit selector may name a zone with several members. Narrow it
+		// to the member that carries the source IP, so a policy for the wrong
+		// ingress member does not match the flow.
+		source = interfacesContaining(device.Interfaces, source, sourceIP)
 	}
 	base := PolicyCandidate{
 		Profile: device.Profile, ADOM: device.ADOM, Device: device.Name,
@@ -968,6 +986,21 @@ func (s *Service) policyCandidate(ctx context.Context, device fortinet.Device, s
 	state.candidate.DestinationZones = uniqueStrings(state.candidate.DestinationZones)
 	state.candidate.Warnings = uniqueStrings(state.candidate.Warnings)
 	return state, len(source) > 0 || len(state.candidate.DestinationInterfaces) > 0
+}
+
+// matchingSelectorInterfaces returns the interfaces selected by any of the
+// names or zones a route trace resolved for the ingress side of a flow.
+func matchingSelectorInterfaces(interfaces []fortinet.Interface, selectors []string) []string {
+	var source []string
+	for _, iface := range interfaces {
+		for _, selector := range selectors {
+			if interfaceSelectorMatches(iface, selector) {
+				source = append(source, iface.Name)
+				break
+			}
+		}
+	}
+	return uniqueStrings(source)
 }
 
 func matchingInterfaces(interfaces []fortinet.Interface, sourceIP net.IP, destinationIPs []net.IP, explicit string) ([]string, []string) {
@@ -1327,7 +1360,7 @@ func matchPolicy(policy fortinet.FirewallPolicy, candidate candidateState, packa
 	sourceSelectors := append(append([]string{}, candidate.candidate.SourceInterfaces...), candidate.candidate.SourceZones...)
 	destinationSelectors := append(append([]string{}, candidate.candidate.DestinationInterfaces...), candidate.candidate.DestinationZones...)
 	destinationResolved := len(candidate.candidate.DestinationInterfaces) > 0
-	if mapped := addresses.mappedIPs(destinationNames, destinationIP); len(mapped) > 0 {
+	if mapped := addresses.mappedIPs(destinationNames, destinationIP, input.DestinationPort, input.Protocol); len(mapped) > 0 {
 		// FortiOS matches a VIP policy's dstintf against the path to the
 		// mapped (internal) address, not to the address the client used.
 		interfaces, zones := mappedDestinationSelectors(candidate.device, mapped)
@@ -1353,8 +1386,8 @@ func matchPolicy(policy fortinet.FirewallPolicy, candidate candidateState, packa
 		match.Warnings = append(match.Warnings, "Destination interface was not resolved from inventory; policy interface was not used as a hard filter.")
 	}
 
-	sourceMatched, sourceKnown, sourceEvidence := addresses.side(sourceNames, sourceISDB, sourceIP, policy.SourceNegate)
-	destinationMatched, destinationKnown, destinationEvidence := addresses.side(destinationNames, destinationISDB, destinationIP, policy.DestinationNegate)
+	sourceMatched, sourceKnown, sourceEvidence := addresses.side(sourceNames, sourceISDB, sourceIP, policy.SourceNegate, nil)
+	destinationMatched, destinationKnown, destinationEvidence := addresses.side(destinationNames, destinationISDB, destinationIP, policy.DestinationNegate, &input)
 	if !sourceMatched && sourceKnown {
 		return false, PolicyMatch{}
 	}
@@ -1363,7 +1396,7 @@ func matchPolicy(policy fortinet.FirewallPolicy, candidate candidateState, packa
 	}
 	match.AddressEvidence = append(match.AddressEvidence, sourceEvidence...)
 	match.AddressEvidence = append(match.AddressEvidence, destinationEvidence...)
-	match.TranslationEvidence = addresses.translations(destinationNames, destinationIP)
+	match.TranslationEvidence = addresses.translations(destinationNames, destinationIP, input.DestinationPort, input.Protocol)
 	if sourceISDB || destinationISDB {
 		match.Warnings = append(match.Warnings, fmt.Sprintf("The policy matches an Internet Service (ISDB) entry (%s) instead of addresses; its address list is not in FortiManager, so the match is tentative.", strings.Join(policy.InternetServices, ", ")))
 	}
@@ -1438,23 +1471,27 @@ func newAddressResolver(objects []fortinet.AddressObject) *addressResolver {
 // the flow's IP family. An internet service replaces the address list and
 // cannot be evaluated from FortiManager; an empty list (fields missing from
 // the read) is unknown rather than "all".
-func (r *addressResolver) side(names []string, internetService bool, ip net.IP, negate bool) (matched, known bool, evidence []string) {
+func (r *addressResolver) side(names []string, internetService bool, ip net.IP, negate bool, flow *PolicyLookupInput) (matched, known bool, evidence []string) {
 	if internetService {
 		return true, false, []string{"internet-service"}
 	}
 	if len(names) == 0 {
 		return true, false, nil
 	}
-	return r.matches(names, ip, negate)
+	return r.matchesFlow(names, ip, negate, flow)
 }
 
 func (r *addressResolver) matches(names []string, ip net.IP, negate bool) (matched, known bool, evidence []string) {
+	return r.matchesFlow(names, ip, negate, nil)
+}
+
+func (r *addressResolver) matchesFlow(names []string, ip net.IP, negate bool, flow *PolicyLookupInput) (matched, known bool, evidence []string) {
 	if len(names) == 0 || containsFold(names, "all") || containsFold(names, "all_ipv4") && ip.To4() != nil || containsFold(names, "all_ipv6") && ip.To4() == nil {
 		return !negate, true, []string{"all"}
 	}
 	unknown := false
 	for _, name := range names {
-		objectMatched, objectKnown := r.matchesOne(name, ip)
+		objectMatched, objectKnown := r.matchesOne(name, ip, flow)
 		if objectMatched {
 			evidence = append(evidence, name)
 			if negate {
@@ -1472,7 +1509,7 @@ func (r *addressResolver) matches(names []string, ip net.IP, negate bool) (match
 	return false, !unknown, evidence
 }
 
-func (r *addressResolver) matchesOne(name string, ip net.IP) (bool, bool) {
+func (r *addressResolver) matchesOne(name string, ip net.IP, flow *PolicyLookupInput) (bool, bool) {
 	name = strings.TrimSpace(name)
 	if strings.EqualFold(name, "all") {
 		return true, true
@@ -1484,6 +1521,9 @@ func (r *addressResolver) matchesOne(name string, ip net.IP) (bool, bool) {
 	if !ok {
 		return false, false
 	}
+	if flow != nil && object.MappedIP != "" && !vipCoversFlow(object, flow.DestinationPort, flow.Protocol) {
+		return false, true
+	}
 	if r.visiting[name] {
 		return false, false
 	}
@@ -1492,13 +1532,37 @@ func (r *addressResolver) matchesOne(name string, ip net.IP) (bool, bool) {
 	if object.DynamicMappings > 0 {
 		// Per-device mappings give this object another value on some
 		// FortiGates; which one applies is not evaluated.
-		matched, _ := r.matchesObject(object, ip)
+		matched, _ := r.matchesObject(object, ip, flow)
 		return matched, false
 	}
-	return r.matchesObject(object, ip)
+	return r.matchesObject(object, ip, flow)
 }
 
-func (r *addressResolver) matchesObject(object fortinet.AddressObject, ip net.IP) (bool, bool) {
+// vipCoversFlow reports whether a VIP object applies to the flow's destination
+// port. A port-forwarding VIP is bound to its external port range, so a
+// connection to another port of the same external address is not translated by
+// it. An unknown destination port leaves the question open, which keeps the
+// previous behaviour for lookups without a port.
+func vipCoversFlow(object fortinet.AddressObject, port int, protocol string) bool {
+	if configured := rawProtocol(object); configured != "" && protocol != "" && !strings.EqualFold(protocol, "any") && configured != strings.ToLower(protocol) {
+		return false
+	}
+	if object.ExternalPort == "" || port <= 0 {
+		return true
+	}
+	return portInRanges(object.ExternalPort, port)
+}
+
+// rawProtocol reads the protocol a VIP is bound to from the appliance record.
+func rawProtocol(object fortinet.AddressObject) string {
+	value, ok := object.Raw["protocol"]
+	if !ok || value == nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(fmt.Sprint(value)))
+}
+
+func (r *addressResolver) matchesObject(object fortinet.AddressObject, ip net.IP, flow *PolicyLookupInput) (bool, bool) {
 	if object.Subnet != "" {
 		if network, ok := parseSubnet(object.Subnet); ok {
 			return network.Contains(ip), true
@@ -1517,13 +1581,13 @@ func (r *addressResolver) matchesObject(object fortinet.AddressObject, ip net.IP
 	if len(object.Members) > 0 {
 		unknown := false
 		for _, member := range object.Members {
-			matched, known := r.matchesOne(member, ip)
+			matched, known := r.matchesOne(member, ip, flow)
 			if matched {
 				if len(object.ExcludeMembers) > 0 {
 					// exclude enable: addresses of the excluded members do not
 					// match the group.
 					for _, excluded := range object.ExcludeMembers {
-						excludedMatch, excludedKnown := r.matchesOne(excluded, ip)
+						excludedMatch, excludedKnown := r.matchesOne(excluded, ip, flow)
 						if excludedMatch {
 							return false, excludedKnown && known
 						}
@@ -1547,7 +1611,7 @@ func (r *addressResolver) matchesObject(object fortinet.AddressObject, ip net.IP
 
 // mappedIPs returns the mapped (internal) addresses of the VIPs among names
 // that match ip.
-func (r *addressResolver) mappedIPs(names []string, ip net.IP) []net.IP {
+func (r *addressResolver) mappedIPs(names []string, ip net.IP, port int, protocol string) []net.IP {
 	var mapped []net.IP
 	visiting := make(map[string]bool)
 	var visit func(string)
@@ -1559,7 +1623,7 @@ func (r *addressResolver) mappedIPs(names []string, ip net.IP) []net.IP {
 		visiting[object.Name] = true
 		defer delete(visiting, object.Name)
 		if object.MappedIP != "" {
-			if matched, _ := r.matchesOne(object.Name, ip); matched {
+			if matched, _ := r.matchesOne(object.Name, ip, nil); matched && vipCoversFlow(object, port, protocol) {
 				first := strings.FieldsFunc(object.MappedIP, func(r rune) bool { return r == '-' || r == ' ' || r == ',' || r == '/' })
 				if len(first) > 0 {
 					if address := net.ParseIP(strings.TrimSpace(first[0])); address != nil {
@@ -1594,7 +1658,7 @@ func mappedDestinationSelectors(device fortinet.Device, mapped []net.IP) ([]stri
 	return interfaces, interfaceZonesForNames(device.Interfaces, interfaces)
 }
 
-func (r *addressResolver) translations(names []string, ip net.IP) []string {
+func (r *addressResolver) translations(names []string, ip net.IP, port int, protocol string) []string {
 	seen := make(map[string]struct{})
 	visiting := make(map[string]bool)
 	var result []string
@@ -1607,8 +1671,8 @@ func (r *addressResolver) translations(names []string, ip net.IP) []string {
 		}
 		visiting[name] = true
 		defer delete(visiting, name)
-		matched, _ := r.matchesOne(name, ip)
-		if matched && object.MappedIP != "" {
+		matched, _ := r.matchesOne(name, ip, nil)
+		if matched && object.MappedIP != "" && vipCoversFlow(object, port, protocol) {
 			evidence := fmt.Sprintf("%s -> %s", object.Name, object.MappedIP)
 			if object.MappedPort != "" {
 				evidence += ":" + object.MappedPort
@@ -1753,7 +1817,14 @@ func (r *serviceResolver) matchesOne(name string, input PolicyLookupInput) (bool
 		}
 	}
 	if selected == "" {
-		return false, hasPortRange
+		if !hasPortRange {
+			// The object restricts the protocol only, so every port of that
+			// protocol is covered and the protocol check above already passed.
+			return true, true
+		}
+		// The range belongs to another protocol, so this object does not
+		// cover the flow.
+		return false, true
 	}
 	return servicePortsMatch(selected, input.DestinationPort, input.SourcePort)
 }
@@ -1789,7 +1860,7 @@ var builtinServices = map[string]builtinService{
 	"smtp":   {protocol: "tcp", ports: "25"},
 	"smtps":  {protocol: "tcp", ports: "465"},
 	"dns":    {protocol: "tcp/udp", ports: "53"},
-	"ntp":    {protocol: "tcp/udp", ports: "123"},
+	"ntp":    {protocol: "udp", ports: "123"},
 	"ldap":   {protocol: "tcp", ports: "389"},
 	"ldaps":  {protocol: "tcp", ports: "636"},
 	"rdp":    {protocol: "tcp", ports: "3389"},

@@ -114,8 +114,9 @@ func ResolveRouteIn(snapshot Snapshot, query RouteQuery) (RouteResult, error) {
 			result.Profiles = append(result.Profiles, profile)
 		}
 	}
+	adomProfiles := profilesHoldingADOM(snapshot, query.ADOM)
 	for _, failure := range snapshot.Errors {
-		if query.Profile != "" && failure.Profile != query.Profile || query.ADOM != "" && failure.ADOM != "" && failure.ADOM != query.ADOM || query.Device != "" && failure.Device != "" && failure.Device != query.Device {
+		if !failureInScope(failure, query.Profile, query.ADOM, query.Device, adomProfiles) {
 			continue
 		}
 		if failure.Stage == "list_routes" || failure.Stage == "list_interfaces" || failure.Stage == "list_devices" || failure.Stage == "list_adoms" || failure.Stage == "refresh" {

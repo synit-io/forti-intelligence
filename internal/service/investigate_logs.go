@@ -15,7 +15,7 @@ func (s *Service) investigateLogs(ctx context.Context, input InvestigateInput, o
 	if filter == "" {
 		return fortinet.LogSearchResult{}, fmt.Errorf("no concrete destination of the source address family was resolved; traffic search skipped")
 	}
-	adom, _, err := s.resolveAnalyzerADOM(input.LogProfile, input.LogADOM)
+	adom, _, err := s.resolveAnalyzerADOMField(input.LogProfile, input.LogADOM, "log_adom")
 	if err != nil {
 		return fortinet.LogSearchResult{}, err
 	}

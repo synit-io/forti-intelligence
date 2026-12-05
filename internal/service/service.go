@@ -54,6 +54,11 @@ type Service struct {
 	// background tracks refresh_inventory and web filter loads that outlive
 	// the caller, so shutdown can wait for them before closing clients.
 	background sync.WaitGroup
+	// bgCtx bounds that detached work. It ignores the caller's cancellation,
+	// which must not abort a refresh, but is cancelled at shutdown so the
+	// process does not wait for a refresh it no longer needs.
+	bgCtx    context.Context
+	bgCancel context.CancelFunc
 	// cacheEpoch increments on clearCaches. A read that started earlier
 	// must not write its result back into the new maps.
 	cacheEpoch atomic.Uint64
@@ -161,6 +166,7 @@ func New(cfg config.Config, store *inventory.Store, managers map[string]fortinet
 		dnsCache:        make(map[string]dnsCacheEntry),
 		webFilter:       newWebFilterCaches(),
 	}
+	service.bgCtx, service.bgCancel = context.WithCancel(context.Background())
 	if store != nil {
 		// Background refreshes re-read policy tables a tool already cached.
 		// Explicit refresh_inventory clears those caches and does not use
@@ -323,6 +329,10 @@ func cloneIPAddrs(addresses []net.IPAddr) []net.IPAddr {
 	return cloned
 }
 
+// maxDNSCacheEntries bounds the DNS cache independently of the TTLs, so a
+// client that resolves many distinct names cannot grow it without limit.
+const maxDNSCacheEntries = 4096
+
 func (s *Service) evictDNSLocked() {
 	now := time.Now()
 	for host, entry := range s.dnsCache {
@@ -331,6 +341,23 @@ func (s *Service) evictDNSLocked() {
 		if addressesDead && cnameDead {
 			delete(s.dnsCache, host)
 		}
+	}
+	for len(s.dnsCache) > maxDNSCacheEntries {
+		oldestHost := ""
+		var oldest time.Time
+		for host, entry := range s.dnsCache {
+			expiry := entry.addressExpiry
+			if entry.cnameExpiry.After(expiry) {
+				expiry = entry.cnameExpiry
+			}
+			if oldestHost == "" || expiry.Before(oldest) {
+				oldestHost, oldest = host, expiry
+			}
+		}
+		if oldestHost == "" {
+			return
+		}
+		delete(s.dnsCache, oldestHost)
 	}
 }
 
@@ -369,7 +396,7 @@ func (s *Service) RefreshInventory(ctx context.Context) (inventory.Snapshot, err
 				slog.Error("inventory refresh panicked", "panic", fmt.Sprint(recovered))
 			}
 		}()
-		refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.RefreshTimeoutDuration())
+		refreshCtx, cancel := context.WithTimeout(s.backgroundContext(), s.cfg.RefreshTimeoutDuration())
 		defer cancel()
 		s.store.Refresh(refreshCtx)
 		s.clearCaches()
@@ -385,6 +412,24 @@ func (s *Service) RefreshInventory(ctx context.Context) (inventory.Snapshot, err
 // started with goBackground have finished.
 func (s *Service) WaitBackground() {
 	s.background.Wait()
+}
+
+// Shutdown cancels detached background work (a refresh_inventory that outlived
+// its caller, a running web filter load) so WaitBackground returns promptly at
+// shutdown instead of waiting for the whole refresh timeout.
+func (s *Service) Shutdown() {
+	if s != nil && s.bgCancel != nil {
+		s.bgCancel()
+	}
+}
+
+// backgroundContext is the parent of detached background work: it ignores the
+// caller's deadline but is cancelled at shutdown.
+func (s *Service) backgroundContext() context.Context {
+	if s == nil || s.bgCtx == nil {
+		return context.Background()
+	}
+	return s.bgCtx
 }
 
 func (s *Service) goBackground(fn func()) {
@@ -422,6 +467,7 @@ func (s *Service) ListFortiGates(ctx context.Context, profile, adom string, incl
 		return inventory.Snapshot{}, fmt.Errorf("inventory store is not configured")
 	}
 	snapshot := s.store.Snapshot()
+	stored := snapshot
 	{
 		filtered := snapshot
 		matchingProfiles := make(map[string]struct{})
@@ -507,12 +553,54 @@ func (s *Service) ListFortiGates(ctx context.Context, profile, adom string, incl
 		filteredDevices = append(filteredDevices, device)
 	}
 	snapshot.Devices = filteredDevices
+	if profile != "" || adom != "" {
+		if !scopeKnown(stored, profile, adom) {
+			scope := profile
+			if adom != "" {
+				scope = profile + "/" + adom
+			}
+			return inventory.Snapshot{}, fmt.Errorf("no inventory record matches %q; check the profile and ADOM names, or run refresh_inventory", scope)
+		}
+	}
 	if !includeRaw {
 		for index := range snapshot.ADOMs {
 			snapshot.ADOMs[index].ADOM.Raw = nil
 		}
 	}
 	return snapshot, nil
+}
+
+// scopeKnown reports whether the stored snapshot knows the requested profile
+// and ADOM anywhere, so a filter that matches nothing can be told apart from an
+// empty inventory.
+func scopeKnown(snapshot inventory.Snapshot, profile, adom string) bool {
+	match := func(candidateProfile, candidateADOM string) bool {
+		if profile != "" && candidateProfile != profile {
+			return false
+		}
+		return adom == "" || candidateADOM == adom
+	}
+	for _, record := range snapshot.ADOMs {
+		if match(record.Profile, record.ADOM.Name) {
+			return true
+		}
+	}
+	for _, device := range snapshot.Devices {
+		if match(device.Profile, device.ADOM) {
+			return true
+		}
+	}
+	for _, notice := range snapshot.UnavailableDevices {
+		if match(notice.Profile, notice.ADOM) {
+			return true
+		}
+	}
+	for _, state := range snapshot.Profiles {
+		if match(state.Profile, "") {
+			return true
+		}
+	}
+	return false
 }
 
 // stripDeviceRaw drops the appliance records that parsed fields already
