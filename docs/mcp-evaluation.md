@@ -23,7 +23,7 @@ Use a separate output directory for each revision you compare. The script writes
 
 ## Implementation status
 
-| Area | Available in v2.3.1 |
+| Area | Available in v3.0.0 |
 | --- | --- |
 | Tool discovery | The server advertises 29 tools by default. Disabling a tool removes it from discovery and rejects direct calls. The fixture script measures the default catalog in both rating configurations. |
 | Investigation results | Full detail is the default. The compact view removes duplicate evidence and raw live lookup data. Fixtures compare policy decisions, unknown source ports, multiple destinations, and partial reads across both views. |

@@ -1,6 +1,6 @@
 # Fortinet traffic investigation
 
-These terms describe the scope of traffic evidence in Forti Intelligence v2.3.1.
+These terms describe the scope of traffic evidence in Forti Intelligence v3.0.0.
 
 ## Language
 

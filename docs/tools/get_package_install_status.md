@@ -1,6 +1,6 @@
 # `get_package_install_status`
 
-Check whether FortiManager reports a device policy package as installed, modified, or unknown.
+Check whether FortiManager reports a device policy package as installed, modified, or unknown. A failed target read reports `status: "unknown"` with an `error` field and is retried on a later call.
 
 **Evidence and freshness:** FortiManager stored package status; shares the five-minute package-status cache with web-filter checks.
 

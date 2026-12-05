@@ -2,14 +2,14 @@
 
 Get a bounded match count without returning log rows, with optional deny, web-filter, or IPS focus.
 
-**Evidence and freshness:** FortiAnalyzer Log View search plus `/logview/adom/<adom>/logsearch/count/<task_id>`; rows are omitted.
+**Evidence and freshness:** FortiAnalyzer Log View search plus `/logview/adom/<adom>/logsearch/count/<task_id>`. The `count` field contains the count endpoint data. Rows are omitted.
 
 ## Inputs
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
 | `profile` | string | No | FortiAnalyzer profile. The default profile is used when omitted. |
-| `adom` | string | No | FortiAnalyzer ADOM, not the FortiManager ADOM |
+| `adom` | string | No | FortiAnalyzer ADOM. Required unless the profile allows exactly one ADOM. |
 | `device` | string | No | Logged device name (devname). Use map_analyzer_device to translate a FortiManager FortiGate name. |
 | `filter` | string | No | Extra Log View filter, ANDed with the focus filter |
 | `start` | string | No | Range start as RFC3339 with an explicit offset; one hour ago when omitted |

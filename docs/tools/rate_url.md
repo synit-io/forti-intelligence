@@ -2,7 +2,7 @@
 
 Get the FortiGuard category of a concrete URL once, then reuse it for every filtering FortiGate on the path.
 
-**Evidence and freshness:** FortiGuard rating through a managed FortiGate and FortiManager proxy; URL ratings are cached for 15 minutes and category lists for one hour.
+**Evidence and freshness:** FortiGuard rating through a managed FortiGate and FortiManager proxy; Successful ratings are cached by FortiManager profile and URL for 15 minutes. Category lists are cached for an hour.
 
 ## Inputs
 
@@ -32,7 +32,7 @@ The identifiers and values below are fictional. Replace them with your verified 
 
 ## Behavior and limits
 
-`rate_url` takes `url` and optional `profile`, `adom`, `device`, `vdom`. A URL rated in the last 15 minutes is answered from cache (`rating.cached`, `rating.rated_at`) without a FortiGate request. It rates the host and path (scheme and trailing slash dropped) through the FortiManager proxy (`/sys/proxy/json`) on one managed FortiGate: the dedicated rating FortiGate `rating.device` when configured, otherwise the `device` given. The agent chooses that device by tracing the user's traffic ([SYSTEM.md](../../SYSTEM.md)); the server never picks an arbitrary FortiGate. If the configured device is offline or fails, the given device is tried. The result lists the categories (id, name, group), `rating.selection` and `rating.account` (which device and account answered), one short reason per failed device in `rating.attempt_errors`, and a `next_step` naming the `check_web_filter` call. It usually needs one proxy request plus the category list, which is cached for an hour.
+`rate_url` takes `url` and optional `profile`, `adom`, `device`, `vdom`. The same URL can reuse a successful rating made in the last 15 minutes (`rating.cached`, `rating.rated_at`). A failed lookup can be retried immediately. It rates the host and path (scheme and a bare root slash omitted) through the FortiManager proxy (`/sys/proxy/json`) on one managed FortiGate: the dedicated rating FortiGate `rating.device` when configured, otherwise the `device` given. The agent chooses that device by tracing the user's traffic ([SYSTEM.md](../../SYSTEM.md)); the server never picks an arbitrary FortiGate. If the configured device is offline or fails, the given device is tried. The result lists the categories (id, name, group), `rating.selection` and `rating.account` (which device and account answered), one short reason per failed device in `rating.attempt_errors`, and a `next_step` naming the `check_web_filter` call. It usually needs one proxy request plus the category list, which is cached for an hour.
 
 FortiOS 7.4 serves the rating only as `POST …/utm/rating-lookup/select` (GET returns HTTP 405), and FortiManager forwards a proxied POST only for an account with JSON API Read-Write. Two ways to allow it:
 
@@ -41,7 +41,7 @@ FortiOS 7.4 serves the rating only as `POST …/utm/rating-lookup/select` (GET r
 
 Either way, the server enforces its own limits before any request leaves the process. A central request allowlist permits FortiManager `get` reads and limits `exec` to login, logout, and the device proxy. Through the proxy it permits GET reads of `/api/v2/monitor/*` and `/api/v2/cmdb/*`, and POST only to `/api/v2/monitor/utm/rating-lookup/select`, carrying exactly one URL and an optional language. Sensitive administrator and credential resources are checked on their decoded URL path. Nested escapes and traversal are rejected before forwarding. The dedicated rating account may only log in, log out, send that rating lookup, and read the FortiGuard category list. FortiAnalyzer is limited to `get` and the Log View search `add`. The rating POST goes first; the GET forms are only a fallback for older releases. Without Read-Write the server reports the permission boundary once and pauses proxy rating for 15 minutes, then asks again. When the FortiGate answers without a category the server recognises, `rate_url` quotes that answer in `error`, so the category can still be read and passed to `check_web_filter`. Categories FortiOS returns by name (including "Unrated", category 0, and categories newer than the built-in table) are resolved through the FortiGate's own category list. The rating is bounded: FortiManager is asked to wait at most 20s for the FortiGate (`timeout` in the proxy request), each FortiGate gets 25s, and a timed-out proxy request is not repeated; a FortiGate that cannot reach FortiGuard yields "no answer within 25s" instead of a timed-out call.
 
-The URL host and path are rated; the server does not fetch the website. The category alone does not decide access: pass both the category and URL to `check_web_filter` at each relevant hop.
+A fresh lookup sends the host and path. The server does not fetch the website. URLs longer than 4,096 bytes are rejected. The category alone does not decide access: pass both the category and URL to `check_web_filter` at each relevant hop.
 
 To hide and block this MCP tool, set `server.tools.rate_url: false`; see [tool availability](../configuration.md#enable-or-disable-mcp-tools) for combined-tool behavior.
 

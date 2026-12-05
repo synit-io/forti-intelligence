@@ -31,6 +31,8 @@ The identifiers and values below are fictional. Replace them with your verified 
 
 The summary includes ADOMs, devices and VDOMs, device groups, policy-package associations, snapshot time, refresh state, offline devices, and refresh errors. Interfaces, configured routes, and raw records are opt-in because they can be large.
 
+A profile or ADOM filter absent from the published inventory returns a scope error. Check the names and the last refresh before concluding that the scope has no devices.
+
 A profile is `stale` when an ADOM-level inventory read fails. A failed device read instead sets that device's `data_error` and retains its previous data with `data_as_of`. An offline FortiGate is informational and does not make the profile stale; FortiManager can still serve its device database.
 
 Errors preserve the failed stage, kind, FortiManager code or HTTP status, resource URL, retry attempts, retryability, and an operator hint. Inspect those details before treating a missing device or old record as absence.

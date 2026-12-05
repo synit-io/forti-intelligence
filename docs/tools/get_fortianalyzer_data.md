@@ -31,6 +31,8 @@ Accepted prefixes are `/sys`, `/dvmdb`, `/task`, `/logview`, `/fortiview`, `/rep
 
 `data` passes supported GET parameters such as `limit`, `offset`, `devtype`, `logtype`, `filter`, or `time-range`. Resource support and response fields depend on the analyzer release.
 
+Reads of `/logview/adom/<adom>/logsearch/count/<task_id>` return the count data directly. Search progress and record reads retain their JSON-RPC envelope so progress and records remain available together.
+
 Use `/logview/adom/<adom>/logfields` to discover filter fields, and `/logview/adom/<adom>/logsearch/<task_id>` to inspect an existing search's progress and records. Prefer `map_analyzer_device` for logged device identity and `get_log_receipt` for ingestion evidence. Use `search_fortianalyzer_logs` to submit and poll a new search.
 
 ## Related tools

@@ -1,6 +1,6 @@
 # Configuration and deployment
 
-Build and connect Forti Intelligence v2.3.1 to your Fortinet appliances. For changes affecting existing deployments, see the [upgrade guide](../README.md#upgrading-to-v231).
+Build and connect Forti Intelligence v3.0.0 to your Fortinet appliances. For changes affecting existing deployments, see the [upgrade guide](../README.md#upgrading-to-v300).
 
 ## Enable or disable MCP tools
 
@@ -49,11 +49,11 @@ Enabling `suppress_http_stdout` requires a valid syslog target. An invalid targe
 
 To record the HTTP user, set `user_header` to the name of a dedicated identity header. Configure your reverse proxy to authenticate the user, overwrite any client-supplied value with that user's identifier, and restrict direct access to the MCP endpoint. A caller who can set this header can choose the identity that appears in the log. Forti Intelligence uses the value for auditing only. Supply an identifier suitable for logging and keep credentials out of this header.
 
-Both settings are optional and require a syslog target. Start v2.3.1 with your existing configuration, then add the keys you need and restart. Before a rollback to v2.2.0, remove both keys. Its configuration parser rejects them even with empty values.
+Because of that, the server only reads the header when the listener authenticates its callers: either `http_trusted_proxy: true` or a non-empty `http_bearer_token` must be configured. Without one of the two, startup fails. With a shared bearer token every token holder can still choose the name it records, so the header is only as trustworthy as that token; use the proxy setting when per-user identity matters.
 
-**Upgrade from v2.1.0.** Start the v2.3.1 binary or container with your existing configuration first. Once it is running, enable `suppress_http_stdout` if needed and restart.
+Both identity settings are optional and require a syslog target. Follow the [upgrade steps](../README.md#upgrading-to-v300) before starting v3.0.0 with an existing configuration.
 
-**Rollback to v2.1.0.** Remove `system_id`, `user_header`, and `suppress_http_stdout` before starting the v2.1.0 binary or container. Leaving `suppress_http_stdout` set to `false` also prevents v2.1.0 from starting.
+**Rollback.** Restore the configuration saved before upgrading. If reusing an edited copy, remove `system_id` and `user_header` for v2.2.0 or earlier. Also remove `suppress_http_stdout` for v2.1.0 or earlier. Older binaries reject unsupported keys even when their values are empty or false.
 
 ## Requirements
 
@@ -98,10 +98,10 @@ The host also uses DNS for destination hostnames. If you enable audit forwarding
 
 ## Configure
 
-For a new installation, clone the v2.3.1 release as shown below. If you already have that source checked out, start by copying [config.example.yaml](../config.example.yaml) to a private local configuration. Edit its appliance URLs, profile names, permitted ADOMs, and FortiAnalyzer timezone. Remove the FortiAnalyzer profile if you only use FortiManager. The loader expands `${ENV_VAR}` references in YAML, so credentials do not need to be written to the file:
+For a new installation, clone the v3.0.0 release as shown below. If you already have that source checked out, start by copying [config.example.yaml](../config.example.yaml) to a private local configuration. Edit its appliance URLs, profile names, permitted ADOMs, and FortiAnalyzer timezone. Remove the FortiAnalyzer profile if you only use FortiManager. The loader expands references of the form `${ENV_VAR}` only, so credentials do not need to be written to the file. A `${...}` reference whose variable is unset or empty stops startup with the variable name in the error; a bare `$` is left as it is, so a password containing `$` is not mangled. Unknown YAML keys are rejected, so a misspelled `adoms` or `profiles` key fails at startup instead of silently widening or disabling a scope.
 
 ```sh
-git clone --branch v2.3.1 https://github.com/synit-io/forti-intelligence.git
+git clone --branch v3.0.0 https://github.com/synit-io/forti-intelligence.git
 cd forti-intelligence
 cp config.example.yaml ./forti-intelligence.yaml
 chmod 600 ./forti-intelligence.yaml
@@ -114,13 +114,15 @@ export FAZ_PASSWORD='replace-with-your-FortiAnalyzer-password'
 
 The variable names above match `config.example.yaml`. Set them through your shell, MCP client, or deployment secret store; a `.env` file is not loaded automatically. The copied configuration is ignored by Git. Replace the placeholder passwords before starting and keep real credentials out of commits and shared examples.
 
+Shared YAML settings can be defined under a top-level `defaults` anchor. Use a YAML merge (`<<: *defaults`) where you want those settings applied. The loader inserts variable values before parsing YAML, so keep the resulting scalar valid YAML if a value contains quotes, backslashes, or line breaks.
+
 ### FortiManager and FortiAnalyzer profiles
 
 Every `profiles` entry is an independent named connection. Add as many FortiManager (`product: fortimanager`) and FortiAnalyzer (`product: fortianalyzer`) profiles as needed. Profile names must be unique. For profile-specific tools, `default: true` is selected separately per product when a tool call does not specify `profile`; mark at most one profile of each product as the default. `lookup_firewall_policy` is intentionally cross-profile when `profile` is omitted and searches all inventoried FortiManager profiles.
 
 FortiManager profiles may set `adoms` to an array of permitted ADOM names. The allowlist applies to ADOM discovery, managed-device/interface/package/object/policy reads, proxy reads, and policy lookup. When it is set, the configured names are used directly and the server does not call `/dvmdb/adom` to discover unrelated ADOMs. Omit it to preserve unrestricted ADOM discovery. This is useful when FMG exposes product/default ADOMs that are not readable or do not contain FortiGates; those ADOMs are never sent to later inventory stages.
 
-On either FortiManager or FortiAnalyzer profiles with `adoms` set, generic reads accept `/sys/status` and paths explicitly scoped to an allowed ADOM. Use `/dvmdb/adom/<adom>/device` to read one ADOM's device list. Appliance-wide ADOM lists, device lists, tasks, and other tenant data without an ADOM path require a profile without an allowlist.
+On either FortiManager or FortiAnalyzer profiles with `adoms` set, generic reads accept `/sys/status` and paths explicitly scoped to an allowed ADOM. Use `/dvmdb/adom/<adom>/device` to read one ADOM's device list. Appliance-wide ADOM lists, device lists, tasks, and other tenant data without an ADOM path require a profile without an allowlist. On an allowlisted FortiManager profile, web-filter lookups can read global objects only when the allowlist includes `global`.
 
 This is a complete 1..N layout pattern:
 
@@ -167,7 +169,7 @@ Inventory starts in the background. See [inventory freshness and diagnostics](op
 For a local MCP client, build the binary with the release version. The `VERSION` value sets both the CLI version and the version reported to MCP clients.
 
 ```sh
-make build VERSION=2.3.1
+make build VERSION=3.0.0
 ./bin/forti-intelligence --version
 ./bin/forti-intelligence --config "$PWD/forti-intelligence.yaml" --transport stdio
 ```
@@ -194,14 +196,14 @@ The Streamable HTTP endpoint is configured in stateless mode for MCP protocol `2
 
 If the MCP client starts the process with a clean environment, add the variables referenced by the YAML to that client's `env` section. The exact configuration filename and remote-server syntax differ between MCP clients; keep the command, arguments, and absolute paths from the example.
 
-For Streamable HTTP, set the bearer token before starting the server:
+For Streamable HTTP with bearer authentication, uncomment `http_bearer_token: "${FORTI_MCP_HTTP_TOKEN}"` in the YAML and export the token before starting the server:
 
 ```sh
 export FORTI_MCP_HTTP_TOKEN="$(openssl rand -hex 32)"
 ./bin/forti-intelligence --config "$PWD/forti-intelligence.yaml" --transport http
 ```
 
-The default endpoint is `http://127.0.0.1:8080/mcp`; health is available at `/healthz` and reports inventory readiness, whether a refresh is running, age, device count, offline device count, refresh error count and stale profiles. HTTP startup fails immediately if the address cannot be bound and logs the actual bound address. Shutdown drains active requests for up to 30 seconds, then closes remaining connections. The HTTP write timeout follows `server.refresh_timeout` so long lookups are not cut off. A panic inside a tool is logged with its stack and returned as a tool error; the server keeps serving. The container image starts the HTTP transport on `0.0.0.0:8080` and reads `/etc/forti-intelligence/config.yaml` (override with `FORTI_INTELLIGENCE_CONFIG`); mount the configuration and set `FORTI_MCP_HTTP_TOKEN`. A client configured for remote MCP can use the MCP URL and send `Authorization: Bearer <FORTI_MCP_HTTP_TOKEN>` on requests. The illustrative connection settings are:
+The default endpoint is `http://127.0.0.1:8080/mcp`. HTTP startup fails if the address cannot be bound and logs the actual bound address on success. Shutdown drains active HTTP requests for up to 30 seconds before closing remaining connections. The write timeout is at least two minutes and at least 30 seconds longer than either `server.request_timeout` or `server.refresh_timeout`. On loopback connections, the operational endpoints require a loopback Host header. A remote MCP client can use the MCP URL and send the configured bearer token. [Readiness and metrics](operations.md#inventory-freshness-and-scope)
 
 ```json
 {
@@ -219,7 +221,7 @@ Keep the listener on localhost unless an authenticated reverse proxy and an expl
 After configuring the YAML and exporting its credential variables and HTTP bearer token, run the release image with its HTTP endpoint bound to localhost.
 
 ```sh
-docker pull synitio/forti-intelligence:2.3.1
+docker pull synitio/forti-intelligence:3.0.0
 docker run --rm \
   --user "$(id -u):$(id -g)" \
   --publish 127.0.0.1:8080:8080 \
@@ -227,12 +229,14 @@ docker run --rm \
   --env FMG_USERNAME --env FMG_PASSWORD \
   --env FAZ_USERNAME --env FAZ_PASSWORD \
   --env FORTI_MCP_HTTP_TOKEN \
-  synitio/forti-intelligence:2.3.1
+  synitio/forti-intelligence:3.0.0
 ```
 
-The image runs as UID 65532 by default. This example uses your host UID/GID so it can read the owner-only configuration created above. Set `FORTI_MCP_HTTP_TOKEN` as in the HTTP example. Mount any configured private CA files at their YAML paths, ensure they are readable by the container user, and pass additional environment variables if you add profiles. `/ready` reports whether the first inventory snapshot exists; `/metrics` exposes Prometheus metrics. With bearer authentication configured, include the token on HTTP requests to these endpoints and `/healthz`.
+The image starts Streamable HTTP on `0.0.0.0:8080` and loads `/etc/forti-intelligence/config.yaml` by default. The image user is UID 65532. This example uses your host UID/GID to read the owner-only configuration. Mount any private CA files at their YAML paths and make them readable by the container user.
 
-To build locally from the release checkout, run `docker build --build-arg VERSION=2.3.1 -t forti-intelligence:local .` and use `forti-intelligence:local` in the run command. The build context excludes local configurations, environment files, private keys/certificates, logs, and the ignored local `testdata/` capture directory. The image includes the project license and dependency notices at `/usr/share/doc/forti-intelligence/`.
+The image uses `--healthcheck=auto` to probe `/ready`. The probe reads the YAML listen address, so keep its port aligned with the running server's port. If you override the container command, set the same address in YAML and supply the configuration path through `FORTI_INTELLIGENCE_CONFIG`. Auto mode sends the token resolved from the YAML. When running it directly, pass the same `--config` and `--listen` values used by the server. An explicit probe URL uses only `FORTI_MCP_HTTP_TOKEN` and redirects fail the probe. Include the bearer token in manual requests to `/healthz`, `/ready`, and `/metrics` when authentication is enabled.
+
+To build locally from the release checkout, run `docker build --build-arg VERSION=3.0.0 -t forti-intelligence:local .` and use `forti-intelligence:local` in the run command. The build context excludes local configurations, environment files, private keys/certificates, logs, and the ignored local `testdata/` capture directory. The image includes the project license and dependency notices at `/usr/share/doc/forti-intelligence/`.
 
 ## Deployment security
 
