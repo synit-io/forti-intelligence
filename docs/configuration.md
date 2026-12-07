@@ -98,13 +98,15 @@ The host also uses DNS for destination hostnames. If you enable audit forwarding
 
 ## Configure
 
-For a new installation, clone the v3.0.0 release as shown below. If you already have that source checked out, start by copying [config.example.yaml](../config.example.yaml) to a private local configuration. Edit its appliance URLs, profile names, permitted ADOMs, and FortiAnalyzer timezone. Remove the FortiAnalyzer profile if you only use FortiManager. The loader expands references of the form `${ENV_VAR}` only, so credentials do not need to be written to the file. A `${...}` reference whose variable is unset or empty stops startup with the variable name in the error; a bare `$` is left as it is, so a password containing `$` is not mangled. Unknown YAML keys are rejected, so a misspelled `adoms` or `profiles` key fails at startup instead of silently widening or disabling a scope.
+For a new installation, use the v3.0.0 release with the corrected [example configuration](../config.example.yaml) from the current branch; do not copy the older example from the v3.0.0 tag. Edit its appliance URLs, profile names, permitted ADOMs, and FortiAnalyzer timezone. Remove the entire FortiAnalyzer profile if you only use FortiManager.
+
+The loader rejects unknown keys and expands only references of the form `${ENV_VAR}`, **including ones in YAML comments**. Referenced variables must be present and nonempty. Remove unused references instead of commenting them out. See the [v3 migration guide](../README.md#upgrading-to-v300) for startup errors and rollback.
 
 ```sh
 git clone --branch v3.0.0 https://github.com/synit-io/forti-intelligence.git
 cd forti-intelligence
-cp config.example.yaml ./forti-intelligence.yaml
-chmod 600 ./forti-intelligence.yaml
+git fetch origin main
+(umask 077; git show FETCH_HEAD:config.example.yaml > forti-intelligence.yaml)
 export FMG_USERNAME=api-readonly
 export FMG_PASSWORD='replace-with-your-FortiManager-password'
 # Only if you retain the FortiAnalyzer profile:
@@ -218,7 +220,14 @@ Keep the listener on localhost unless an authenticated reverse proxy and an expl
 
 ### Run with Docker
 
-After configuring the YAML and exporting its credential variables and HTTP bearer token, run the release image with its HTTP endpoint bound to localhost.
+For this example add the following setting under the **existing** `server:` block and set a nonempty `FORTI_MCP_HTTP_TOKEN` in the shell or deployment secret store. Exporting the variable alone does not enable bearer authentication.
+
+```yaml
+server:
+  http_bearer_token: "${FORTI_MCP_HTTP_TOKEN}"
+```
+
+Set `server.listen_address` to `"0.0.0.0:8080"` for this container so the automatic health check uses the same address/port settings as the server. Provide the credentials for the profiles you kept. The command below publishes the authenticated service on host localhost only.
 
 ```sh
 docker pull synitio/forti-intelligence:3.0.0
@@ -232,7 +241,7 @@ docker run --rm \
   synitio/forti-intelligence:3.0.0
 ```
 
-The image starts Streamable HTTP on `0.0.0.0:8080` and loads `/etc/forti-intelligence/config.yaml` by default. The image user is UID 65532. This example uses your host UID/GID to read the owner-only configuration. Mount any private CA files at their YAML paths and make them readable by the container user.
+The image starts Streamable HTTP on `0.0.0.0:8080` and loads `/etc/forti-intelligence/config.yaml` by default. The image user is UID 65532. This example uses your non-root host UID/GID to read the owner-only configuration. Mount any private CA files at their YAML paths and make them readable by the container user.
 
 The image uses `--healthcheck=auto` to probe `/ready`. The probe reads the YAML listen address, so keep its port aligned with the running server's port. If you override the container command, set the same address in YAML and supply the configuration path through `FORTI_INTELLIGENCE_CONFIG`. Auto mode sends the token resolved from the YAML. When running it directly, pass the same `--config` and `--listen` values used by the server. An explicit probe URL uses only `FORTI_MCP_HTTP_TOKEN` and redirects fail the probe. Include the bearer token in manual requests to `/healthz`, `/ready`, and `/metrics` when authentication is enabled.
 
