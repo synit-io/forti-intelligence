@@ -82,13 +82,13 @@ For the source build below, use Make and Go 1.27.4 or newer. CI and the release 
 
 Copy [config.example.yaml](config.example.yaml) to a private local configuration. Set the appliance URLs and allowed ADOMs, then supply its credential variables through your shell, MCP client, or deployment secret store. A `.env` file is not loaded automatically. If using FortiAnalyzer, set its profile `timezone`; remove that profile for FortiManager-only use.
 
-For a new installation, clone the release below. If you already have v3.0.0 checked out, start at the copy step. For an existing deployment, keep your configuration and follow the [upgrade steps](#upgrading-to-v300).
+For a new installation, clone the release below and download the corrected example from the current branch. The v3.0.0 tag still contains an older example whose commented credentials are expanded. For an existing deployment, keep your configuration and follow the [upgrade steps](#upgrading-to-v300).
 
 ```sh
 git clone --branch v3.0.0 https://github.com/synit-io/forti-intelligence.git
 cd forti-intelligence
-cp config.example.yaml ./forti-intelligence.yaml
-chmod 600 ./forti-intelligence.yaml
+git fetch origin main
+(umask 077; git show FETCH_HEAD:config.example.yaml > forti-intelligence.yaml)
 export FMG_USERNAME=api-readonly
 export FMG_PASSWORD='replace-with-your-FortiManager-password'
 # Only if you retain the FortiAnalyzer profile:
@@ -124,14 +124,23 @@ The `synitio/forti-intelligence:3.0.0` image supports Linux on AMD64 and ARM64. 
 
 ## Upgrading to v3.0.0
 
-Keep a copy of your working configuration for rollback. Check these settings and client calls before switching:
+Before changing the image, save the working v2 configuration and record its image tag or digest. Migrate a **copy**; do not overwrite ADOM scopes, permissions, or private CA settings with the example. Use the [corrected example on main](https://github.com/synit-io/forti-intelligence/blob/main/config.example.yaml), not the file bundled at the v3.0.0 tag.
 
-- **YAML validation.** Remove unknown keys and change `$NAME` references to `${NAME}`. Set every referenced variable to a nonempty value. Remove optional placeholders you do not use, including the HTTP token for stdio. Choose an MCP path separate from `/healthz`, `/ready`, and `/metrics`.
-- **Audit identity.** To keep `server.audit.syslog.user_header`, configure an authenticating proxy or a bearer token. A shared token permits every holder to set that header. If upgrading from v2.1.0, syslog also adds the service IP, optional identity fields, and a UTF-8 marker before the JSON body.
-- **Log search and count.** Pass the FortiAnalyzer `adom` explicitly unless the profile names exactly one allowed ADOM. For a count, read the returned data directly under `count`. Update clients that expected the JSON-RPC envelope there.
-- **Monitoring and scope.** Use `/ready` for traffic admission and check the new readiness rules. If a FortiManager allowlist omits `global`, web-filter lookups leave objects found only in that ADOM unresolved. Route clients should accept `local_gateway` as a path end.
+| Startup symptom | What to change in the copied YAML or deployment |
+| --- | --- |
+| `environment variable … is unset or empty` | Supply each required variable in the **MCP process/container** environment, not just your shell or a Compose/Swarm interpolation file. v3 substitutes braced names before parsing YAML, **even in comments**. Delete unused references entirely (including commented HTTP, profile API, or rating keys from the tagged example). For an API-key-only profile, delete both `username` and `password` references. If unused, delete the whole FortiAnalyzer profile. |
+| A value uses the old `$NAME` syntax | Change a deliberate variable reference to `${NAME}`. v3 leaves bare dollar signs alone, so the old form is passed literally and can cause an appliance authentication error rather than a YAML error. Substituted values still have to be valid inside the YAML scalar; be careful with quotes, backslashes, or newlines. |
+| `field … not found` or `parse config` | Compare the named field and its indentation with the [configuration reference](docs/configuration.md). Correct a typo or remove an unsupported key; do not remove a working scope restriction. A top-level `defaults:` anchor is still accepted; merge it explicitly where needed, using valid keys. |
+| `server.audit.syslog.user_header requires …` | If you do not need per-user audit identity (including stdio), remove only `user_header`; keep the syslog target. Otherwise use a trusted proxy that authenticates requests and **overwrites** that header, with direct access blocked, or configure a bearer token. A shared token does not verify each user's identity. |
+| Non-loopback HTTP is rejected, or `mcp_path` conflicts with a built-in route | Use `/mcp` or another non-reserved path. For stdio/local HTTP, keep the default loopback listener. The Docker image binds inside the container to `0.0.0.0:8080`: publishing only on host localhost does not bypass the authentication check. Configure [HTTP authentication](docs/configuration.md#run-with-docker) rather than marking an untrusted proxy as trusted. |
 
-[Configuration and rollback](docs/configuration.md) · [Readiness and diagnostics](docs/operations.md)
+Start the pinned v3.0.0 binary or image in a separate test deployment using the same transport, config mount/path, and secret injection you will use in production. Check logs for `configuration loaded` and the expected profile/ADOM scopes. Configuration loading alone is not a connectivity test: for HTTP, require an authenticated `/ready` response of 200 with the expected inventory before switching traffic. For stdio, reconnect the client and verify `inventory_status`. If you use FortiAnalyzer, also run a scoped log count; FortiManager readiness does not verify analyzer access.
+
+- **Log search and count:** Pass the FortiAnalyzer `adom` explicitly unless the profile names exactly one allowed ADOM. This is a tool-call rule, not a startup error. Count data is returned directly under `count`, not in a JSON-RPC envelope.
+- **Scope and monitoring:** If the FortiManager allowlist omits `global`, web-filter lookups leave objects found only in that ADOM unresolved. Route clients should accept `local_gateway` as a path end. For collectors upgrading from v2.1.0, syslog also adds the service IP, optional identity fields, and a UTF-8 marker before the JSON body.
+- **Rollback:** Restore both the pinned previous binary/image and the original YAML/env wiring, then recheck inventory. Do not roll back using the edited v3 config.
+
+[Configuration and deployment](docs/configuration.md) · [Readiness and diagnostics](docs/operations.md)
 
 ## Upgrading to v2.3.1
 
