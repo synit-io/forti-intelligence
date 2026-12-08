@@ -9,7 +9,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION} 
 
 # base (not static) ships the CA bundle and zoneinfo. The nonroot tag already
 # runs as uid 65532, so the image does not add users.
-FROM gcr.io/distroless/base-debian13:nonroot@sha256:7088bf1cdc94a65af4e0d5ad94518ed489a372dec1ece38ff4411c6c15fb5864
+FROM gcr.io/distroless/base-debian13:nonroot@sha256:b829eafe301110cc1d4e506c54a34d3bec972934911e26c10cbd2900f85ab252
 LABEL org.opencontainers.image.title="Forti Intelligence" \
       org.opencontainers.image.description="Read-only Fortinet troubleshooting MCP server" \
       org.opencontainers.image.source="https://github.com/synit-io/forti-intelligence" \
