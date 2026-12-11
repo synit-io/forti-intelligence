@@ -3,7 +3,7 @@ module github.com/synit-io/forti-intelligence
 go 1.27.4
 
 require (
-	github.com/google/jsonschema-go v0.4.3
+	github.com/google/jsonschema-go v0.4.4
 	github.com/modelcontextprotocol/go-sdk v1.9.0
 	go.yaml.in/yaml/v4 v4.0.0
 )
