@@ -1,13 +1,18 @@
+# Forti Intelligence v3.0.0. Copy to a private file and set the variables for
+# the enabled profiles. Expansion happens before YAML parsing, including in
+# comments; optional settings below deliberately contain no env references.
 server:
   listen_address: "127.0.0.1:8080"
   mcp_path: "/mcp"
   # Required for HTTP deployments exposed beyond localhost unless a trusted
   # reverse proxy authenticates every request. Optional for stdio/local use.
-  # Uncomment for bearer authentication and set FORTI_MCP_HTTP_TOKEN.
-  # http_bearer_token: "${FORTI_MCP_HTTP_TOKEN}"
-  # Set only when a trusted reverse proxy authenticates every request. The
-  # audit user header below is read only when this is true or a bearer token is
-  # set: an unauthenticated caller must not choose its own audit identity.
+  # For Docker/HTTP bearer auth, uncomment and replace the empty value with
+  # a braced environment reference to FORTI_MCP_HTTP_TOKEN, then pass the token
+  # to the process. See the Docker example in docs/configuration.md.
+  # http_bearer_token: ""
+  # Set only when the proxy authenticates every request and direct access
+  # to the MCP listener is blocked. If using the audit identity header, the
+  # proxy must overwrite any client-supplied value.
   # http_trusted_proxy: true
   # By default, audit JSON goes to stdout for HTTP and stderr for stdio.
   # Uncomment to also forward audit records to a syslog collector.
@@ -71,8 +76,9 @@ profiles:
     # API keys are also supported by FortiManager and FortiAnalyzer. The key
     # is sufficient by itself; username/password are not used when set and
     # the client sends Authorization: Bearer <api_key>.
-    # For API-key-only auth, remove the username/password fields above.
-    # api_key: "${FMG_API_KEY}"
+    # For API-key-only auth, remove both username/password lines above and
+    # set api_key to a braced environment reference to FMG_API_KEY.
+    # api_key: ""
     # Optional allowlist. Inventory and every ADOM-scoped action use only
     # these ADOMs. Omit for unrestricted discovery.
     # adoms: ["root", "customer-a"]
@@ -81,12 +87,15 @@ profiles:
     # allow_insecure_http: true
     default: true
 
+  # Remove this entire profile for FortiManager-only use, including its
+  # credential references. Do not just leave the variables empty.
   - name: faz-primary
     product: fortianalyzer
     url: "https://faz.example.invalid"
     username: "${FAZ_USERNAME}"
     password: "${FAZ_PASSWORD}"
-    # Optional ADOM allowlist for log/read actions.
+    # Replace root with the actual permitted ADOM(s) before enabling. Log
+    # search/count calls must specify adom unless exactly one is listed.
     # adoms: ["root"]
     # IANA time zone of the FortiAnalyzer (or its ADOM). Log View time ranges
     # are wall-clock values in that zone; set it so RFC3339 inputs with any
@@ -109,4 +118,5 @@ profiles:
 #   # fortimanager_profile: "fmg-primary"   # default FortiManager profile
 #   # Optional dedicated FortiManager rating account (JSON API Read-Write,
 #   # otherwise read-only profile). Without it the profile's own account is used.
-#   # api_key: "${FMG_RATING_API_KEY}"
+#   # For dedicated API-key auth, use a braced reference to FMG_RATING_API_KEY.
+#   # api_key: ""
