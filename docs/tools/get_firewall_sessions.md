@@ -46,7 +46,7 @@ The FortiGate is asked for `count` rows (default 50, at most 200). The request s
 
 `requested` is the row budget, `received` is the number of rows the monitor sent, `inspected` is the number checked locally within that budget, and `returned` is the count that matched. `unreadable_rows` counts malformed or out-of-VDOM rows encountered. `appliance_filter_status` is `unverified` when the inspected rows cannot establish appliance filtering, `not_fully_applied` when a returned field conflicts with a sent filter, `rejected` when the appliance declined the filtered request and the tool retrieved a sample without filters, or `not_requested` when no filter was sent. `sampled` stays true even when `limit_reached` is false. Fortinet documents that its session monitors can omit sessions visible elsewhere. [Fortinet session monitor coverage](https://community.fortinet.com/fortinac-f-57/troubleshooting-tip-fortinac-ui-missing-firewall-sessions-from-fortigate-203089)
 
-Rows preserve source/destination addresses and ports, protocol, policy ID, source NAT (SNAT), duration, and bytes when available. Use a returned session to establish the tuple seen on that device at the read time.
+Rows preserve source/destination addresses and ports, protocol, policy ID, VRF, reported source and destination translation fields (`snat`, `snat_port`, `dnat`, `dnat_port`), duration, and bytes when available. Use a returned session to establish the tuple seen on that device at the read time.
 
 A short or empty sample leaves other sessions unverified. A matching row may be beyond the requested budget, or the incident session may already have ended. Raise `count` within its cap or inspect incident logs. A returned row may show source translation and some traffic counters.
 

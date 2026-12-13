@@ -18,7 +18,19 @@ func constrainToolSchema(tool string, schema *jsonschema.Schema) {
 			p.Minimum = &low
 		}
 	}
+	if p := schema.Properties["vrf"]; p != nil {
+		zero := float64(0)
+		p.Minimum = &zero
+	}
 	switch tool {
+	case "get_nat_for_flow":
+		bound("port", 0, 65535)
+	case "get_package_install_status":
+		schema.Properties["vdom"].Description = "One VDOM. Omit for up to 48 inventoried VDOMs, or root if no VDOMs are known."
+	case "get_policy_usage":
+		schema.Properties["vdom"].Description = "VDOM for live hit counts, root when omitted. Object references cover the entire ADOM."
+	case "get_package_history":
+		schema.Properties["vdom"].Description = "Limit package assignments and install status to one VDOM. Omit for all assignments and up to 48 inventoried VDOMs."
 	case "lookup_firewall_policy":
 		bound("source_port", 0, 65535)
 		bound("destination_port", 1, 65535)

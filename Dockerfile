@@ -4,8 +4,8 @@ WORKDIR /src
 COPY go.mod go.sum* ./
 RUN go mod download
 COPY . .
-ARG VERSION=0.1.0
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION} -X github.com/synit-io/forti-intelligence/internal/mcpserver.ServerVersion=${VERSION}" -o /out/forti-intelligence ./cmd/forti-intelligence
+ARG VERSION=dev
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/synit-io/forti-intelligence/internal/mcpserver.ServerVersion=${VERSION}" -o /out/forti-intelligence ./cmd/forti-intelligence
 
 # base (not static) ships the CA bundle and zoneinfo. The nonroot tag already
 # runs as uid 65532, so the image does not add users.

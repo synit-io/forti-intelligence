@@ -1,6 +1,6 @@
 BIN := bin/forti-intelligence
-VERSION ?= 0.1.0
-LDFLAGS := -s -w -X main.version=$(VERSION) -X github.com/synit-io/forti-intelligence/internal/mcpserver.ServerVersion=$(VERSION)
+VERSION ?= dev
+LDFLAGS := -s -w -X github.com/synit-io/forti-intelligence/internal/mcpserver.ServerVersion=$(VERSION)
 
 .PHONY: build test vet fmt run
 

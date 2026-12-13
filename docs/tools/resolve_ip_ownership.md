@@ -12,6 +12,7 @@ Find the FortiGate interfaces whose configured networks contain an IP address. S
 | `profile` | string | No | Limit to one FortiManager profile name |
 | `adom` | string | No | Limit to one ADOM name |
 | `device` | string | No | Limit to one managed FortiGate name |
+| `vrf` | integer | No | Restrict connected interfaces to this routing instance, including zero |
 | `vdom` | string | No | Limit to one VDOM name |
 
 Required means required by the tool schema; conditional scope requirements are described below. Live MCP schemas are authoritative.

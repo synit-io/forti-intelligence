@@ -116,7 +116,21 @@ The variable names above match `config.example.yaml`. Set them through your shel
 
 Shared YAML settings can be defined under a top-level `defaults` anchor. Use a YAML merge (`<<: *defaults`) where you want those settings applied. The loader inserts variable values before parsing YAML, so keep the resulting scalar valid YAML if a value contains quotes, backslashes, or line breaks.
 
+### Validate before startup
+
+Run the binary in the deployment environment with the same configuration, transport and listen override you intend to use.
+
+```sh
+./bin/forti-intelligence --check-config --config ./forti-intelligence.yaml --transport http --listen 127.0.0.1:8080
+```
+
+For stdio, omit `--transport http` and `--listen`. Without `--config`, the loader checks `FORTI_INTELLIGENCE_CONFIG`, then `~/.config/forti-intelligence/config.yaml`, then `/etc/forti-intelligence/config.yaml`. An explicit flag or environment path must be readable. Validation and startup log the selected source, effective default for each product and ADOM scope to stderr.
+
+A valid configuration prints `configuration valid` and exits with status 0. Configuration or transport errors exit with status 2. Validation checks YAML, variable expansion, profiles, tool settings, MCP path, HTTP listen host and port syntax, and HTTP exposure rules. It does not bind a socket, start inventory, open audit connections or verify appliance permissions. Continue with the [deployment acceptance checklist](operations.md#deployment-acceptance-checklist).
+
 ### FortiManager and FortiAnalyzer profiles
+
+Server startup requires at least one FortiManager or FortiAnalyzer profile. A missing configuration or empty profile list exits with status 2. FortiAnalyzer-only deployments can serve log tools without a FortiManager inventory.
 
 Every `profiles` entry is an independent named connection. Add as many FortiManager (`product: fortimanager`) and FortiAnalyzer (`product: fortianalyzer`) profiles as needed. Profile names must be unique. For profile-specific tools, `default: true` is selected separately per product when a tool call does not specify `profile`; mark at most one profile of each product as the default. `lookup_firewall_policy` is intentionally cross-profile when `profile` is omitted and searches all inventoried FortiManager profiles.
 
@@ -203,7 +217,9 @@ export FORTI_MCP_HTTP_TOKEN="$(openssl rand -hex 32)"
 ./bin/forti-intelligence --config "$PWD/forti-intelligence.yaml" --transport http
 ```
 
-The default endpoint is `http://127.0.0.1:8080/mcp`. HTTP startup fails if the address cannot be bound and logs the actual bound address on success. Shutdown drains active HTTP requests for up to 30 seconds before closing remaining connections. The write timeout is at least two minutes and at least 30 seconds longer than either `server.request_timeout` or `server.refresh_timeout`. On loopback connections, the operational endpoints require a loopback Host header. A remote MCP client can use the MCP URL and send the configured bearer token. [Readiness and metrics](operations.md#inventory-freshness-and-scope)
+Use one literal path for `server.mcp_path` (default `/mcp`). A missing leading slash is added. Root, trailing or repeated slashes, dot segments, braces, backslashes, whitespace, control characters, percent escapes, queries and fragments are rejected. The paths `/healthz`, `/ready` and `/metrics` are reserved.
+
+The default endpoint is `http://127.0.0.1:8080/mcp`. HTTP startup fails if the address cannot be bound and logs the actual bound address on success. Shutdown drains active HTTP requests for up to 30 seconds before closing remaining connections. Allow more than 40 seconds for process termination. The 40-second total budget includes HTTP draining, background work and appliance logout. Up to four profile logouts run concurrently. At the deadline the server exits with status 1 even if work remains. A second interrupt or SIGTERM forces exit with status 130. The write timeout is at least two minutes and at least 30 seconds longer than either `server.request_timeout` or `server.refresh_timeout`. On loopback connections, the operational endpoints require a loopback Host header. A remote MCP client can use the MCP URL and send the configured bearer token. [Readiness and metrics](operations.md#inventory-freshness-and-scope)
 
 ```json
 {

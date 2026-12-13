@@ -31,6 +31,7 @@ type Device struct {
 	// the affected data is retained from DataAsOf.
 	DataError      string          `json:"data_error,omitempty"`
 	VDOMs          []string        `json:"vdoms,omitempty"`
+	GroupScopes    []PackageMember `json:"-"`
 	Groups         []string        `json:"groups,omitempty"`
 	Interfaces     []Interface     `json:"interfaces,omitempty"`
 	Routes         []Route         `json:"routes,omitempty"`
@@ -72,6 +73,7 @@ type PackageTarget struct {
 }
 
 type Interface struct {
+	VRF       int            `json:"vrf"`
 	Name      string         `json:"name"`
 	Alias     string         `json:"alias,omitempty"`
 	Type      string         `json:"type,omitempty"`
@@ -93,6 +95,7 @@ type Interface struct {
 // database. It is configuration evidence: dynamic routes, policy routes and
 // SD-WAN rule selection only exist on the live FortiGate.
 type Route struct {
+	VRF            *int           `json:"vrf,omitempty"`
 	Family         string         `json:"family"`
 	VDOM           string         `json:"vdom"`
 	SeqNum         int            `json:"seq_num,omitempty"`
@@ -338,11 +341,12 @@ type ServiceObject struct {
 }
 
 type ProxyResult struct {
-	ADOM     string `json:"adom"`
-	Device   string `json:"device"`
-	VDOM     string `json:"vdom,omitempty"`
-	Resource string `json:"resource"`
-	Data     any    `json:"data,omitempty"`
+	ReadAt   time.Time `json:"-"`
+	ADOM     string    `json:"adom"`
+	Device   string    `json:"device"`
+	VDOM     string    `json:"vdom,omitempty"`
+	Resource string    `json:"resource"`
+	Data     any       `json:"data,omitempty"`
 	// Raw is the full JSON-RPC envelope. Data already carries the proxied
 	// FortiOS payload, so Raw is kept for callers but never serialized.
 	Raw any `json:"-"`

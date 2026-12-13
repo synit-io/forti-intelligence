@@ -177,7 +177,7 @@ func cliCommand(args ...string) *exec.Cmd {
 
 func TestCLIVersionAndConfigurationFailure(t *testing.T) {
 	out, err := cliCommand("--version").CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "Forti Intelligence MCP Server version "+version) {
+	if err != nil || !strings.Contains(string(out), "Forti Intelligence MCP Server version "+mcpserver.ServerVersion) {
 		t.Fatalf("version output=%s err=%v", out, err)
 	}
 	out, err = cliCommand("--config", filepath.Join(t.TempDir(), "missing.yaml")).CombinedOutput()
@@ -189,7 +189,7 @@ func TestCLIVersionAndConfigurationFailure(t *testing.T) {
 
 func TestCLIStdioAuditsToStderr(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "config.yaml")
-	if err := os.WriteFile(configPath, []byte("profiles: []\n"), 0600); err != nil {
+	if err := os.WriteFile(configPath, []byte("profiles: [{name: faz, product: fortianalyzer, url: 'https://faz.invalid', api_key: test}]\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	cmd := cliCommand("--config", configPath)
@@ -201,6 +201,13 @@ func TestCLIStdioAuditsToStderr(t *testing.T) {
 	session, err := client.Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if info := session.InitializeResult().ServerInfo; info.Version != mcpserver.ServerVersion || info.Version != "dev" {
+		t.Errorf("unexpected MCP version %q", info.Version)
+	}
+	tools, err := session.ListTools(ctx, nil)
+	if err != nil || len(tools.Tools) == 0 {
+		t.Errorf("tool discovery failed: %v", err)
 	}
 	result, callErr := session.CallTool(ctx, &mcp.CallToolParams{Name: "inventory_status", Arguments: map[string]any{}})
 	if err := session.Close(); err != nil {
@@ -347,6 +354,30 @@ profiles:
 	if !ready {
 		t.Fatal("CLI inventory never became ready")
 	}
+	for _, authorized := range []bool{false, true} {
+		request, err := http.NewRequest(http.MethodGet, "http://"+address+"/healthz", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if authorized {
+			request.Header.Set("Authorization", "Bearer test-token")
+		}
+		resp, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if authorized {
+			var health struct {
+				Ready bool `json:"inventory_ready"`
+			}
+			if resp.StatusCode != 200 || json.NewDecoder(resp.Body).Decode(&health) != nil || !health.Ready {
+				t.Errorf("unexpected health response %d %+v", resp.StatusCode, health)
+			}
+		} else if resp.StatusCode != 401 {
+			t.Errorf("unauthenticated health status %d", resp.StatusCode)
+		}
+		resp.Body.Close()
+	}
 	req, err := http.NewRequest(http.MethodPost, "http://"+address+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`))
 	if err != nil {
 		t.Fatal(err)
@@ -430,5 +461,60 @@ profiles:
 	}
 	if !reflect.DeepEqual(local, forwarded) {
 		t.Fatalf("stdout = %v, want base audit fields %v", local, forwarded)
+	}
+}
+
+func TestCLIRejectsEmptyProfiles(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "empty.yaml")
+	if err := os.WriteFile(path, []byte("profiles: []\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := cliCommand("--config", path).CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(string(out), "no FortiManager or FortiAnalyzer profiles") {
+		t.Fatalf("err=%v output=%s", err, out)
+	}
+}
+
+func TestShutdownDeadlineAndSecondSignal(t *testing.T) {
+	force := make(chan os.Signal, 1)
+	if got := shutdownExitCode(force, 0); got != 1 {
+		t.Errorf("deadline exit=%d", got)
+	}
+	force <- os.Interrupt
+	if got := shutdownExitCode(force, time.Second); got != 130 {
+		t.Errorf("interrupt exit=%d", got)
+	}
+}
+
+func TestCLIValidateDiscoveredConfiguration(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".config", "forti-intelligence", "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	contents := `profiles:
+ - {name: first, product: fortimanager, url: 'https://first.invalid', api_key: synthetic-only}
+ - {name: selected, product: fortimanager, default: true, url: 'https://second.invalid', api_key: synthetic-only}
+`
+	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) (string, error) {
+		cmd := cliCommand(append([]string{"--check-config"}, args...)...)
+		cmd.Env = append(cmd.Env, "HOME="+home, "FORTI_INTELLIGENCE_CONFIG=")
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	out, err := run()
+	if err != nil || !strings.Contains(out, path) || !strings.Contains(out, "profile=selected product=fortimanager default=true") || !strings.Contains(out, "configuration valid") || strings.Contains(out, "inventory refresh") || strings.Contains(out, "synthetic-only") {
+		t.Fatalf("validation failed: %v %s", err, out)
+	}
+	for _, args := range [][]string{{"--transport", "http", "--listen", "0.0.0.0:8080"}, {"--transport", "http", "--listen", "localhost"}, {"--transport", "http", "--listen", "127.0.0.1:65536"}, {"--transport", "http", "--listen", "localhost:"}, {"--transport", "invalid"}, {"--config", filepath.Join(home, "missing")}} {
+		out, err := run(args...)
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 2 || strings.Contains(out, "configuration valid") {
+			t.Errorf("validation %v: %v %s", args, err, out)
+		}
 	}
 }

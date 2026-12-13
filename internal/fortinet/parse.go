@@ -273,6 +273,7 @@ func parseInterfaces(result any) []Interface {
 			netmask = ipParts[1]
 		}
 		interfaces = append(interfaces, Interface{
+			VRF:       intValue(field(record, "vrf")),
 			Name:      name,
 			Alias:     stringValueValue(field(record, "alias", "description")),
 			Type:      stringValueValue(field(record, "type")),
@@ -574,6 +575,10 @@ func parseRoutes(result any, family, vdom string) []Route {
 			DynamicGateway: boolValue(field(record, "dynamic-gateway", "dynamic_gateway")),
 			Comment:        stringValueValue(field(record, "comment", "comments")),
 			Raw:            record,
+		}
+		if raw := field(record, "vrf"); raw != nil {
+			id := intValue(raw)
+			route.VRF = &id
 		}
 		if gateway := net.ParseIP(route.Gateway); gateway != nil && gateway.IsUnspecified() {
 			route.Gateway = ""
@@ -1067,3 +1072,9 @@ func uniquePackageMembers(members []PackageMember) []PackageMember {
 	}
 	return result
 }
+
+// ObjectReferences normalizes CLI lists and named object references.
+func ObjectReferences(value any) []string { return stringSlice(value) }
+
+// ObjectScope decodes device and VDOM assignments on configuration objects.
+func ObjectScope(value any) []PackageMember { return parsePackageMembers(value) }

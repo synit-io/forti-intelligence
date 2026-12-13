@@ -258,3 +258,11 @@ func TestParseInterfaceZonesReadsMapKeyedMembers(t *testing.T) {
 func containsString(values []string, want string) bool {
 	return slices.Contains(values, want)
 }
+
+func TestParseRoutingInstances(t *testing.T) {
+	interfaces := parseInterfaces([]any{map[string]any{"name": "test-link", "vrf": "7"}})
+	routes := parseRoutes([]any{map[string]any{"seq-num": 1, "vrf": 0}, map[string]any{"seq-num": 2, "device": "test-link"}}, "ipv4", "root")
+	if len(interfaces) != 1 || interfaces[0].VRF != 7 || len(routes) != 2 || routes[0].VRF == nil || *routes[0].VRF != 0 || routes[1].VRF != nil {
+		t.Fatalf("interfaces=%+v routes=%+v", interfaces, routes)
+	}
+}

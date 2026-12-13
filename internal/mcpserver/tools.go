@@ -23,25 +23,29 @@ type inventoryInput struct {
 }
 
 type investigateToolInput struct {
-	Detail          string `json:"detail,omitempty" jsonschema:"full (default) retains all existing fields; compact omits duplicate evidence and raw live lookup payloads, preserving scope and uncertainty"`
-	SourceIP        string `json:"source_ip" jsonschema:"Source IPv4 or IPv6 address of the flow"`
-	DestinationIP   string `json:"destination_ip" jsonschema:"Destination IP address or hostname"`
-	DestinationPort int    `json:"destination_port,omitempty" jsonschema:"Destination port. Enables policy lookup for non-ICMP flows. Omit it for ICMP or ICMPv6."`
-	Protocol        string `json:"protocol,omitempty" jsonschema:"tcp, udp, sctp, icmp, icmpv6, any, or an IP protocol number. Omitted or any evaluates TCP and UDP separately in policy lookup."`
-	ICMPType        *int   `json:"icmp_type,omitempty" jsonschema:"ICMP or ICMPv6 message type, 0-255, when known"`
-	ICMPCode        *int   `json:"icmp_code,omitempty" jsonschema:"ICMP or ICMPv6 message code, 0-255, when known"`
-	SourcePort      int    `json:"source_port,omitempty" jsonschema:"Source port for configured routing and service matching, and the live policy lookup. Omit only when unknown; source-port constraints then remain tentative."`
-	SourceInterface string `json:"source_interface,omitempty" jsonschema:"Ingress interface or zone when inventory cannot infer it"`
-	Profile         string `json:"profile,omitempty" jsonschema:"FortiManager profile name. All inventoried profiles are searched when omitted."`
-	ADOM            string `json:"adom,omitempty" jsonschema:"Limit candidates to one ADOM"`
-	Device          string `json:"device,omitempty" jsonschema:"Limit candidates to one managed FortiGate"`
-	VDOM            string `json:"vdom,omitempty" jsonschema:"Limit ownership, routing, policy and web-filter scope to this VDOM"`
-	URL             string `json:"url,omitempty" jsonschema:"When set, rate this URL and check web filter profiles for it"`
-	IncludeLogs     bool   `json:"include_logs,omitempty" jsonschema:"Also submit a FortiAnalyzer traffic log search for this flow"`
-	LogProfile      string `json:"log_profile,omitempty" jsonschema:"FortiAnalyzer profile for include_logs. The default FortiAnalyzer profile is used when omitted."`
-	LogADOM         string `json:"log_adom,omitempty" jsonschema:"FortiAnalyzer ADOM for include_logs, not the FortiManager ADOM"`
-	LogStart        string `json:"log_start,omitempty" jsonschema:"Log search start as RFC3339 with an explicit offset. One hour ago when omitted."`
-	LogEnd          string `json:"log_end,omitempty" jsonschema:"Log search end as RFC3339 with an explicit offset. Now when omitted."`
+	VRF               *int   `json:"vrf,omitempty" jsonschema:"Select a configured routing instance, including zero, across the trace"`
+	TraceNAT          bool   `json:"trace_nat,omitempty" jsonschema:"Check exact live TCP or UDP sessions at each hop and propagate reported translations. Supply both ports and a destination IP."`
+	IncludeReturnPath bool   `json:"include_return_path,omitempty" jsonschema:"Trace inferred reply routing and independent reverse policy from the last managed egress. Requires a destination IP."`
+	PerHopLogs        bool   `json:"per_hop_logs,omitempty" jsonschema:"Replace source-side logging with one search per verified hop. Requires a destination IP. Unverified mappings are skipped."`
+	Detail            string `json:"detail,omitempty" jsonschema:"full (default) retains all existing fields; compact omits duplicate evidence and raw live lookup payloads, preserving scope and uncertainty"`
+	SourceIP          string `json:"source_ip" jsonschema:"Source IPv4 or IPv6 address of the flow"`
+	DestinationIP     string `json:"destination_ip" jsonschema:"Destination IP address or hostname"`
+	DestinationPort   int    `json:"destination_port,omitempty" jsonschema:"Destination port. Enables policy lookup for non-ICMP flows. Omit it for ICMP or ICMPv6."`
+	Protocol          string `json:"protocol,omitempty" jsonschema:"tcp, udp, sctp, icmp, icmpv6, any, or an IP protocol number. Omitted or any evaluates TCP and UDP separately in policy lookup."`
+	ICMPType          *int   `json:"icmp_type,omitempty" jsonschema:"ICMP or ICMPv6 message type, 0-255, when known"`
+	ICMPCode          *int   `json:"icmp_code,omitempty" jsonschema:"ICMP or ICMPv6 message code, 0-255, when known"`
+	SourcePort        int    `json:"source_port,omitempty" jsonschema:"Source port for configured routing and service matching, and the live policy lookup. Omit only when unknown; source-port constraints then remain tentative."`
+	SourceInterface   string `json:"source_interface,omitempty" jsonschema:"Ingress interface or zone when inventory cannot infer it"`
+	Profile           string `json:"profile,omitempty" jsonschema:"FortiManager profile name. All inventoried profiles are searched when omitted."`
+	ADOM              string `json:"adom,omitempty" jsonschema:"Limit candidates to one ADOM"`
+	Device            string `json:"device,omitempty" jsonschema:"Limit candidates to one managed FortiGate"`
+	VDOM              string `json:"vdom,omitempty" jsonschema:"Limit ownership, routing, policy and web-filter scope to this VDOM"`
+	URL               string `json:"url,omitempty" jsonschema:"When set, rate this URL and check web filter profiles for it"`
+	IncludeLogs       bool   `json:"include_logs,omitempty" jsonschema:"Also submit a FortiAnalyzer traffic log search for this flow"`
+	LogProfile        string `json:"log_profile,omitempty" jsonschema:"FortiAnalyzer profile for include_logs. The default FortiAnalyzer profile is used when omitted."`
+	LogADOM           string `json:"log_adom,omitempty" jsonschema:"For include_logs. FortiAnalyzer ADOM. Omit for the single configured ADOM or root on unrestricted profiles. Required with multiple ADOMs."`
+	LogStart          string `json:"log_start,omitempty" jsonschema:"Log search start as RFC3339 with an explicit offset. One hour ago when omitted."`
+	LogEnd            string `json:"log_end,omitempty" jsonschema:"Log search end as RFC3339 with an explicit offset. Now when omitted."`
 }
 
 type refreshInput struct{}
@@ -98,7 +102,7 @@ type analyzerInput struct {
 
 type logSearchInput struct {
 	Profile string `json:"profile,omitempty" jsonschema:"FortiAnalyzer profile name from the server configuration. The default profile is used when omitted."`
-	ADOM    string `json:"adom,omitempty" jsonschema:"FortiAnalyzer ADOM (not the FortiManager ADOM). The configured ADOM is used when the profile allows exactly one."`
+	ADOM    string `json:"adom,omitempty" jsonschema:"FortiAnalyzer ADOM (not the FortiManager ADOM). Required unless the profile allows exactly one ADOM, which is then used by default."`
 	LogType string `json:"log_type,omitempty" jsonschema:"traffic (default), event, webfilter, app-ctrl, attack (IPS), virus, dns, ssl, emailfilter, dlp, or another Log View log type of the FortiAnalyzer release"`
 	Filter  string `json:"filter,omitempty" jsonschema:"FortiAnalyzer Log View filter, for example srcip=10.0.0.5 and dstport=443 and action!=accept. Field names are listed by get_fortianalyzer_data /logview/adom/<adom>/logfields"`
 	Start   string `json:"start,omitempty" jsonschema:"Range start as RFC3339 with explicit offset, for example 2026-09-22T14:00:00+02:00; one hour ago when omitted"`
@@ -189,7 +193,7 @@ func addReadTool[In any](s *Server, name, title, description string, run func(co
 
 func (s *Server) registerTools() {
 	addReadTool(s, "investigate_traffic", "Investigate a traffic flow",
-		"Investigate ownership, configured paths, policy and optional URL filtering across hops/destinations. Requires source_ip/destination_ip. A destination_port or explicit ICMP or ICMPv6 protocol enables policy lookup. For ICMP, provide icmp_type and icmp_code when known. Scope profile/adom/device/vdom. Read hops for every supported hop and path.end for the stopping reason. Compact removes duplicates/raw live payloads but retains fallback policy when no hops exist. include_logs searches the known tuple and source-side analyzer identity when verified; inspect scope warnings and next_action. Keep ambiguous scopes and DNS alternatives separate. Routing alone proves neither delivery nor policy permission; upstream NAT and return-path coverage remain unverified.",
+		"Investigate ownership, configured paths, policy and optional URL filtering across hops/destinations. Requires source_ip/destination_ip. A destination_port or explicit ICMP or ICMPv6 protocol enables policy lookup. For ICMP, provide icmp_type and icmp_code when known. Scope profile/adom/device/vdom. Read hops for every supported hop and path.end for the stopping reason. Compact removes duplicates/raw live payloads but retains fallback policy when no hops exist. include_logs searches the known tuple and source-side analyzer identity with a unique serial match and logged name; inspect scope warnings and next_action. Keep ambiguous scopes and DNS alternatives separate. Routing alone proves neither delivery nor policy permission. For one destination IP use trace_nat for current sessions, include_return_path for inferred return-path routing and reverse policy, and per_hop_logs for verified device searches. Check hop notes and errors.",
 		func(ctx context.Context, input investigateToolInput) (any, error) {
 			start, err := parseTime(input.LogStart)
 			if err != nil {
@@ -202,7 +206,7 @@ func (s *Server) registerTools() {
 			if input.Detail != "" && input.Detail != "full" && input.Detail != "compact" {
 				return nil, fmt.Errorf("detail must be full or compact")
 			}
-			serviceInput := service.InvestigateInput{
+			serviceInput := service.InvestigateInput{VRF: input.VRF, TraceNAT: input.TraceNAT, IncludeReturnPath: input.IncludeReturnPath, PerHopLogs: input.PerHopLogs,
 				SourceIP: input.SourceIP, DestinationIP: input.DestinationIP, DestinationPort: input.DestinationPort,
 				Protocol: input.Protocol, SourcePort: input.SourcePort, SourceInterface: input.SourceInterface,
 				ICMPType: input.ICMPType, ICMPCode: input.ICMPCode,
@@ -222,7 +226,7 @@ func (s *Server) registerTools() {
 			return s.app.ResolveIPOwnership(ctx, input)
 		})
 	addReadTool(s, "resolve_route", "Resolve configured routing for a destination",
-		"Resolve configured forwarding: ordered policy routes, SD-WAN rules, then connected/static routes by prefix, distance and priority. Supply known source/ingress/protocol/ports; missing conditions stay tentative. With follow=true, inspect every supported hop until the path ends or becomes ambiguous. Read path.end before last_managed_device. live=true adds active routing-table evidence for an explicit device, VDOM and one destination IP. Read live_route status, matching prefixes and reported costs per routing instance. Check carrying policies, live SD-WAN health, NAT and return-path coverage separately.",
+		"Resolve configured forwarding: ordered policy routes, SD-WAN rules, then connected/static routes by prefix, distance and priority. Supply known source/ingress/protocol/ports; missing conditions stay tentative. With follow=true, inspect every supported hop. Explicit profile and ADOM limit next_hops throughout the path. scope_boundary means the gateway owner is outside scope. Read path.end before last_managed_device. live=true adds active routing-table evidence for an explicit device, VDOM and one destination IP. Select vrf when known. Read live_route status and comparison for scoped prefix and next-hop differences. Check carrying policies, live SD-WAN health, NAT and return-path coverage separately.",
 		func(ctx context.Context, input service.RouteLookupInput) (any, error) {
 			return s.app.ResolveRoute(ctx, input)
 		})
@@ -268,11 +272,11 @@ func (s *Server) registerTools() {
 			})
 		})
 	addReadTool(s, "lookup_firewall_policy", "Lookup firewall policy across ADOMs",
-		"Find configured first-match flow verdicts. Requires source_ip and destination_ip, plus destination_port except for ICMP or ICMPv6. For ICMP, provide icmp_type and icmp_code when known. Scope profile/adom/device/vdom and known source port/ingress; omitted scope searches inventory candidates. Evaluate DNS alternatives separately. decisions gives scoped package/destination/protocol verdicts; matches preserves order. Unresolved service, identity, schedule and mapping constraints stay tentative. VIP matching uses mapped addresses, not downstream NAT/return-path proof. Compare live lookups only for the same scope and protocol (max 4, 10s each). ambiguous_configured_verdict: check installed packages. complete=false: missing matches prove nothing; implicit_deny requires all reads to succeed.",
+		"Find configured first-match flow verdicts. Requires source_ip and destination_ip, plus destination_port except for ICMP or ICMPv6. For ICMP, provide icmp_type and icmp_code when known. Scope profile/adom/device/vdom and known source port/ingress; omitted scope searches inventory candidates. Evaluate DNS alternatives separately. decisions gives scoped package/destination/protocol verdicts; matches preserves order. Unresolved service, identity, schedule and mapping constraints stay tentative. VIP matching uses mapped addresses, not downstream NAT/return-path proof. Compare live lookups only for the same scope and protocol (max 4, 10s each). ambiguous_configured_verdict: check installed packages. complete=false: missing matches prove nothing; implicit_deny requires verified package assignment and successful reads.",
 		func(ctx context.Context, input service.PolicyLookupInput) (any, error) {
 			return s.app.LookupPolicies(ctx, input)
 		})
-	ratingDescription := "Get URL category (id/name/group) via a managed FortiGate through FortiManager; never auto-selects a device. Cached 15m: inspect rating.cached/rated_at and attempt_errors for failures. Pass category and url to check_web_filter for filtering decisions."
+	ratingDescription := "Get URL category (id/name/group) for the host and path without query or fragment via a managed FortiGate through FortiManager; never auto-selects a device. Cached 15m: inspect rating.cached/rated_at and attempt_errors for failures. Pass category and url to check_web_filter for filtering decisions."
 	if device := s.app.RatingDevice(); device != "" {
 		ratingDescription += " Configured rating FortiGate: " + device + "; device is optional. Rating can run during path discovery."
 	} else {
@@ -284,7 +288,7 @@ func (s *Server) registerTools() {
 			return s.app.RateURL(ctx, input)
 		})
 	addReadTool(s, "check_web_filter", "Where a web category is blocked or allowed",
-		"Explain configured URL/category filtering and profile applicability, not live enforcement. Get category via rate_url; include url for static entries/local overrides. Scope device and known carrying policy_id. Returns decisions, enabled firewall/IPv6/security/proxy policy references, device/VDOM targets and stored package status. Missing category entries allow that category; URL actions/overrides may change it. complete=false retains partial reads: retry shortly for cached progress; missing profiles prove no absence.",
+		"Explain configured URL/category filtering and profile applicability, not live enforcement. Get category via rate_url; include url for static entries/local overrides. Select one inventoried device with profile/adom and the carrying policy_id when known. Returns decisions, enabled firewall/IPv6/security/proxy policy references, device/VDOM targets and stored package status. Missing category entries allow that category; URL actions/overrides may change it. complete=false retains partial reads: retry shortly for cached progress; missing profiles prove no absence.",
 		func(ctx context.Context, input service.CheckWebFilterInput) (any, error) {
 			return s.app.CheckWebFilter(ctx, input)
 		})
@@ -350,7 +354,7 @@ func (s *Server) registerTools() {
 			return s.app.MapAnalyzerDevice(ctx, input)
 		})
 	addReadTool(s, "get_nat_for_flow", "Central SNAT, IP pool and VIP for a flow",
-		"Find source/destination/port text in cached ADOM central SNAT, IP pool and VIP tables (first 200 objects each). Named references remain names; results are candidates, not observed translations. Confirm with get_firewall_sessions or traffic logs.",
+		"Find configured central SNAT, pool and VIP candidates by address, reference and destination port. Check coverage and errors (up to 1000 objects per table). Confirm with get_firewall_sessions or traffic logs.",
 		func(ctx context.Context, input service.NATQuery) (any, error) {
 			return s.app.GetNATMapping(ctx, input)
 		})

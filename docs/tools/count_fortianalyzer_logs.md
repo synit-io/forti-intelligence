@@ -37,7 +37,7 @@ The identifiers and values below are fictional. Replace them with your verified 
 
 ## Behavior and limits
 
-`focus` accepts `all` (default), `deny` (traffic with action deny), `webfilter`, or `ips` (attack logs). The additional `filter` is ANDed with the focus filter. Map the logged device name before filtering.
+`focus` accepts `all` (default), `deny` (traffic with action deny), `webfilter`, or `ips` (attack logs). With `deny`, the server groups the entire additional filter before adding `AND action="deny"`. This applies the action condition to every branch of an `OR` expression. Map the logged device name before filtering.
 
 Use this tool when a bounded count answers the question. It uses the normal search/poll path before reading the count resource, so omitting rows from the response does not guarantee less appliance work. Use `search_fortianalyzer_logs` directly when incident records are needed.
 

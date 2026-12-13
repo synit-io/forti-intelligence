@@ -145,3 +145,32 @@ func TestResolveRouteFollowsNextHopAcrossVDOMsOnSameDevice(t *testing.T) {
 		t.Fatalf("next-hop owners = %#v, want edge only", owners)
 	}
 }
+
+func TestScopedNextHops(t *testing.T) {
+	app := twoHopFixture(t)
+	for _, field := range []string{"profile", "adom"} {
+		t.Run(field, func(t *testing.T) {
+			snapshot := app.store.Snapshot()
+			in := RouteLookupInput{Device: "branch", IP: "192.0.2.1", Follow: true}
+			for i, d := range snapshot.Devices {
+				if d.Name != "hub" {
+					continue
+				}
+				if field == "profile" {
+					in.Profile = "fmg"
+					snapshot.Devices[i].Profile = "other"
+				} else {
+					in.ADOM = "test-adom-primary"
+					snapshot.Devices[i].ADOM = "test-adom-other"
+				}
+			}
+			out, err := app.resolveRouteAddress(t.Context(), in, snapshot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(out.Decisions) != 1 || len(out.Decisions[0].NextHops) != 0 || out.Path.End != "scope_boundary" || len(out.Path.Hops) != 1 || len(out.Path.Hops[0].NextHops) != 0 {
+				t.Fatalf("out-of-scope gateway: %+v", out.Path)
+			}
+		})
+	}
+}

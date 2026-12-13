@@ -11,7 +11,7 @@ Check live policy hit counts and locate policy references to an address, service
 | `profile` | string | No | FortiManager profile name. The default profile is used when omitted. |
 | `adom` | string | No | ADOM that manages the FortiGate; taken from the inventory when omitted |
 | `device` | string | Yes | Managed FortiGate name as shown in inventory_status |
-| `vdom` | string | No | VDOM; root when omitted |
+| `vdom` | string | No | VDOM for live hit counts, root when omitted. Object references cover the entire ADOM. |
 | `policy_id` | integer | No | Limit hit counts to this policy id |
 | `object_type` | string | No | firewall/address, firewall/service/custom, or another firewall object path. Used with name for where-used. |
 | `name` | string | No | Object name to find in the ADOM policy tables |

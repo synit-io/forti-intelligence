@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -54,7 +55,7 @@ type CheckWebFilterInput struct {
 	URL      string `json:"url,omitempty" jsonschema:"The URL itself. Enables static URL filter entries and FortiGuard local rating overrides, which match the URL rather than its category. Pass it whenever the question is about a concrete site."`
 	Profile  string `json:"profile,omitempty" jsonschema:"FortiManager profile name. The default FortiManager profile is used when omitted."`
 	ADOM     string `json:"adom,omitempty" jsonschema:"Limit evaluation to one ADOM. All inventoried ADOMs of the profile are evaluated when omitted and no device is given."`
-	Device   string `json:"device,omitempty" jsonschema:"FortiGate that filters the user's web traffic. Only the policy packages assigned to it are read, and results are limited to profiles applied on it."`
+	Device   string `json:"device,omitempty" jsonschema:"One inventoried FortiGate. Specify profile and adom for duplicate names. Only assigned packages are read."`
 	VDOM     string `json:"vdom,omitempty" jsonschema:"Limit results to this VDOM of the device."`
 	PolicyID int    `json:"policy_id,omitempty" jsonschema:"Firewall policy that carries the user's traffic on device (for example from lookup_firewall_policy): only the web filter profile it applies is evaluated. Requires device."`
 }
@@ -310,11 +311,22 @@ func (s *Service) RateURL(ctx context.Context, input RateURLInput) (RateURLOutpu
 	ctx, cancel := s.withTimeout(ctx)
 	defer cancel()
 	snapshot := s.store.Snapshot()
-	output := RateURLOutput{Query: input, Host: target.Host, Path: target.Path}
+	choices, err := s.ratingDeviceChoices(manager.Name(), snapshot, ratingScope{Device: input.Device, ADOM: input.ADOM, VDOM: input.VDOM})
+	if err != nil {
+		return RateURLOutput{}, err
+	}
+	// Local URL rules use the original query. The proxy and rating cache
+	// receive only the escaped path, never a query, fragment or user info.
+	path, _, _ := strings.Cut(target.Path, "?")
+	if path == "/" {
+		path = ""
+	}
+	input.URL = target.Host + path
+	output := RateURLOutput{Query: input, Host: target.Host, Path: path}
 	if snapshot.GeneratedAt.IsZero() {
 		output.Warnings = append(output.Warnings, inventory.NotReadyMessage(snapshot)+" The device ADOM is resolved from inventory; pass adom meanwhile.")
 	}
-	output.Rating = s.liveRating(ctx, manager.Name(), snapshot, ratingScope{Device: input.Device, ADOM: input.ADOM, VDOM: input.VDOM}, target, staticCategoryNames())
+	output.Rating = s.liveRating(ctx, manager.Name(), choices, input.URL, staticCategoryNames())
 	var labels []string
 	for _, ref := range output.Rating.Categories {
 		switch {
@@ -327,7 +339,7 @@ func (s *Service) RateURL(ctx context.Context, input RateURLInput) (RateURLOutpu
 		}
 	}
 	if len(labels) > 0 {
-		output.NextStep = fmt.Sprintf("Call check_web_filter with category %q and url %q for each FortiGate that filters the user's traffic.", strings.Join(labels, ","), input.URL)
+		output.NextStep = fmt.Sprintf("Call check_web_filter with category %q and the original URL for each FortiGate that filters the user's traffic.", strings.Join(labels, ","))
 	}
 	return output, nil
 }
@@ -340,22 +352,13 @@ func staticCategoryNames() map[int]CategoryRef {
 	return names
 }
 
-// resolveRequestedCategories parses a comma-separated list of category ids
-// or names. Names resolve through the static FortiGuard table and every
-// category list already read from a FortiGate.
-func (s *Service) resolveRequestedCategories(value string) ([]int, error) {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return nil, nil
-	}
+func resolveRequestedCategories(value string, names map[int]CategoryRef) ([]int, error) {
 	known := make(map[string]int)
-	s.webFilter.mu.Lock()
-	for _, entry := range s.webFilter.categories {
-		for id, name := range entry.names {
-			known[strings.ToLower(strings.TrimSpace(name))] = id
+	for id, category := range names {
+		if category.NameSource == "fortigate" {
+			known[strings.ToLower(strings.TrimSpace(category.Name))] = id
 		}
 	}
-	s.webFilter.mu.Unlock()
 	var ids []int
 	for part := range strings.SplitSeq(value, ",") {
 		part = strings.TrimSpace(part)
@@ -419,10 +422,6 @@ func (s *Service) CheckWebFilter(ctx context.Context, input CheckWebFilterInput)
 		}
 		target = parsed
 	}
-	requestedIDs, err := s.resolveRequestedCategories(input.Category)
-	if err != nil {
-		return WebFilterCheckOutput{}, err
-	}
 	if s.store == nil {
 		return WebFilterCheckOutput{}, fmt.Errorf("inventory store is not configured")
 	}
@@ -458,9 +457,6 @@ func (s *Service) CheckWebFilter(ctx context.Context, input CheckWebFilterInput)
 	if input.URL == "" {
 		output.Warnings = append(output.Warnings, "No url given: static URL filter entries and FortiGuard local rating overrides, which match the URL itself, were not evaluated. Pass url for the complete decision on a concrete site.")
 	}
-	if len(requestedIDs) == 0 {
-		output.Warnings = append(output.Warnings, "No category given: category actions are reported as unknown unless a URL filter entry or local rating override decides. Get the category with rate_url.")
-	}
 	adoms, err := s.webFilterADOMs(manager, snapshot, input.ADOM)
 	if err != nil {
 		return output, err
@@ -468,22 +464,42 @@ func (s *Service) CheckWebFilter(ctx context.Context, input CheckWebFilterInput)
 	if input.ADOM != "" && !snapshotHasADOM(snapshot, manager.Name(), input.ADOM) {
 		output.Warnings = append(output.Warnings, fmt.Sprintf("ADOM %q is not in the current inventory of profile %q (known: %s); reads may fail if the name is wrong.", input.ADOM, manager.Name(), strings.Join(snapshotADOMs(snapshot, manager.Name()), ", ")))
 	}
+	var packageScope []string
 	if input.Device != "" {
-		if device, found := findDeviceByName(snapshot, manager.Name(), input.Device); found {
-			adoms = []string{device.ADOM}
-		} else {
-			output.Warnings = append(output.Warnings, fmt.Sprintf("Device %q is not in the inventory of profile %q; results are not limited to it.", input.Device, manager.Name()))
+		selected, err := scopedWebDevice(snapshot, manager.Name(), input.ADOM, input.Device)
+		if err != nil {
+			return output, err
 		}
+		if selected == nil {
+			if snapshot.GeneratedAt.IsZero() {
+				return output, errors.New(inventory.NotReadyMessage(snapshot))
+			}
+			return output, fmt.Errorf("device %q is not inventoried in the selected profile and ADOM; verify profile, adom and device", input.Device)
+		}
+		adoms = []string{selected.ADOM}
+		packageScope = append([]string{}, packageNamesForCandidate(*selected, input.VDOM)...)
+		sort.Strings(packageScope)
 	}
 
 	names := staticCategoryNames()
-	s.webFilter.mu.Lock()
-	for _, entry := range s.webFilter.categories {
-		for id, name := range entry.names {
-			names[id] = CategoryRef{ID: id, Name: name, Group: names[id].Group, NameSource: "fortigate"}
+	if input.Device != "" {
+		key := ratingChoice{profile: manager.Name(), adom: adoms[0], device: input.Device, vdom: routeVDOM(input.VDOM)}.key()
+		s.webFilter.mu.Lock()
+		entry, ok := s.webFilter.categories[key]
+		s.webFilter.mu.Unlock()
+		if ok && time.Since(entry.created) < fortiGateCategoryTTL {
+			for id, name := range entry.names {
+				names[id] = CategoryRef{ID: id, Name: name, Group: names[id].Group, NameSource: "fortigate"}
+			}
 		}
 	}
-	s.webFilter.mu.Unlock()
+	requestedIDs, err := resolveRequestedCategories(input.Category, names)
+	if err != nil {
+		return output, err
+	}
+	if len(requestedIDs) == 0 {
+		output.Warnings = append(output.Warnings, "No category given: category actions are reported as unknown unless a URL filter entry or local rating override decides. Get the category with rate_url.")
+	}
 	ratingIDs := requestedIDs
 	ratingSource := "none"
 	if len(requestedIDs) > 0 {
@@ -493,14 +509,6 @@ func (s *Service) CheckWebFilter(ctx context.Context, input CheckWebFilterInput)
 		output.Categories = append(output.Categories, resolveCategory(id, names))
 	}
 
-	// With a device, only the packages assigned to it are read.
-	var packageScope []string
-	if input.Device != "" {
-		if device, found := findDeviceByName(snapshot, manager.Name(), input.Device); found && len(device.Packages) > 0 {
-			packageScope = append([]string(nil), device.Packages...)
-			sort.Strings(packageScope)
-		}
-	}
 	loads := make([]*webFilterLoad, len(adoms))
 	for index, adom := range adoms {
 		loads[index] = s.webFilterLoadFor(reader, manager, adom, packageScope, snapshot.GeneratedAt)
@@ -532,6 +540,10 @@ func (s *Service) CheckWebFilter(ctx context.Context, input CheckWebFilterInput)
 		}
 		output.Errors = append(output.Errors, config.errors...)
 		appendUniqueStrings(&output.Warnings, config.warnings...)
+		if packageScope != nil && (packageScopeUnavailable(snapshot, manager.Name(), adom) || !config.usagePending && len(config.packages) < len(packageScope)) {
+			config.packagesFailed = true
+			output.Warnings = append(output.Warnings, "Device package assignments could not be verified against the current ADOM inventory. Refresh inventory before drawing conclusions.")
+		}
 		output.Summary.PackagesEvaluated += len(config.packages)
 		switch {
 		case config.usagePending:
@@ -681,13 +693,19 @@ func (s *Service) CheckWebFilter(ctx context.Context, input CheckWebFilterInput)
 	return output, nil
 }
 
-func findDeviceByName(snapshot inventory.Snapshot, profile, name string) (fortinet.Device, bool) {
-	for _, device := range snapshot.Devices {
-		if device.Profile == profile && device.Name == name {
-			return device, true
+func scopedWebDevice(snapshot inventory.Snapshot, profile, adom, name string) (*fortinet.Device, error) {
+	var selected *fortinet.Device
+	for i := range snapshot.Devices {
+		device := &snapshot.Devices[i]
+		if device.Profile != profile || device.Name != name || adom != "" && device.ADOM != adom {
+			continue
 		}
+		if selected != nil {
+			return nil, fmt.Errorf("device %q is ambiguous in profile %q; specify adom", name, profile)
+		}
+		selected = device
 	}
-	return fortinet.Device{}, false
+	return selected, nil
 }
 
 func hasUnresolvedGroups(config *webFilterConfig) bool {
@@ -918,14 +936,14 @@ func (s *Service) webFilterADOMs(manager fortinet.Manager, snapshot inventory.Sn
 // is configured or it cannot answer, from the FortiGate given in the
 // request. The agent chooses that device by tracing the user's traffic
 // (SYSTEM.md); the tool never picks an arbitrary device.
-func (s *Service) liveRating(ctx context.Context, profile string, snapshot inventory.Snapshot, input ratingScope, target webTarget, names map[int]CategoryRef) RatingEvidence {
+func (s *Service) liveRating(ctx context.Context, profile string, choices []ratingChoice, rateTarget string, names map[int]CategoryRef) RatingEvidence {
 	evidence := RatingEvidence{Source: "none", Profile: profile}
-	// FortiGuard rates host and path; the scheme and a bare trailing slash
-	// only change the request, not the rating.
-	rateTarget := target.Full
-	// A successful rating is reusable for the same URL on this profile.
 	epoch := s.cacheEpoch.Load()
+	// Resolve scope before cache lookup, including the fallback path.
 	cacheKey := profile + "\x00" + rateTarget
+	for _, choice := range choices {
+		cacheKey += "\x00" + choice.key()
+	}
 	s.webFilter.mu.Lock()
 	cached, hit := s.webFilter.ratings[cacheKey]
 	s.webFilter.mu.Unlock()
@@ -934,7 +952,6 @@ func (s *Service) liveRating(ctx context.Context, profile string, snapshot inven
 		reused.Cached = true
 		return reused
 	}
-	choices := s.ratingDeviceChoices(profile, snapshot, input)
 	if len(choices) == 0 {
 		evidence.Error = "No FortiGate is selected for the FortiGuard rating: pass device (the FortiGate the user's traffic to this URL passes, found by tracing the source as described in the investigation instructions) or configure rating.device."
 		return evidence
@@ -942,6 +959,9 @@ func (s *Service) liveRating(ctx context.Context, profile string, snapshot inven
 	var lastErr error
 	for _, choice := range choices {
 		label := choice.profile + ":" + choice.adom + "/" + choice.device
+		if choice.vdom != "root" {
+			label += "/" + choice.vdom
+		}
 		evidence.Attempts = append(evidence.Attempts, label)
 		if choice.skip != "" {
 			evidence.AttemptErrors = append(evidence.AttemptErrors, label+": "+choice.skip)
@@ -972,7 +992,7 @@ func (s *Service) liveRating(ctx context.Context, profile string, snapshot inven
 		}
 		evidence.Source, evidence.Selection, evidence.Account = "live_fortigate", choice.selection, account
 		evidence.Profile, evidence.ADOM, evidence.Device, evidence.VDOM, evidence.Resource = choice.profile, choice.adom, choice.device, choice.vdom, rating.Resource
-		key := choice.profile + "/" + choice.adom + "/" + choice.device
+		key := choice.key()
 		adom, device, vdom := choice.adom, choice.device, choice.vdom
 		namesCtx, cancelNames := context.WithTimeout(ctx, ratingAttemptTimeout)
 		s.applyRating(&evidence, rating, s.cachedCategoryNames(namesCtx, key, func(ctx context.Context) (map[int]string, error) {
@@ -1009,46 +1029,42 @@ type ratingChoice struct {
 	skip                        string
 }
 
-// ratingDeviceChoices returns the configured rating device first and the
-// requested device second. Offline or unknown devices are kept with a skip
-// reason so the result explains why they were not asked.
-func (s *Service) ratingDeviceChoices(profile string, snapshot inventory.Snapshot, input ratingScope) []ratingChoice {
-	var choices []ratingChoice
-	add := func(choiceProfile, name, adom, vdom, selection string) {
-		if name == "" {
-			return
-		}
-		for _, existing := range choices {
-			if existing.profile == choiceProfile && existing.device == name {
-				return
-			}
-		}
-		device, found := findDeviceByName(snapshot, choiceProfile, name)
-		if adom == "" && found {
-			adom = device.ADOM
-		}
-		if vdom == "" {
-			vdom = "root"
-		}
-		choice := ratingChoice{profile: choiceProfile, adom: adom, device: name, vdom: vdom, selection: selection}
-		switch {
-		case adom == "":
-			choice.skip = fmt.Sprintf("not in the inventory of profile %q; set the ADOM or check the device name", choiceProfile)
-		case found:
-			if unavailable, reason := fortinet.DeviceUnavailable(device); unavailable {
-				choice.skip = "offline (" + reason + ")"
-			}
-		}
-		choices = append(choices, choice)
-	}
+func (c ratingChoice) key() string {
+	return strings.Join([]string{c.profile, c.adom, c.device, c.vdom}, "\x00")
+}
+
+// Resolve the configured and requested devices separately before deduplication.
+func (s *Service) ratingDeviceChoices(profile string, snapshot inventory.Snapshot, input ratingScope) ([]ratingChoice, error) {
 	rating := s.cfg.Rating
 	ratingProfile := rating.FortiManagerProfile
 	if ratingProfile == "" {
 		ratingProfile = profile
 	}
-	add(ratingProfile, rating.Device, rating.ADOM, rating.VDOM, "configured rating device")
-	add(profile, input.Device, input.ADOM, input.VDOM, "requested device")
-	return choices
+	var choices []ratingChoice
+	for _, choice := range []ratingChoice{
+		{profile: ratingProfile, device: rating.Device, adom: rating.ADOM, vdom: routeVDOM(rating.VDOM), selection: "configured rating device"},
+		{profile: profile, device: input.Device, adom: input.ADOM, vdom: routeVDOM(input.VDOM), selection: "requested device"},
+	} {
+		if choice.device == "" {
+			continue
+		}
+		device, err := scopedWebDevice(snapshot, choice.profile, choice.adom, choice.device)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", choice.selection, err)
+		}
+		if device != nil {
+			choice.adom = device.ADOM
+			if unavailable, reason := fortinet.DeviceUnavailable(*device); unavailable {
+				choice.skip = "offline (" + reason + ")"
+			}
+		} else if choice.adom == "" {
+			choice.skip = fmt.Sprintf("not in the inventory of profile %q; set the ADOM or check the device name", choice.profile)
+		}
+		if len(choices) == 0 || choices[0].key() != choice.key() {
+			choices = append(choices, choice)
+		}
+	}
+	return choices, nil
 }
 
 func (s *Service) applyRating(evidence *RatingEvidence, rating fortinet.URLRating, liveNames map[int]string, names map[int]CategoryRef) {
@@ -1122,10 +1138,13 @@ func shortRatingReason(err error) string {
 
 // webFilterLoadFor returns the running or a new background load of an ADOM's
 // web filter configuration and the policies of packageScope (all packages
-// when empty). The load is bounded by the refresh timeout, independent of
+// when nil). The load is bounded by the refresh timeout, independent of
 // the caller, and serves concurrent lookups of the same scope.
 func (s *Service) webFilterLoadFor(reader fortinet.WebFilterReader, manager fortinet.Manager, adom string, packageScope []string, snapshotAt time.Time) *webFilterLoad {
-	key := manager.Name() + "\x00" + adom + "\x00" + strings.Join(packageScope, "\x01")
+	key := manager.Name() + "\x00" + adom
+	if packageScope != nil {
+		key += "\x00" + strings.Join(packageScope, "\x01")
+	}
 	epoch := s.cacheEpoch.Load()
 	s.webFilter.mu.Lock()
 	if load, running := s.webFilter.loads[key]; running && load.epoch == epoch {
@@ -1208,10 +1227,9 @@ func (l *webFilterLoad) view() (*webFilterConfig, bool) {
 	}
 }
 
-// scopePackages keeps the packages named in scope. An empty scope, or a
-// scope that matches none of the ADOM's packages, reads all packages.
+// A nil scope requests the entire ADOM. An empty device scope selects none.
 func scopePackages(packages []fortinet.PolicyPackage, scope []string) []fortinet.PolicyPackage {
-	if len(scope) == 0 {
+	if scope == nil {
 		return packages
 	}
 	var scoped []fortinet.PolicyPackage
@@ -1219,9 +1237,6 @@ func scopePackages(packages []fortinet.PolicyPackage, scope []string) []fortinet
 		if containsString(scope, pkg.Name) {
 			scoped = append(scoped, pkg)
 		}
-	}
-	if len(scoped) == 0 {
-		return packages
 	}
 	return scoped
 }
@@ -1456,18 +1471,34 @@ func webFilterPolicyUsage(config *webFilterConfig, groups []fortinet.ProfileGrou
 				Action: policy.Action, Via: via, SSLSSHProfile: policy.SSLSSHProfile, InstallOn: policy.Scope,
 			}
 			for _, candidate := range byPackage[packageName] {
-				if len(policy.Scope) > 0 && !policyScopeIncludes(policy.Scope, candidate.device, candidate.vdom) {
-					continue
+				vdoms := []string{candidate.vdom}
+				if len(policy.Scope) > 0 {
+					vdoms = nil
+					for _, member := range policy.Scope {
+						for _, assigned := range inventory.MemberVDOMs(candidate.device, member) {
+							if candidate.vdom != "" && assigned != "" && candidate.vdom != assigned {
+								continue
+							}
+							if assigned == "" {
+								assigned = candidate.vdom
+							}
+							if !slices.Contains(vdoms, assigned) {
+								vdoms = append(vdoms, assigned)
+							}
+						}
+					}
 				}
-				entry.devices = append(entry.devices, WebFilterDevice{
-					Device: candidate.device.Name, VDOM: candidate.vdom, Package: packageName,
-					ConfigStatus: candidate.device.ConfigStatus, ConnectionStatus: candidate.device.ConnectionStatus,
-				})
-				label := candidate.device.Name
-				if candidate.vdom != "" {
-					label += "/" + candidate.vdom
+				for _, vdom := range vdoms {
+					entry.devices = append(entry.devices, WebFilterDevice{
+						Device: candidate.device.Name, VDOM: vdom, Package: packageName,
+						ConfigStatus: candidate.device.ConfigStatus, ConnectionStatus: candidate.device.ConnectionStatus,
+					})
+					label := candidate.device.Name
+					if vdom != "" {
+						label += "/" + vdom
+					}
+					entry.Devices = append(entry.Devices, label)
 				}
-				entry.Devices = append(entry.Devices, label)
 			}
 			usage[profile] = append(usage[profile], entry)
 		}
@@ -1489,18 +1520,6 @@ func webFilterPolicyUsage(config *webFilterConfig, groups []fortinet.ProfileGrou
 		}
 	}
 	return usage
-}
-
-func policyScopeIncludes(scope []fortinet.PackageMember, device fortinet.Device, vdom string) bool {
-	for _, member := range scope {
-		if member.Device != device.Name && !containsString(device.Groups, member.Device) {
-			continue
-		}
-		if member.VDOM == "" || vdom == "" || member.VDOM == vdom {
-			return true
-		}
-	}
-	return false
 }
 
 // exemptsFortiGuard reports whether a URL filter exempt action skips

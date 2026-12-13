@@ -4,15 +4,19 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/synit-io/forti-intelligence/internal/fortinet"
 	"github.com/synit-io/forti-intelligence/internal/inventory"
 )
 
 type LiveRouteEvidence struct {
+	ReadAt time.Time `json:"read_at,omitzero"`
+	VRF    *int      `json:"vrf,omitempty"`
 	DeviceScope
 	Status   string           `json:"status"`
 	Resource string           `json:"resource"`
@@ -43,7 +47,7 @@ func (s *Service) liveRoute(ctx context.Context, snapshot inventory.Snapshot, sc
 		resource = "/api/v2/monitor/router/ipv6"
 	}
 	evidence := &LiveRouteEvidence{
-		Profile: scope.Profile, ADOM: scope.ADOM, Device: scope.Device, VDOM: scope.VDOM,
+		DeviceScope: DeviceScope{Profile: scope.Profile, ADOM: scope.ADOM, Device: scope.Device, VDOM: scope.VDOM}, VRF: scope.VRF,
 		Status: "unavailable", Resource: resource, Matches: []LiveRouteMatch{},
 	}
 	var devices []fortinet.Device
@@ -67,6 +71,7 @@ func (s *Service) liveRoute(ctx context.Context, snapshot inventory.Snapshot, sc
 		evidence.Error = err.Error()
 		return evidence
 	}
+	evidence.ReadAt = proxy.ReadAt
 	readLiveRoute(proxy.Data, dest, evidence)
 	return evidence
 }
@@ -117,6 +122,9 @@ func readLiveRoute(data any, dest netip.Addr, evidence *LiveRouteEvidence) {
 			vrfKey = *vrf
 		} else {
 			missingVRF = true
+		}
+		if evidence.VRF != nil && *evidence.VRF != vrfKey {
+			continue
 		}
 		group, exists := best[vrfKey]
 		if !exists || prefix.Bits() > group.bits {
@@ -194,4 +202,88 @@ func monitorNumber(row map[string]any, field string) *int {
 		return nil
 	}
 	return &n
+}
+
+// Compare like-for-like forwarding entries, never a policy-route decision
+// against the monitor's ordinary routing table.
+type RouteComparison struct {
+	DeviceScope
+	VRF          *int      `json:"vrf,omitempty"`
+	Destination  string    `json:"destination"`
+	ConfiguredAt time.Time `json:"configured_at"`
+	InstalledAt  time.Time `json:"installed_at,omitzero"`
+	Status       string    `json:"status"`
+	Reason       string    `json:"reason,omitempty"`
+	Differences  []string  `json:"differences,omitempty"`
+}
+
+func compareRoutes(out RouteLookupOutput) *RouteComparison {
+	live := out.LiveRoute
+	c := &RouteComparison{DeviceScope: live.DeviceScope, VRF: live.VRF, Destination: out.IP, ConfiguredAt: out.GeneratedAt, InstalledAt: live.ReadAt, Status: "inconclusive"}
+	if live.Status != "available" || !out.Ready || len(out.Errors) > 0 {
+		c.Reason = "Incomplete monitor or inventory evidence."
+		return c
+	}
+	for _, p := range out.Profiles {
+		if p.Profile == live.Profile && p.Stale {
+			c.Reason = "Retained configuration is stale."
+			return c
+		}
+	}
+	if len(live.Matches) > 1 || out.Ambiguous {
+		c.Reason = "Multiple routing instances or scopes. Specify vrf."
+		return c
+	}
+	if len(out.Decisions) != 1 || len(live.Matches) != 1 {
+		c.Reason = "One or both tables lack a comparable route."
+		return c
+	}
+	d, m := out.Decisions[0], live.Matches[0]
+	if d.Stage != "routing_table" || d.Confidence != "configured" || len(d.Routes) == 0 || m.VRF == nil || len(m.NextHops) == 0 {
+		c.Reason = "Only ordinary routing table entries with a known VRF can be compared."
+		return c
+	}
+	if c.VRF == nil && *m.VRF != d.VRF {
+		c.Reason = "Configured and installed VRFs differ."
+		return c
+	}
+	c.VRF = m.VRF
+	var configured, installed []string
+	for _, r := range d.Routes {
+		if len(r.SDWANMembers) > 0 || r.Interface == "" {
+			c.Reason = "Configured egress is unresolved or uses SD-WAN."
+			return c
+		}
+		configured = append(configured, routePair(r.Interface, r.Gateway))
+	}
+	for _, h := range m.NextHops {
+		if h.Interface == "" {
+			c.Reason = "Installed interface is unknown."
+			return c
+		}
+		installed = append(installed, routePair(h.Interface, h.Gateway))
+	}
+	slices.Sort(configured)
+	slices.Sort(installed)
+	if d.Routes[0].Destination != m.Prefix {
+		c.Differences = append(c.Differences, "prefix")
+	}
+	if !slices.Equal(slices.Compact(configured), slices.Compact(installed)) {
+		c.Differences = append(c.Differences, "next_hops")
+	}
+	c.Status = "match"
+	if len(c.Differences) > 0 {
+		c.Status = "different"
+	}
+	return c
+}
+
+func routePair(iface, gateway string) string {
+	if ip, err := netip.ParseAddr(gateway); err == nil {
+		gateway = ip.String()
+		if ip.IsUnspecified() {
+			gateway = ""
+		}
+	}
+	return iface + "\x00" + gateway
 }

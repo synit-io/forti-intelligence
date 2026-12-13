@@ -12,7 +12,7 @@ Map an inventoried FortiGate to its analyzer identity before filtering logs.
 | `adom` | string | No | FortiManager ADOM; taken from the inventory when omitted |
 | `device` | string | Yes | FortiManager FortiGate name |
 | `analyzer_profile` | string | No | FortiAnalyzer profile. The default profile is used when omitted. |
-| `analyzer_adom` | string | No | FortiAnalyzer ADOM. The configured ADOM is used when the profile allows exactly one. |
+| `analyzer_adom` | string | No | FortiAnalyzer ADOM. Omit for the single configured ADOM or root on unrestricted profiles. Required with multiple ADOMs. |
 
 Required means required by the tool schema; conditional scope requirements are described below. Live MCP schemas are authoritative.
 
@@ -36,7 +36,7 @@ The tool compares the FortiGate serial, hostname and name with all supported ide
 
 FortiManager and FortiAnalyzer profiles, ADOMs, and device names are separate scopes. `profile`/`adom` select FortiManager; `analyzer_profile`/`analyzer_adom` select FortiAnalyzer. If the analyzer profile has one permitted ADOM, it is used when omitted; an unrestricted profile falls back to `root`. A profile with several permitted ADOMs requires an explicit choice.
 
-No match or several plausible matches leave a mapping gap. Do not silently copy the manager name or choose an arbitrary analyzer record; resolve serial/HA identity and VDOM where applicable.
+Matches are candidates. `identity_conflict` flags a populated `sn`, `serial` or `devid` that differs from the known manager serial. Investigations skip automatic device filtering for conflicting identities. A false flag alone does not verify a match. Check that the selected `devname` is unique across the analyzer ADOM. A display name alone cannot resolve a conflicting device identifier. No match or several plausible matches leave a mapping gap. Do not silently copy the manager name or choose an arbitrary analyzer record; resolve serial/HA identity and VDOM where applicable.
 
 ## Related tools
 

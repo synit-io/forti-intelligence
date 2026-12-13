@@ -15,50 +15,57 @@ import (
 // InvestigateInput is one traffic question. Steps that do not apply are
 // skipped; a failed step is recorded and the remaining steps still run.
 type InvestigateInput struct {
-	SourceIP        string
-	DestinationIP   string
-	DestinationPort int
-	Protocol        string
-	ICMPType        *int
-	ICMPCode        *int
-	SourcePort      int
-	SourceInterface string
-	Profile         string
-	ADOM            string
-	Device          string
-	VDOM            string
-	URL             string
-	IncludeLogs     bool
-	LogProfile      string
-	LogADOM         string
-	LogStart        time.Time
-	LogEnd          time.Time
+	VRF               *int
+	TraceNAT          bool
+	IncludeReturnPath bool
+	PerHopLogs        bool
+	inverse           map[DeviceScope]Translation
+	SourceIP          string
+	DestinationIP     string
+	DestinationPort   int
+	Protocol          string
+	ICMPType          *int
+	ICMPCode          *int
+	SourcePort        int
+	SourceInterface   string
+	Profile           string
+	ADOM              string
+	Device            string
+	VDOM              string
+	URL               string
+	IncludeLogs       bool
+	LogProfile        string
+	LogADOM           string
+	LogStart          time.Time
+	LogEnd            time.Time
 }
 
 // InvestigateOutput collects the evidence from each step of the investigation.
 type InvestigateOutput struct {
-	Input     *InvestigateInput         `json:"-"`
-	Ownership inventory.OwnershipResult `json:"ownership"`
-	Route     RouteLookupOutput         `json:"route"`
-	Policy    *PolicyLookupOutput       `json:"policy,omitempty"`
-	Rating    *RateURLOutput            `json:"rating,omitempty"`
-	WebFilter *WebFilterCheckOutput     `json:"web_filter,omitempty"`
-	Hops      []InvestigateHop          `json:"hops,omitempty"`
-	Logs      *fortinet.LogSearchResult `json:"logs,omitempty"`
-	Errors    []string                  `json:"errors,omitempty"`
-	Warnings  []string                  `json:"warnings,omitempty"`
+	ReturnPath *InvestigateOutput        `json:"return_path,omitempty"`
+	Input      *InvestigateInput         `json:"-"`
+	Ownership  inventory.OwnershipResult `json:"ownership"`
+	Route      RouteLookupOutput         `json:"route"`
+	Policy     *PolicyLookupOutput       `json:"policy,omitempty"`
+	Rating     *RateURLOutput            `json:"rating,omitempty"`
+	WebFilter  *WebFilterCheckOutput     `json:"web_filter,omitempty"`
+	Hops       []InvestigateHop          `json:"hops,omitempty"`
+	Logs       *fortinet.LogSearchResult `json:"logs,omitempty"`
+	Errors     []string                  `json:"errors,omitempty"`
+	Warnings   []string                  `json:"warnings,omitempty"`
 }
 
 // InvestigateHop ties policy and web-filter evidence to one configured hop
 // and one destination address. The top-level policy and web_filter fields
 // retain the first hop's result for existing clients.
 type InvestigateHop struct {
-	DestinationIP string                `json:"destination_ip"`
-	Route         RouteHop              `json:"route"`
-	Policy        *PolicyLookupOutput   `json:"policy,omitempty"`
-	WebFilter     *WebFilterCheckOutput `json:"web_filter,omitempty"`
-	Errors        []string              `json:"errors,omitempty"`
-	Warnings      []string              `json:"warnings,omitempty"`
+	Logs          *fortinet.LogSearchResult `json:"logs,omitempty"`
+	DestinationIP string                    `json:"destination_ip"`
+	Route         RouteHop                  `json:"route"`
+	Policy        *PolicyLookupOutput       `json:"policy,omitempty"`
+	WebFilter     *WebFilterCheckOutput     `json:"web_filter,omitempty"`
+	Errors        []string                  `json:"errors,omitempty"`
+	Warnings      []string                  `json:"warnings,omitempty"`
 }
 
 // Investigate runs ownership, configured routing, policy lookup, and the
@@ -92,8 +99,14 @@ func (s *Service) Investigate(ctx context.Context, input InvestigateInput) (Inve
 		input.SourcePort, input.DestinationPort = 0, 0
 	}
 
+	if input.VRF != nil && *input.VRF < 0 {
+		return InvestigateOutput{}, fmt.Errorf("vrf must not be negative")
+	}
+	if (input.TraceNAT || input.IncludeReturnPath || input.PerHopLogs) && net.ParseIP(input.DestinationIP) == nil {
+		return InvestigateOutput{}, fmt.Errorf("trace_nat, include_return_path and per_hop_logs require a concrete destination IP")
+	}
 	output := InvestigateOutput{Input: &input}
-	ownership, err := s.ResolveIPOwnership(ctx, inventory.OwnershipQuery{
+	ownership, err := s.ResolveIPOwnership(ctx, inventory.OwnershipQuery{VRF: input.VRF,
 		IP: input.SourceIP, Profile: input.Profile, ADOM: input.ADOM, Device: input.Device, VDOM: input.VDOM,
 	})
 	if err != nil {
@@ -102,7 +115,7 @@ func (s *Service) Investigate(ctx context.Context, input InvestigateInput) (Inve
 		output.Ownership = ownership
 	}
 
-	route, err := s.ResolveRoute(ctx, RouteLookupInput{
+	route, err := s.ResolveRoute(ctx, RouteLookupInput{VRF: input.VRF, traceNAT: input.TraceNAT, recordFlow: input.PerHopLogs || input.IncludeReturnPath, inverse: input.inverse,
 		IP: input.DestinationIP, SourceIP: input.SourceIP, SourceInterface: input.SourceInterface,
 		Protocol: input.Protocol, DestinationPort: input.DestinationPort,
 		SourcePort: input.SourcePort,
@@ -119,8 +132,11 @@ func (s *Service) Investigate(ctx context.Context, input InvestigateInput) (Inve
 			}
 			for _, hop := range destination.Path.Hops {
 				evidence := InvestigateHop{DestinationIP: destination.IP, Route: hop}
-				if hop.Hop > 1 {
-					evidence.Warnings = append(evidence.Warnings, "This hop is evaluated with the original flow tuple. Upstream NAT and the return path are not resolved; verify translated addresses and ports before treating this as the effective downstream policy.")
+				if hop.Flow != nil {
+					evidence.DestinationIP = hop.Flow.DestinationIP
+				}
+				if hop.Hop > 1 && !input.TraceNAT && input.inverse == nil {
+					evidence.Warnings = append(evidence.Warnings, "This hop is evaluated with the original flow tuple. Upstream NAT is not resolved; verify translated addresses and ports before treating this as the effective downstream policy.")
 				}
 				output.Hops = append(output.Hops, evidence)
 			}
@@ -133,7 +149,7 @@ func (s *Service) Investigate(ctx context.Context, input InvestigateInput) (Inve
 	if input.DestinationPort == 0 && !isICMP(protocol) {
 		output.Warnings = append(output.Warnings, "destination_port was omitted, so the firewall policy lookup was skipped")
 	} else if ctx.Err() == nil {
-		policyInput := PolicyLookupInput{
+		policyInput := PolicyLookupInput{VRF: input.VRF,
 			Profile: input.Profile, ADOM: input.ADOM, Device: input.Device, VDOM: input.VDOM,
 			SourceIP: input.SourceIP, DestinationIP: input.DestinationIP,
 			SourcePort: input.SourcePort, DestinationPort: input.DestinationPort,
@@ -158,6 +174,14 @@ func (s *Service) Investigate(ctx context.Context, input InvestigateInput) (Inve
 				scoped := policyInput
 				scoped.Profile, scoped.ADOM, scoped.Device, scoped.VDOM = hop.Route.Profile, hop.Route.ADOM, hop.Route.Device, hop.Route.VDOM
 				scoped.DestinationIP = hop.DestinationIP
+				if f := hop.Route.Flow; f != nil {
+					scoped.SourceIP = f.SourceIP
+					scoped.SourcePort = f.SourcePort
+					scoped.DestinationPort = f.DestinationPort
+				}
+				if tr := hop.Route.Translation; tr != nil {
+					scoped.routingFlow = &tr.After
+				}
 				if len(hop.Route.Ingress) > 0 {
 					scoped.SourceInterface = hop.Route.Ingress[0]
 					// The remaining ingress selectors (a zone, or further
@@ -253,7 +277,34 @@ func (s *Service) Investigate(ctx context.Context, input InvestigateInput) (Inve
 		}
 	}
 
-	if input.IncludeLogs && ctx.Err() == nil {
+	if input.IncludeReturnPath && ctx.Err() == nil {
+		s.investigateReply(ctx, input, &output)
+	}
+	if input.PerHopLogs {
+		// All searches describe the same incident window even when a hop is slow.
+		if input.LogEnd.IsZero() {
+			input.LogEnd = time.Now()
+		}
+		if input.LogStart.IsZero() {
+			input.LogStart = input.LogEnd.Add(-time.Hour)
+		}
+		if len(output.Hops) == 0 {
+			output.Errors = append(output.Errors, "logs: no resolved hops, no searches submitted")
+		}
+		for i := range output.Hops {
+			h := &output.Hops[i]
+			if ctx.Err() != nil {
+				h.Errors = append(h.Errors, "logs: deadline reached")
+				continue
+			}
+			logs, err := s.correlateHop(ctx, input, h)
+			h.Logs = logs
+			if err != nil {
+				h.Errors = append(h.Errors, "logs: "+err.Error())
+				output.Errors = append(output.Errors, investigateHopLabel(*h)+": logs: "+err.Error())
+			}
+		}
+	} else if input.IncludeLogs && ctx.Err() == nil {
 		logs, logErr := s.investigateLogs(ctx, input, &output)
 		if logErr != nil && !logResultUsable(logs) {
 			output.Errors = append(output.Errors, "logs: "+logErr.Error())

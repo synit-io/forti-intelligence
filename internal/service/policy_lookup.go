@@ -18,10 +18,12 @@ import (
 )
 
 type PolicyLookupInput struct {
+	VRF *int `json:"vrf,omitempty" jsonschema:"Select one configured routing instance for interface and egress matching"`
 	// sourceInterfaceSelectors holds the interface and zone names a route
 	// trace resolved for the packet's ingress. It is set by investigate, where
 	// several selectors belong to one hop, and is not part of the tool input.
 	sourceInterfaceSelectors []string
+	routingFlow              *WireFlow
 
 	Profile         string `json:"profile,omitempty" jsonschema:"FortiManager profile name; all inventoried FortiManager profiles are searched when omitted"`
 	ADOM            string `json:"adom,omitempty" jsonschema:"Limit candidates to one ADOM"`
@@ -52,7 +54,7 @@ type PolicyLookupOutput struct {
 	// device, package, destination and protocol; first_match marks the verdict.
 	Matches   []PolicyMatch    `json:"matches,omitempty"`
 	Evaluated PolicyEvaluation `json:"evaluated"`
-	// Complete is false when a policy, package or object read failed or the
+	// Complete is false when package scope is uncertain, a read failed or the
 	// budget ended, so a missing match does not prove the implicit deny.
 	Complete bool     `json:"complete"`
 	Warnings []string `json:"warnings,omitempty"`
@@ -101,15 +103,18 @@ type PolicyCandidate struct {
 }
 
 type LivePolicyLookup struct {
-	Profile         string `json:"profile"`
-	ADOM            string `json:"adom"`
-	Device          string `json:"device"`
-	VDOM            string `json:"vdom,omitempty"`
-	SourceInterface string `json:"source_interface"`
-	SourceZone      string `json:"source_zone,omitempty"`
-	DestinationIP   string `json:"destination_ip"`
-	Protocol        string `json:"protocol"`
-	EvidenceType    string `json:"evidence_type"`
+	ReadAt          time.Time `json:"read_at,omitzero"`
+	Package         string    `json:"configured_package,omitempty"`
+	VRF             int       `json:"vrf"`
+	Profile         string    `json:"profile"`
+	ADOM            string    `json:"adom"`
+	Device          string    `json:"device"`
+	VDOM            string    `json:"vdom,omitempty"`
+	SourceInterface string    `json:"source_interface"`
+	SourceZone      string    `json:"source_zone,omitempty"`
+	DestinationIP   string    `json:"destination_ip"`
+	Protocol        string    `json:"protocol"`
+	EvidenceType    string    `json:"evidence_type"`
 	// PolicyID is the policy the FortiGate selected; StaticFirstMatch and
 	// Agreement compare it with the configured verdict.
 	PolicyID         *int                `json:"policy_id,omitempty"`
@@ -172,6 +177,9 @@ type serviceResolver struct {
 }
 
 func (s *Service) LookupPolicies(ctx context.Context, input PolicyLookupInput) (PolicyLookupOutput, error) {
+	if input.VRF != nil && *input.VRF < 0 {
+		return PolicyLookupOutput{}, fmt.Errorf("vrf must not be negative")
+	}
 	input.Profile = strings.TrimSpace(input.Profile)
 	input.ADOM = strings.TrimSpace(input.ADOM)
 	input.Device = strings.TrimSpace(input.Device)
@@ -266,6 +274,7 @@ func (s *Service) LookupPolicies(ctx context.Context, input PolicyLookupInput) (
 	}
 
 	devices := make([]fortinet.Device, 0, len(snapshot.Devices))
+	ambiguousVRF := false
 	offlineDevices := make(map[string]bool)
 	for _, device := range snapshot.Devices {
 		if input.Profile != "" && device.Profile != input.Profile {
@@ -286,7 +295,18 @@ func (s *Service) LookupPolicies(ctx context.Context, input PolicyLookupInput) (
 			offlineDevices[device.Profile+"\x00"+device.ADOM+"\x00"+device.Name] = true
 			output.Errors = append(output.Errors, unavailableLookupError(device))
 		}
-		devices = append(devices, policyDeviceScopes(device, input.VDOM)...)
+		scoped, mixed := inventory.RoutingInstance(device, input.VRF)
+		for _, candidate := range policyDeviceScopes(scoped, input.VDOM) {
+			if mixed[candidate.VDOMs[0]] {
+				ambiguousVRF = true
+				output.Warnings = append(output.Warnings, "Multiple routing instances on "+device.Name+". Specify vrf.")
+				continue
+			}
+			devices = append(devices, candidate)
+		}
+	}
+	if len(devices) == 0 && ambiguousVRF {
+		return output, fmt.Errorf("multiple configured routing instances; specify vrf")
 	}
 	if len(devices) == 0 {
 		return output, fmt.Errorf("inventory has no matching FortiGates for profile %q, ADOM %q, device %q; check the names with inventory_status (profiles: %s)", input.Profile, input.ADOM, input.Device, s.profileNames(config.ProductFortiManager))
@@ -341,7 +361,7 @@ func (s *Service) LookupPolicies(ctx context.Context, input PolicyLookupInput) (
 	// Stored configuration first: it answers without touching FortiGates and
 	// is complete even when a FortiGate is slow. Live lookups follow within
 	// the remaining budget.
-	output.Complete = true
+	output.Complete = !ambiguousVRF
 	ipv6 := sourceIP.To4() == nil
 	objectReads := make(map[string]objectRead)      // one object read per ADOM and call
 	packageLists := make(map[string]packageListing) // one package list per ADOM and call
@@ -408,19 +428,21 @@ func (s *Service) LookupPolicies(ctx context.Context, input PolicyLookupInput) (
 				packageLists[listingKey] = listing
 			}
 			if listing.err != nil {
+				scopeUnavailable = true
+				output.Complete = false
 				output.Warnings = append(output.Warnings, fmt.Sprintf("%s/%s packages: %v", candidate.device.ADOM, candidate.device.Name, listing.err))
 				output.Errors = append(output.Errors, serviceRefreshError(candidate.device.Profile, candidate.device.ADOM, candidate.device.Name, "", "list_policy_packages", listing.err))
 				if len(packages) == 0 {
-					output.Complete = false
 					continue
 				}
 				output.Warnings = append(output.Warnings, fmt.Sprintf("Using last-known-good package associations for %s/%s; package scope is tentative.", candidate.device.ADOM, candidate.device.Name))
 			} else {
 				if scopeUnavailable {
-					output.Warnings = append(output.Warnings, fmt.Sprintf("%s/%s device-group scope was unavailable during inventory refresh; all ADOM packages were evaluated tentatively.", candidate.device.ADOM, candidate.device.Name))
+					output.Complete = false
+					output.Warnings = append(output.Warnings, fmt.Sprintf("%s/%s package assignments could not be verified; known targets are tentative and group assignments may be missing.", candidate.device.ADOM, candidate.device.Name))
 				}
 				for _, pkg := range listing.packages {
-					if scopeUnavailable || (packageTargetsDevice(pkg, candidate.device) && packageTargetsVDOM(pkg, selectedVDOM)) {
+					if policyScopeIncludes(pkg.Members, candidate.device, selectedVDOM) {
 						packages = append(packages, pkg.Name)
 					}
 				}
@@ -460,7 +482,7 @@ func (s *Service) LookupPolicies(ctx context.Context, input PolicyLookupInput) (
 				output.Evaluated.AddressObjects += len(objects.addresses)
 				output.Evaluated.ServiceObjects += len(objects.services)
 			}
-			complete := policyErr == nil && len(objects.errors) == 0
+			complete := !scopeUnavailable && policyErr == nil && len(objects.errors) == 0
 			if !complete {
 				output.Complete = false
 			}
@@ -482,6 +504,10 @@ func (s *Service) LookupPolicies(ctx context.Context, input PolicyLookupInput) (
 					for position, policy := range policies {
 						matched, match := matchPolicy(policy, scoped, packageName, flow, sourceIP, destinationIP, addressMatcher, serviceMatcher)
 						if matched {
+							if scopeUnavailable {
+								match.Confidence = "tentative"
+								match.Warnings = append(match.Warnings, "Package assignment to this device and VDOM could not be verified.")
+							}
 							match.Profile = manager.Name()
 							match.DestinationIP = destinationIP.String()
 							match.Position = position + 1
@@ -552,6 +578,7 @@ func (s *Service) cachedPolicyLookup(ctx context.Context, key string, lookup fun
 		}
 		s.cacheMu.Unlock()
 		result, lookupErr := lookup()
+		result.ReadAt = time.Now()
 		if lookupErr != nil {
 			return nil, lookupErr
 		}
@@ -632,7 +659,7 @@ func (s *Service) runLiveLookups(ctx context.Context, output *PolicyLookupOutput
 							ICMPType: input.ICMPType, ICMPCode: input.ICMPCode,
 						})
 					})
-					entry := LivePolicyLookup{
+					entry := LivePolicyLookup{ReadAt: live.ReadAt, VRF: deviceVRF(device, vdom),
 						Profile: target.manager.Name(), ADOM: device.ADOM, Device: device.Name,
 						VDOM: vdom, SourceInterface: sourceInterface, SourceZone: firstNonEmpty(interfaceZonesForNames(device.Interfaces, []string{sourceInterface})...),
 						DestinationIP: destinationIP.String(), Protocol: protocol,
@@ -702,7 +729,7 @@ func policyDecisions(matches []PolicyMatch, order []string, complete map[string]
 			decision.Note = "No configured policy of this package matches; FortiOS drops the traffic with the implicit deny (policy 0)."
 		} else {
 			decision.Action, decision.Confidence = "unknown", "inconclusive"
-			decision.Note = "Policies or objects could not be read completely (see errors), so a missing match does not prove the implicit deny."
+			decision.Note = "Package assignment, policies or objects could not be verified completely (see warnings and errors), so a missing match does not prove the implicit deny."
 		}
 		decisions = append(decisions, decision)
 	}
@@ -776,6 +803,7 @@ func reconcileLive(entry *LivePolicyLookup, output *PolicyLookupOutput) {
 		entry.Agreement = "no_configured_verdict"
 		return
 	}
+	entry.Package = selected.Package
 	static := selected.PolicyID
 	entry.StaticFirstMatch = &static
 	if static == *entry.PolicyID {
@@ -968,7 +996,7 @@ func (s *Service) policyCandidate(ctx context.Context, device fortinet.Device, s
 		scoped.DestinationZones = interfaceZonesForNames(device.Interfaces, scoped.DestinationInterfaces)
 		for _, protocol := range protocols {
 			flow := scoped
-			if len(source) > 0 && len(scoped.DestinationInterfaces) == 0 {
+			if len(source) > 0 && (input.routingFlow != nil || len(scoped.DestinationInterfaces) == 0) {
 				routeInput := input
 				routeInput.Protocol = protocol
 				var warnings []string
@@ -1047,6 +1075,10 @@ func (s *Service) routedDestination(ctx context.Context, device fortinet.Device,
 			continue
 		}
 		tuple.dst = addr.Unmap()
+		if f := input.routingFlow; f != nil {
+			tuple.dst = netip.MustParseAddr(f.DestinationIP)
+			tuple.dstPort = f.DestinationPort
+		}
 		if !resolverLoaded {
 			resolver, resolverNotes = s.routeResolver(ctx, device, vdom, tuple.dst.Is6(), snapshotAt, &sink)
 			resolverLoaded = true
@@ -1271,18 +1303,6 @@ func packageNamesForCandidate(device fortinet.Device, vdom string) []string {
 		}
 	}
 	return uniqueStrings(packages)
-}
-
-func packageTargetsVDOM(pkg fortinet.PolicyPackage, vdom string) bool {
-	if vdom == "" || len(pkg.Members) == 0 {
-		return true
-	}
-	for _, member := range pkg.Members {
-		if member.VDOM == "" || member.VDOM == vdom {
-			return true
-		}
-	}
-	return false
 }
 
 func appendUniqueWarnings(output *PolicyLookupOutput, warnings ...string) {

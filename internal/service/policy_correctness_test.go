@@ -356,3 +356,60 @@ func TestOutOfRangeApplianceICMPTypeRemainsTentative(t *testing.T) {
 		t.Fatalf("decisions = %#v, err = %v, want tentative configured match", output.Decisions, err)
 	}
 }
+
+func TestScopedPackageAssignments(t *testing.T) {
+	app, m := lookupFixture(t, []fortinet.FirewallPolicy{lanToWAN(1, "accept", "ALL")}, nil, nil)
+	const adom = "test-adom-primary"
+	m.packages[adom] = []fortinet.PolicyPackage{
+		{Name: "pkg", Members: []fortinet.PackageMember{{Device: "fgt", VDOM: "blue"}, {Device: "other", VDOM: "root"}}},
+		{Name: "unassigned"},
+	}
+	app.store.Refresh(t.Context())
+	out := lookup(t, app, PolicyLookupInput{Device: "fgt", VDOM: "root"})
+	if len(out.Decisions) != 0 || out.Evaluated.Packages != 0 {
+		t.Fatalf("unassigned decisions: %+v", out.Decisions)
+	}
+}
+
+func TestScopedUnverifiedPackageVerdicts(t *testing.T) {
+	app, m := lookupFixture(t, []fortinet.FirewallPolicy{lanToWAN(1, "accept", "ALL")}, nil, nil)
+	const adom = "test-adom-primary"
+	m.groups = map[string][]fortinet.DeviceGroup{adom: {{Name: "group", MemberError: "incomplete membership"}}}
+	m.packages[adom] = append(m.packages[adom],
+		fortinet.PolicyPackage{Name: "empty", Members: []fortinet.PackageMember{{Device: "fgt", VDOM: "root"}}},
+		fortinet.PolicyPackage{Name: "other", Members: []fortinet.PackageMember{{Device: "unrelated", VDOM: "root"}}})
+	app.store.Refresh(t.Context())
+	out := lookup(t, app, PolicyLookupInput{Device: "fgt", VDOM: "root"})
+	if out.Complete || len(out.Matches) != 1 || out.Matches[0].Confidence != "tentative" || len(out.Decisions) != 2 {
+		t.Fatalf("complete=%v decisions=%+v", out.Complete, out.Decisions)
+	}
+	for _, d := range out.Decisions {
+		if d.Package == "empty" && (d.Action != "unknown" || d.Confidence != "inconclusive") || d.Package == "pkg" && d.Confidence != "tentative" {
+			t.Errorf("unverified verdict: %+v", d)
+		}
+	}
+}
+
+func TestScopedGroupPackagesAndEmptyAssignment(t *testing.T) {
+	app, m := lookupFixture(t, nil, nil, nil)
+	const adom = "test-adom-primary"
+	m.groups = map[string][]fortinet.DeviceGroup{adom: {{Name: "branch-group", Members: []fortinet.PackageMember{{Device: "fgt"}}}}}
+	m.packages[adom] = []fortinet.PolicyPackage{
+		{Name: "group", Members: []fortinet.PackageMember{{Device: "branch-group", VDOM: "root"}}},
+		{Name: "blue", Members: []fortinet.PackageMember{{Device: "branch-group", VDOM: "blue"}}},
+		{Name: "unassigned"},
+	}
+	app.store.Refresh(t.Context())
+	value, err := app.GetPackageHistory(t.Context(), PackageHistoryQuery{DeviceScope: DeviceScope{Device: "fgt", VDOM: "root"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	packages := value.(map[string]any)["packages"].([]map[string]any)
+	if len(packages) != 1 || packages[0]["name"] != "group" {
+		t.Fatalf("history packages: %v", packages)
+	}
+	value, err = app.ListPolicies(t.Context(), PolicyListInput{Device: "fgt", Package: "unassigned"})
+	if err != nil || value.(map[string]any)["package_scope_verified"] != false {
+		t.Fatalf("unassigned package: %v, %v", value, err)
+	}
+}

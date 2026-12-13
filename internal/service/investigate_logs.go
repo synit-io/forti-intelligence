@@ -22,11 +22,11 @@ func (s *Service) investigateLogs(ctx context.Context, input InvestigateInput, o
 	request := fortinet.LogSearchRequest{ADOM: adom, LogType: "traffic", Filter: filter, StartTime: input.LogStart, EndTime: input.LogEnd, Limit: 25}
 	device, vdom := s.investigationLogOrigin(input, output)
 	if device.Name != "" {
-		matches, err := s.analyzerDeviceMatches(ctx, input.LogProfile, adom, device.Serial, device.Hostname, device.Name)
+		rows, err := s.analyzerDevices(ctx, input.LogProfile, adom)
 		if err != nil {
 			output.Warnings = append(output.Warnings, "logs: analyzer device mapping failed: "+err.Error())
 		} else {
-			request.Device = investigationLoggedName(matches, device.Serial)
+			request.Device = investigationLoggedName(rows, device.Serial)
 		}
 	}
 	var scopeNote string
@@ -48,24 +48,42 @@ func (s *Service) investigateLogs(ctx context.Context, input InvestigateInput, o
 	return logs, err
 }
 
-func investigationLoggedName(matches []map[string]any, serial string) string {
-	var verified, possible []map[string]any
-	for _, match := range matches {
-		record, _ := match["device"].(map[string]any)
-		switch {
-		case serial != "" && fieldEqualsFold(record, serial, "sn", "serial", "devid"):
-			verified = append(verified, record)
-		case serial == "" || monitorText(record, "sn", "serial") == "":
-			possible = append(possible, record)
+func investigationLoggedName(rows []map[string]any, serial string) string {
+	serial = strings.TrimSpace(serial)
+	if serial == "" {
+		return ""
+	}
+	// Cluster and member identities can differ. Leave those candidates for
+	// manual verification instead of automatically narrowing the log search.
+	var name string
+	for _, row := range rows {
+		if fieldEqualsFold(row, serial, "sn", "serial", "devid") {
+			if conflictingAnalyzerIdentity(row, serial) {
+				return ""
+			}
+			if name != "" {
+				return ""
+			}
+			name = monitorText(row, "devname")
+			if name == "" {
+				return ""
+			}
 		}
 	}
-	if len(verified) == 1 {
-		return monitorText(verified[0], "devname")
+	if name == "" {
+		return ""
 	}
-	if len(verified) == 0 && len(possible) == 1 {
-		return monitorText(possible[0], "devname")
+	// A serial may identify one row while the devname filter selects several.
+	count := 0
+	for _, row := range rows {
+		if fieldEqualsFold(row, name, "devname") {
+			count++
+		}
 	}
-	return ""
+	if count != 1 {
+		return ""
+	}
+	return name
 }
 
 func (s *Service) investigationLogOrigin(input InvestigateInput, output *InvestigateOutput) (fortinet.Device, string) {

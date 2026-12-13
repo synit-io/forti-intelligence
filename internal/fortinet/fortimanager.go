@@ -593,7 +593,7 @@ func (c *FortiManager) ListInterfaces(ctx context.Context, adom, device string) 
 }
 
 var interfaceReadFields = []string{
-	"name", "alias", "type", "ip", "ipv6", "vdom", "status", "role", "interface", "secondaryip",
+	"name", "alias", "type", "ip", "ipv6", "vdom", "status", "role", "interface", "secondaryip", "vrf",
 }
 
 func (c *FortiManager) ListInterfacesBatch(ctx context.Context, adom string, devices []string) (map[string]InterfaceBatchResult, error) {

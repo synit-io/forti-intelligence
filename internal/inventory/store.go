@@ -1,6 +1,7 @@
 package inventory
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -344,8 +345,7 @@ func (s *Store) Refresh(ctx context.Context) Snapshot {
 	}()
 	next := Snapshot{GeneratedAt: started}
 	if len(s.managers) == 0 {
-		next.Errors = append(next.Errors, RefreshError{Stage: "configuration", Message: "no FortiManager profiles configured"})
-		s.logRefreshError(next.Errors[0])
+		// A validated FortiAnalyzer-only deployment has no device inventory.
 		s.setSnapshot(next)
 		return next
 	}
@@ -374,7 +374,8 @@ func (s *Store) Refresh(ctx context.Context) Snapshot {
 					// failure; the other profiles are unaffected.
 					result = profileRefreshResult{state: ProfileState{Profile: name, LastAttempt: time.Now(), Stale: true, Error: fmt.Sprintf("refresh failed with an internal error: %v", recovered)}}
 					result.errors = append(result.errors, RefreshError{Profile: name, Stage: "refresh", Kind: fortinet.ErrorKindUnknown, Message: fmt.Sprintf("internal error while refreshing: %v", recovered)})
-					mergePreviousProfileData(&result, previous, name)
+					result.adoms = previousProfileADOMs(previous, name)
+					result.devices = previousProfileDevices(previous, name)
 					s.recoverPanicLog(name, recovered)
 				}
 				results <- result
@@ -657,9 +658,11 @@ func (s *Store) refreshProfile(ctx context.Context, name string, manager fortine
 	// reads of healthy devices fail at random with code -11.
 	deviceReadErrors := 0
 	var skipped []string
+	skippedADOMs := make(map[string]bool)
 	for _, adom := range adoms {
 		if ctx.Err() != nil {
 			skipped = append(skipped, adom.Name)
+			skippedADOMs[adom.Name] = true
 			continue
 		}
 		adomResult := s.refreshADOM(ctx, name, manager, previous, adom, callSem, profileSem)
@@ -677,7 +680,18 @@ func (s *Store) refreshProfile(ctx context.Context, name string, manager fortine
 			refreshErr = fmt.Errorf("the refresh budget ended before ADOMs %s were read; their data is kept from the previous refresh and they are read first next time: %w", strings.Join(skipped, ", "), ctx.Err())
 		}
 		result.errors = append(result.errors, refreshErrorFrom(name, "", "", "", "refresh", refreshErr, 1))
-		mergePreviousProfileData(&result, previous, name)
+		// Failed device reads retain their own prior data. Only skipped ADOMs
+		// still need it. A completed list may have confirmed a deletion.
+		for _, record := range previous.ADOMs {
+			if record.Profile == name && skippedADOMs[record.ADOM.Name] {
+				result.adoms = append(result.adoms, record)
+			}
+		}
+		for _, device := range previous.Devices {
+			if device.Profile == name && skippedADOMs[device.ADOM] {
+				result.devices = append(result.devices, device)
+			}
+		}
 	}
 	result.state.ADOMCount = countADOMs(result.adoms, name)
 	result.state.DeviceCount = countDevices(result.devices, name)
@@ -833,10 +847,11 @@ func (s *Store) refreshADOM(ctx context.Context, name string, manager fortinet.M
 
 		if groupsIncomplete {
 			if hasPrevious {
+				device.GroupScopes = slices.Clone(previousDevice.GroupScopes)
 				device.Groups = append([]string(nil), previousDevice.Groups...)
 			}
 		} else {
-			device.Groups = groupsForDevice(groups, device.Name)
+			device.Groups, device.GroupScopes = groupsForDevice(groups, device.Name)
 		}
 		if packageErr != nil {
 			if hasPrevious {
@@ -1268,8 +1283,8 @@ func packageTargetsForDevice(packages []fortinet.PolicyPackage, device fortinet.
 			continue
 		}
 		for _, member := range pkg.Members {
-			if member.Device == device.Name || stringSliceContains(device.Groups, member.Device) {
-				target := fortinet.PackageTarget{Package: pkg.Name, VDOM: member.VDOM}
+			for _, vdom := range MemberVDOMs(device, member) {
+				target := fortinet.PackageTarget{Package: pkg.Name, VDOM: vdom}
 				if _, exists := seen[target.Package+"\x00"+target.VDOM]; exists {
 					continue
 				}
@@ -1304,50 +1319,52 @@ func packageNamesForTargets(targets []fortinet.PackageTarget) []string {
 	return result
 }
 
-func stringSliceContains(values []string, target string) bool {
-	return slices.Contains(values, target)
+// MemberVDOMs intersects install-on scope with each path through nested groups.
+// An empty VDOM means the assignment covers the whole device.
+func MemberVDOMs(device fortinet.Device, member fortinet.PackageMember) []string {
+	if member.Device == device.Name || (device.GroupScopes == nil && slices.Contains(device.Groups, member.Device)) {
+		return []string{member.VDOM}
+	}
+	var result []string
+	for _, group := range device.GroupScopes {
+		if group.Device == member.Device && (member.VDOM == "" || group.VDOM == "" || group.VDOM == member.VDOM) {
+			result = append(result, cmp.Or(member.VDOM, group.VDOM))
+		}
+	}
+	return result
 }
 
-func groupsForDevice(groups []fortinet.DeviceGroup, device string) []string {
-	groupMembers := make(map[string][]string, len(groups))
+func groupsForDevice(groups []fortinet.DeviceGroup, device string) ([]string, []fortinet.PackageMember) {
+	parents := map[string][]fortinet.PackageMember{}
 	for _, group := range groups {
 		for _, member := range group.Members {
-			if member.Device != "" {
-				groupMembers[group.Name] = append(groupMembers[group.Name], member.Device)
-			}
+			parents[member.Device] = append(parents[member.Device], fortinet.PackageMember{Device: group.Name, VDOM: member.VDOM})
 		}
 	}
-
-	matched := make(map[string]struct{})
-	for {
-		changed := false
-		for group, members := range groupMembers {
-			if _, already := matched[group]; already {
+	seen := map[fortinet.PackageMember]bool{}
+	queue := []fortinet.PackageMember{{Device: device}}
+	for i := 0; i < len(queue); i++ {
+		child := queue[i]
+		for _, parent := range parents[child.Device] {
+			if child.VDOM != "" && parent.VDOM != "" && child.VDOM != parent.VDOM {
 				continue
 			}
-			for _, member := range members {
-				if member == device {
-					matched[group] = struct{}{}
-					changed = true
-					break
-				}
-				if _, nestedGroup := matched[member]; nestedGroup {
-					matched[group] = struct{}{}
-					changed = true
-					break
-				}
+			parent.VDOM = cmp.Or(parent.VDOM, child.VDOM)
+			if !seen[parent] {
+				seen[parent] = true
+				queue = append(queue, parent)
 			}
 		}
-		if !changed {
-			break
-		}
 	}
-	result := make([]string, 0, len(matched))
-	for group := range matched {
-		result = append(result, group)
+	scopes := queue[1:]
+	slices.SortFunc(scopes, func(a, b fortinet.PackageMember) int {
+		return cmp.Or(strings.Compare(a.Device, b.Device), strings.Compare(a.VDOM, b.VDOM))
+	})
+	names := make([]string, 0, len(scopes))
+	for _, scope := range scopes {
+		names = append(names, scope.Device)
 	}
-	sort.Strings(result)
-	return result
+	return slices.Compact(names), scopes
 }
 
 func vdomsFromInterfaces(interfaces []fortinet.Interface, existing []string) []string {
@@ -1496,32 +1513,6 @@ func sortADOMsByDataAge(adoms []fortinet.ADOM, previous Snapshot, profile string
 	})
 }
 
-func mergePreviousProfileData(result *profileRefreshResult, snapshot Snapshot, profile string) {
-	knownADOMs := make(map[string]struct{}, len(result.adoms))
-	for _, adom := range result.adoms {
-		knownADOMs[adom.ADOM.Name] = struct{}{}
-	}
-	for _, adom := range previousProfileADOMs(snapshot, profile) {
-		if _, exists := knownADOMs[adom.ADOM.Name]; exists {
-			continue
-		}
-		result.adoms = append(result.adoms, adom)
-		knownADOMs[adom.ADOM.Name] = struct{}{}
-	}
-	knownDevices := make(map[string]struct{}, len(result.devices))
-	for _, device := range result.devices {
-		knownDevices[device.ADOM+"\x00"+device.Name] = struct{}{}
-	}
-	for _, device := range previousProfileDevices(snapshot, profile) {
-		key := device.ADOM + "\x00" + device.Name
-		if _, exists := knownDevices[key]; exists {
-			continue
-		}
-		result.devices = append(result.devices, device)
-		knownDevices[key] = struct{}{}
-	}
-}
-
 func cloneSnapshot(snapshot Snapshot) Snapshot {
 	clone := snapshot
 	clone.ADOMs = make([]ADOMRecord, len(snapshot.ADOMs))
@@ -1536,6 +1527,7 @@ func cloneSnapshot(snapshot Snapshot) Snapshot {
 	for i, device := range snapshot.Devices {
 		clone.Devices[i] = device
 		clone.Devices[i].VDOMs = append([]string(nil), device.VDOMs...)
+		clone.Devices[i].GroupScopes = slices.Clone(device.GroupScopes)
 		clone.Devices[i].Groups = append([]string(nil), device.Groups...)
 		clone.Devices[i].Packages = append([]string(nil), device.Packages...)
 		clone.Devices[i].PackageTargets = append([]fortinet.PackageTarget(nil), device.PackageTargets...)

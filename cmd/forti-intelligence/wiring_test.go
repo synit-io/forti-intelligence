@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/synit-io/forti-intelligence/internal/config"
 	"github.com/synit-io/forti-intelligence/internal/fortinet"
@@ -84,5 +85,62 @@ func TestInventoryUsesProfileKeyWhenRatingAccountIsConfigured(t *testing.T) {
 	}
 	if keysByResource["/sys/proxy/json"] != "rating-key" {
 		t.Fatalf("rating used key %q, want the rating key", keysByResource["/sys/proxy/json"])
+	}
+}
+
+func TestLogoutRunsAcrossProfiles(t *testing.T) {
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Params []struct {
+				URL string `json:"url"`
+			} `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			return
+		}
+		switch request.Params[0].URL {
+		case "/sys/login/user":
+			io.WriteString(w, `{"session":"test","result":[{"status":{"code":0}}]}`)
+			return
+		case "/sys/logout":
+			entered <- struct{}{}
+			<-release
+		}
+		io.WriteString(w, `{"result":[{"status":{"code":0},"data":[]}]}`)
+	}))
+	defer server.Close()
+	cfg := config.Default()
+	for _, name := range []string{"test-a", "test-b"} {
+		cfg.Profiles = append(cfg.Profiles, config.ProfileConfig{Name: name, Product: config.ProductFortiManager, URL: server.URL, AllowInsecureHTTP: true, Username: "test", Password: "test"})
+	}
+	managers, _, finish, err := buildClients(cfg, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range managers {
+		if _, err := m.ListADOMs(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	done := make(chan error, 1)
+	go func() { done <- finish() }()
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	for range 2 {
+		select {
+		case <-entered:
+		case <-timer.C:
+			t.Error("logouts did not run concurrently")
+		}
+		if t.Failed() {
+			break
+		}
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

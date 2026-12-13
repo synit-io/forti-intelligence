@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	_ "time/tzdata"
@@ -24,9 +25,11 @@ import (
 	"github.com/synit-io/forti-intelligence/internal/service"
 )
 
-// version is set with -X main.version at link time. The default matches
-// mcpserver.ServerVersion.
-var version = "0.1.0"
+const (
+	httpDrainTimeout   = 30 * time.Second
+	shutdownBudget     = httpDrainTimeout + 10*time.Second
+	maxParallelLogouts = 4
+)
 
 func main() {
 	configPath := flag.String("config", "", "YAML configuration path; FORTI_INTELLIGENCE_CONFIG is used when empty. Also checked in XDG locations: ~/.config/forti-intelligence/config.yaml, /etc/forti-intelligence/config.yaml")
@@ -34,12 +37,13 @@ func main() {
 	listen := flag.String("listen", "", "HTTP listen address override")
 	debug := flag.Bool("debug", false, "Enable debug-level logging")
 	logJSON := flag.Bool("log-json", false, "Write logs as JSON. FORTI_INTELLIGENCE_LOG_JSON=1 does the same.")
+	checkConfig := flag.Bool("check-config", false, "Validate configuration and transport without starting the server")
 	versionFlag := flag.Bool("version", false, "Print version and exit")
 	healthcheck := flag.String("healthcheck", "", "Exit 0 only on HTTP 200. Use \"auto\" to probe with the server configuration, or pass a URL to use FORTI_MCP_HTTP_TOKEN.")
 	flag.Parse()
 
 	if *versionFlag {
-		fmt.Printf("Forti Intelligence MCP Server version %s\n", version)
+		fmt.Printf("Forti Intelligence MCP Server version %s\n", mcpserver.ServerVersion)
 		os.Exit(0)
 	}
 	if strings.TrimSpace(*healthcheck) != "" {
@@ -71,9 +75,35 @@ func main() {
 		logger.Error("configuration failed", "error", err)
 		os.Exit(2)
 	}
-	if err := config.ValidateHTTPExposure(*transport, cfg.Server.ListenAddress, cfg.Server.HTTPBearerToken, cfg.Server.HTTPTrustedProxy); err != nil {
+	mode := strings.ToLower(strings.TrimSpace(*transport))
+	switch mode {
+	case "stdio":
+	case "http", "streamable-http", "streamable_http":
+		_, port, err := net.SplitHostPort(cfg.Server.ListenAddress)
+		if err == nil {
+			if port == "" {
+				err = fmt.Errorf("missing port")
+			} else {
+				_, err = net.LookupPort("tcp", port)
+			}
+		}
+		if err != nil {
+			logger.Error("invalid HTTP listen address", "error", err)
+			os.Exit(2)
+		}
+		mode = "http"
+	default:
+		logger.Error("unknown transport", "transport", *transport)
+		os.Exit(2)
+	}
+	if err := config.ValidateHTTPExposure(mode, cfg.Server.ListenAddress, cfg.Server.HTTPBearerToken, cfg.Server.HTTPTrustedProxy); err != nil {
 		logger.Error("configuration failed", "error", err)
 		os.Exit(2)
+	}
+	logEffectiveConfiguration(logger, cfg)
+	if *checkConfig {
+		logger.Info("configuration valid", "transport", mode)
+		return
 	}
 	audit, err := mcpserver.NewAuditLog(nil, cfg.Server.Audit.Syslog, logger,
 		mcpserver.WithTrustedAuditUser(cfg.Server.HTTPTrustedProxy || strings.TrimSpace(cfg.Server.HTTPBearerToken) != ""))
@@ -81,7 +111,6 @@ func main() {
 		logger.Error("configuration failed", "error", err)
 		os.Exit(2)
 	}
-	logEffectiveConfiguration(logger, *configPath, cfg)
 
 	managers, analyzers, closeClients, err := buildClients(cfg, logger)
 	if err != nil {
@@ -132,71 +161,71 @@ func main() {
 	}
 	mcpServer := mcpserver.NewWithAudit(app, cfg.Server, logger, audit)
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	// A second signal exits at once. Shutdown waits for background work, and an
-	// operator who sends a second SIGTERM should not have to wait for it.
+	ctx, stop := context.WithCancel(context.Background())
+	// Register once so a second signal can arrive while cancellation starts.
+	force := make(chan os.Signal, 2)
+	signal.Notify(force, os.Interrupt, syscall.SIGTERM)
 	go func() {
-		<-ctx.Done()
-		force := make(chan os.Signal, 1)
-		signal.Notify(force, os.Interrupt, syscall.SIGTERM)
-		defer signal.Stop(force)
 		select {
 		case <-force:
-			logger.Warn("second shutdown signal received; exiting without waiting for background work")
-			os.Exit(130)
-		case <-time.After(90 * time.Second):
+			stop()
+		case <-ctx.Done():
 		}
+		code := shutdownExitCode(force, shutdownBudget)
+		if code == 130 {
+			logger.Warn("second shutdown signal received; exiting without waiting for background work")
+		} else {
+			logger.Error("shutdown deadline expired; some requests or logouts may be unfinished", "timeout", shutdownBudget)
+		}
+		os.Exit(code)
 	}()
 	// Inventory loads in the background so the MCP transport answers at once;
 	// tools report "still loading" until the first snapshot is published.
 	store.Start(ctx)
-	// Stop the refresh loop first, cancel detached work, then wait for
-	// refresh_inventory and web filter loads, then close clients. Defers run in
-	// reverse order.
+	// Start the same shutdown budget on stdio EOF or transport failure.
+	// Cancel both work sources before waiting, then close the clients.
 	defer app.WaitBackground()
-	defer app.Shutdown()
 	defer store.Stop()
+	defer app.Shutdown()
+	defer stop()
 	logger.Info("inventory refresh started in background", "refresh_interval", cfg.RefreshIntervalDuration(), "refresh_timeout", cfg.RefreshTimeoutDuration())
 
-	switch strings.ToLower(strings.TrimSpace(*transport)) {
-	case "stdio":
+	if mode == "stdio" {
 		if err := mcpServer.RunStdio(ctx); err != nil && ctx.Err() == nil {
 			logger.Error("stdio server stopped", "error", err)
 			exitCode = 1
 			return
 		}
-	case "http", "streamable-http", "streamable_http":
+	} else {
 		// Both tool calls and background refresh work may outlast the default
 		// HTTP budget; allow either configured timeout plus response overhead.
 		writeTimeout := max(2*time.Minute,
 			max(cfg.RequestTimeoutDuration(), cfg.RefreshTimeoutDuration())+30*time.Second)
-		// Use a generous shutdown timeout to allow in-flight requests to complete
-		shutdownTimeout := 30 * time.Second
-		if err := runHTTP(ctx, mcpServer, cfg.Server.ListenAddress, cfg.Server.MCPPath, cfg.Server.HTTPBearerToken, writeTimeout, shutdownTimeout, logger, func() map[string]any { return inventoryHealth(store) }, func() bool { return inventoryReady(store) }); err != nil {
+		if err := runHTTP(ctx, mcpServer, cfg.Server.ListenAddress, cfg.Server.MCPPath, cfg.Server.HTTPBearerToken, writeTimeout, httpDrainTimeout, logger, func() map[string]any { return inventoryHealth(store) }, func() bool { return inventoryReady(store) }); err != nil {
 			logger.Error("HTTP server stopped", "error", err)
 			exitCode = 1
 			return
 		}
-	default:
-		logger.Error("unknown transport", "transport", *transport)
-		exitCode = 2
-		return
 	}
 }
 
-func logEffectiveConfiguration(logger *slog.Logger, flagPath string, cfg config.Config) {
-	source := strings.TrimSpace(flagPath)
-	if source == "" {
-		source = strings.TrimSpace(os.Getenv("FORTI_INTELLIGENCE_CONFIG"))
+func shutdownExitCode(force <-chan os.Signal, budget time.Duration) int {
+	timer := time.NewTimer(budget)
+	defer timer.Stop()
+	select {
+	case <-force:
+		return 130
+	case <-timer.C:
+		return 1
 	}
-	if source == "" {
-		source = "<defaults>"
-	}
-	logger.Info("configuration loaded", "source", source, "profiles", len(cfg.Profiles))
+}
+
+func logEffectiveConfiguration(logger *slog.Logger, cfg config.Config) {
+	logger.Info("configuration loaded", "source", cfg.SourcePath, "profiles", len(cfg.Profiles))
 	for _, profile := range cfg.Profiles {
 		scope := "unrestricted"
-		attrs := []any{"profile", profile.Name, "product", profile.Product}
+		selected, _ := cfg.Profile("", profile.Product)
+		attrs := []any{"profile", profile.Name, "product", profile.Product, "default", selected.Name == profile.Name}
 		if len(profile.ADOMs) > 0 {
 			scope = "allowlist"
 			attrs = append(attrs, "adoms", profile.ADOMs)
@@ -221,19 +250,27 @@ func buildClients(cfg config.Config, logger *slog.Logger) (map[string]fortinet.M
 	managers := make(map[string]fortinet.Manager)
 	analyzers := make(map[string]fortinet.Analyzer)
 	closeBuilt := func() error {
+		var wg sync.WaitGroup
+		var once sync.Once
 		var firstErr error
+		slots := make(chan struct{}, maxParallelLogouts)
+		logout := func(name string, client io.Closer) {
+			slots <- struct{}{}
+			wg.Go(func() {
+				defer func() { <-slots }()
+				if err := client.Close(); err != nil {
+					logger.Warn("appliance logout failed", "profile", name, "error", err)
+					once.Do(func() { firstErr = err })
+				}
+			})
+		}
 		for name, client := range managers {
-			if err := client.Close(); err != nil && firstErr == nil {
-				logger.Warn("FortiManager logout failed", "profile", name, "error", err)
-				firstErr = err
-			}
+			logout(name, client)
 		}
 		for name, client := range analyzers {
-			if err := client.Close(); err != nil && firstErr == nil {
-				logger.Warn("FortiAnalyzer logout failed", "profile", name, "error", err)
-				firstErr = err
-			}
+			logout(name, client)
 		}
+		wg.Wait()
 		return firstErr
 	}
 	for _, profile := range cfg.Profiles {

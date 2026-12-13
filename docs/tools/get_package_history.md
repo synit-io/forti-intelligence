@@ -11,7 +11,7 @@ Compare inventory package identity, stored installation state, device configurat
 | `profile` | string | No | FortiManager profile name. The default profile is used when omitted. |
 | `adom` | string | No | ADOM that manages the FortiGate; taken from the inventory when omitted |
 | `device` | string | Yes | Managed FortiGate name as shown in inventory_status |
-| `vdom` | string | No | VDOM; root when omitted |
+| `vdom` | string | No | Limit package assignments and install status to one VDOM. Omit for all assignments and up to 48 inventoried VDOMs. |
 | `package` | string | No | Policy package name. The device's assigned packages are used when omitted. |
 
 Required means required by the tool schema; conditional scope requirements are described below. Live MCP schemas are authoritative.
@@ -31,6 +31,8 @@ The identifiers and values below are fictional. Replace them with your verified 
 ```
 
 ## Behavior and limits
+
+Package history includes direct and nested group assignments. When the device or assignment inventory cannot be verified, `package_scope_verified` is false and `errors` includes `package_scope`. Check inventory before interpreting an empty package list. Device and revision reads can still succeed. A supplied `vdom` must match the same assignment as the device or group. Nested group membership can narrow a device-wide assignment to one VDOM. Conflicting VDOMs along the same membership path exclude that path. Packages without members are excluded.
 
 Returns package names and `oid` values, `install_status`, a short `device_record`, `revisions` when readable, and per-source `errors`. The package oid changes when FortiManager changes the package.
 

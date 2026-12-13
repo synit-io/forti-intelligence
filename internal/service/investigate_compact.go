@@ -13,6 +13,7 @@ type CompactInvestigation struct {
 }
 
 type InvestigateFlow struct {
+	VRF             *int   `json:"vrf,omitempty"`
 	SourceIP        string `json:"source_ip"`
 	DestinationIP   string `json:"destination_ip"`
 	SourcePort      int    `json:"source_port,omitempty"`
@@ -43,7 +44,7 @@ func CompactInvestigate(input InvestigateInput, full InvestigateOutput) CompactI
 		input = *full.Input
 	}
 	out := CompactInvestigation{Detail: "compact", InvestigateOutput: full,
-		Flow:            InvestigateFlow{SourceIP: input.SourceIP, DestinationIP: input.DestinationIP, SourcePort: input.SourcePort, DestinationPort: input.DestinationPort, Protocol: input.Protocol, ICMPType: input.ICMPType, ICMPCode: input.ICMPCode, SourceInterface: input.SourceInterface, Profile: input.Profile, ADOM: input.ADOM, Device: input.Device, VDOM: input.VDOM, URL: input.URL},
+		Flow:            InvestigateFlow{VRF: input.VRF, SourceIP: input.SourceIP, DestinationIP: input.DestinationIP, SourcePort: input.SourcePort, DestinationPort: input.DestinationPort, Protocol: input.Protocol, ICMPType: input.ICMPType, ICMPCode: input.ICMPCode, SourceInterface: input.SourceInterface, Profile: input.Profile, ADOM: input.ADOM, Device: input.Device, VDOM: input.VDOM, URL: input.URL},
 		EvidenceSources: []string{"FortiManager inventory and configured routing", "FortiManager configured policy and scoped FortiGate live lookup when available"},
 		Coverage:        InvestigationCoverage{Policy: "inspect per-hop complete, errors and warnings", WebFilter: "not requested", Logs: "not requested", NAT: "Upstream NAT is not resolved; downstream lookups use the original tuple.", ReturnPath: "not checked"},
 		Omitted:         make(map[string]int), OmissionNotice: "Duplicate first-hop policy/web-filter and route-hop copies, plus raw live-lookup payloads, are omitted. Counts describe representation only, not evidence completeness. Scoped identifiers remain usable with focused tools or detail=full."}
@@ -53,7 +54,23 @@ func CompactInvestigate(input InvestigateInput, full InvestigateOutput) CompactI
 	if input.URL != "" {
 		out.Coverage.WebFilter = "inspect per-hop complete, errors and warnings"
 	}
-	if input.IncludeLogs {
+	if input.TraceNAT {
+		out.Coverage.NAT = "Inspect route.flow, translation and notes for each hop. Session samples may be incomplete."
+	}
+	if input.inverse != nil {
+		out.Coverage.NAT = "Inverse translations inferred from forward session evidence."
+	}
+	if input.IncludeReturnPath {
+		out.Coverage.ReturnPath = "unresolved, inspect warnings and errors"
+	}
+	if full.ReturnPath != nil {
+		reply := CompactInvestigate(InvestigateInput{}, *full.ReturnPath)
+		out.ReturnPath = &reply.InvestigateOutput
+		out.Coverage.ReturnPath = "inferred, inspect return_path"
+	}
+	if input.PerHopLogs {
+		out.Coverage.Logs = "inspect each hop's logs, errors and next_action"
+	} else if input.IncludeLogs {
 		out.Coverage.Logs = "not completed; inspect errors"
 		if full.Logs != nil {
 			out.Coverage.Logs = "inspect logs.complete, error_details and next_action"

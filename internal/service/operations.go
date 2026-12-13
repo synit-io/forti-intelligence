@@ -43,7 +43,7 @@ type AddressIdentityQuery struct {
 
 type LogFocusQuery struct {
 	Profile string `json:"profile,omitempty" jsonschema:"FortiAnalyzer profile. The default profile is used when omitted."`
-	ADOM    string `json:"adom,omitempty" jsonschema:"FortiAnalyzer ADOM, not the FortiManager ADOM"`
+	ADOM    string `json:"adom,omitempty" jsonschema:"FortiAnalyzer ADOM. Required unless the profile allows exactly one ADOM."`
 	Device  string `json:"device,omitempty" jsonschema:"Logged device name (devname). Use map_analyzer_device to translate a FortiManager FortiGate name."`
 	Filter  string `json:"filter,omitempty" jsonschema:"Extra Log View filter, ANDed with the focus filter"`
 	Start   string `json:"start,omitempty" jsonschema:"Range start as RFC3339 with an explicit offset; one hour ago when omitted"`
@@ -57,14 +57,14 @@ type AnalyzerDeviceQuery struct {
 	ADOM            string `json:"adom,omitempty" jsonschema:"FortiManager ADOM; taken from the inventory when omitted"`
 	Device          string `json:"device" jsonschema:"FortiManager FortiGate name"`
 	AnalyzerProfile string `json:"analyzer_profile,omitempty" jsonschema:"FortiAnalyzer profile. The default profile is used when omitted."`
-	AnalyzerADOM    string `json:"analyzer_adom,omitempty" jsonschema:"FortiAnalyzer ADOM. The configured ADOM is used when the profile allows exactly one."`
+	AnalyzerADOM    string `json:"analyzer_adom,omitempty" jsonschema:"FortiAnalyzer ADOM. Omit for the single configured ADOM or root on unrestricted profiles. Required with multiple ADOMs."`
 }
 
 type NATQuery struct {
 	DeviceScope
 	SourceIP      string `json:"source_ip,omitempty" jsonschema:"Source address of the flow, matched against central SNAT and IP pools when those objects carry an address"`
-	DestinationIP string `json:"destination_ip,omitempty" jsonschema:"Destination address, matched against VIP external addresses"`
-	Port          int    `json:"port,omitempty" jsonschema:"Destination port, matched against VIP external ports when present"`
+	DestinationIP string `json:"destination_ip,omitempty" jsonschema:"Destination address, matched against central SNAT destinations and VIP external addresses"`
+	Port          int    `json:"port,omitempty" jsonschema:"Destination port, 0 to omit or 1 to 65535 for central SNAT and VIP external ports"`
 }
 
 type PolicyUsageQuery struct {
@@ -83,7 +83,7 @@ type SSLProfileQuery struct {
 
 type LogReceiptQuery struct {
 	Profile string `json:"profile,omitempty" jsonschema:"FortiAnalyzer profile. The default profile is used when omitted."`
-	ADOM    string `json:"adom,omitempty" jsonschema:"FortiAnalyzer ADOM"`
+	ADOM    string `json:"adom,omitempty" jsonschema:"FortiAnalyzer ADOM. Omit for the single configured ADOM or root on unrestricted profiles. Required with multiple ADOMs."`
 	Device  string `json:"device,omitempty" jsonschema:"Keep the logstats row whose name, serial or devname matches. All rows when omitted."`
 }
 
@@ -207,7 +207,7 @@ func (s *Service) GetFirewallSessions(ctx context.Context, input SessionQuery) (
 	return map[string]any{
 		"profile": profileName, "adom": proxy.ADOM, "device": proxy.Device, "vdom": vdom,
 		"source": "fortigate", "cached": false, "requested": count, "returned": len(sessions),
-		"received": len(rows) + skipped, "inspected": inspected, "sampled": true, "limit_reached": len(rows)+skipped >= count,
+		"received": len(rows) + skipped, "inspected": inspected, "sampled": true, "limit_reached": envelope.truncated || len(rows)+skipped >= count,
 		"unreadable_rows":   unreadable,
 		"appliance_filters": filters, "appliance_filter_status": filterStatus, "filtered_locally": true,
 		"note":     "The monitor may ignore a filter or omit sessions. Only inspected rows are checked locally. A short or empty sample does not establish that a session is absent.",
@@ -523,78 +523,63 @@ func (s *Service) MapAnalyzerDevice(ctx context.Context, input AnalyzerDeviceQue
 			device = matches[0]
 		}
 	}
-	fazADOM, adomSource, err := s.resolveAnalyzerADOM(input.AnalyzerProfile, input.AnalyzerADOM)
+	fazADOM, adomSource, err := s.resolveAnalyzerADOMField(input.AnalyzerProfile, input.AnalyzerADOM, "analyzer_adom")
 	if err != nil {
 		return nil, err
 	}
-	matches, err := s.analyzerDeviceMatches(ctx, input.AnalyzerProfile, fazADOM, device.Serial, device.Hostname, device.Name, input.Device)
+	rows, err := s.analyzerDevices(ctx, input.AnalyzerProfile, fazADOM)
 	if err != nil {
 		return nil, err
 	}
+	matches := analyzerDeviceMatches(rows, device.Serial, device.Hostname, device.Name, input.Device)
 	return map[string]any{
 		"fortimanager_device": input.Device, "serial": device.Serial, "hostname": device.Hostname,
 		"analyzer_adom": fazADOM, "analyzer_adom_source": adomSource, "matches": matches,
-		"note": "Use the FortiAnalyzer logged devname with search_fortianalyzer_logs. A matching serial helps identify the device record; it is not the logged name.",
+		"note": "Treat matches as candidates. Verify serial or HA identity and confirm that devname is unique in the analyzer ADOM before filtering logs.",
 	}, nil
 }
 
-func (s *Service) analyzerDeviceMatches(ctx context.Context, profile, adom string, identifiers ...string) ([]map[string]any, error) {
+func (s *Service) analyzerDevices(ctx context.Context, profile, adom string) ([]map[string]any, error) {
 	resource := "/dvmdb/adom/" + url.PathEscape(adom) + "/device"
 	listed, err := s.FortiAnalyzerRead(ctx, profile, resource, nil)
 	if err != nil {
 		return nil, err
 	}
+	return recordsOf(listed), nil
+}
+
+func conflictingAnalyzerIdentity(row map[string]any, serial string) bool {
+	serial = strings.TrimSpace(serial)
+	if serial == "" {
+		return false
+	}
+	for _, key := range []string{"sn", "serial", "devid"} {
+		if value, ok := fieldValue(row, key); ok {
+			id := strings.TrimSpace(fmt.Sprint(value))
+			if id != "" && !strings.EqualFold(id, serial) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func analyzerDeviceMatches(rows []map[string]any, serial string, aliases ...string) []map[string]any {
+	identifiers := append([]string{serial}, aliases...)
 	var matches []map[string]any
-	for _, record := range recordsOf(listed) {
+	for _, record := range rows {
 		for _, candidate := range identifiers {
 			candidate = strings.TrimSpace(candidate)
 			if candidate == "" {
 				continue
 			}
 			if fieldEqualsFold(record, candidate, "sn", "serial", "hostname", "name", "devname", "ip", "device", "devid") {
-				matches = append(matches, map[string]any{"matched_on": candidate, "device": record})
+				matches = append(matches, map[string]any{"matched_on": candidate, "device": record, "identity_conflict": conflictingAnalyzerIdentity(record, serial)})
 				break
 			}
 		}
 	}
-	return matches, nil
-}
-
-// GetNATMapping reads central SNAT, IP pools and VIPs from the ADOM and
-// returns the rows that mention the flow. Matching is by address text in
-// the object, not a FortiGate NAT trace.
-func (s *Service) GetNATMapping(ctx context.Context, input NATQuery) (any, error) {
-	adom, err := s.scopeADOM(input.Profile, input.ADOM, input.Device)
-	if err != nil {
-		return nil, err
-	}
-	manager, err := s.managerForScope(input.Profile, adom, input.Device)
-	if err != nil {
-		return nil, err
-	}
-	var errors []any
-	load := func(objectType string) []map[string]any {
-		value, readErr := s.ListObjects(ctx, ObjectListInput{
-			Profile: manager.Name(), ADOM: adom, ObjectType: objectType, Limit: 200,
-		})
-		if readErr != nil {
-			errors = append(errors, map[string]any{"object_type": objectType, "error": readErr.Error()})
-			return nil
-		}
-		return recordsOf(value)
-	}
-	needles := []string{input.SourceIP, input.DestinationIP}
-	if input.Port > 0 {
-		needles = append(needles, strconv.Itoa(input.Port))
-	}
-	return map[string]any{
-		"profile": manager.Name(), "adom": adom, "device": input.Device,
-		"central_snat": filterRecords(load("firewall/central-snat-map"), needles),
-		"ippool":       filterRecords(load("firewall/ippool"), needles),
-		"vip":          filterRecords(load("firewall/vip"), needles),
-		"errors":       errors,
-		"note":         "Each table is the first 200 ADOM objects. A row is kept when it contains the source, destination or port text. This is not the address the FortiGate wrote on the wire; confirm with a session or a traffic log.",
-	}, nil
+	return matches
 }
 
 // GetRoutingNeighbors reads BGP peers, OSPF neighbors and SD-WAN SLA history.
@@ -634,13 +619,16 @@ func (s *Service) GetPackageHistory(ctx context.Context, input PackageHistoryQue
 	if err != nil {
 		return nil, err
 	}
+	target, found := s.scopeDevice(manager.Name(), adom, input.Device)
 	var packages []map[string]any
-	if listed, ok := s.snapshotPackages(manager.Name(), adom); ok {
+	listed, verified := s.snapshotPackages(manager.Name(), adom)
+	verified = verified && found
+	if verified {
 		for _, pkg := range listed {
 			if input.Package != "" && pkg.Name != input.Package {
 				continue
 			}
-			if input.Device != "" && !packageTargetsDevice(pkg, fortinet.Device{Name: input.Device}) && len(pkg.Members) > 0 {
+			if input.Device != "" && !policyScopeIncludes(pkg.Members, target, input.VDOM) {
 				continue
 			}
 			packages = append(packages, map[string]any{"name": pkg.Name, "oid": pkg.OID, "type": pkg.Type})
@@ -652,6 +640,9 @@ func (s *Service) GetPackageHistory(ctx context.Context, input PackageHistoryQue
 	})
 	revisions, revisionErr := manager.Read(ctx, "/dvmdb/adom/"+escapeSegment(adom)+"/device/"+escapeSegment(input.Device)+"/revision", nil)
 	var errors []any
+	if !verified {
+		errors = append(errors, map[string]any{"source": "package_scope", "error": "Package assignments are unavailable or stale. Check inventory_status before interpreting missing packages."})
+	}
 	if installErr != nil {
 		errors = append(errors, map[string]any{"source": "install_status", "error": installErr.Error()})
 	}
@@ -663,7 +654,7 @@ func (s *Service) GetPackageHistory(ctx context.Context, input PackageHistoryQue
 	}
 	return map[string]any{
 		"profile": manager.Name(), "adom": adom, "device": input.Device,
-		"packages": packages, "install_status": install, "device_record": shortMap(deviceRecord),
+		"packages": packages, "package_scope_verified": verified, "install_status": install, "device_record": shortMap(deviceRecord),
 		"revisions": revisions, "errors": errors,
 		"note": "oid changes when FortiManager changes the package. revisions is present only when this FortiManager release answers the device revision get. Install history timestamps that require an exec call are not requested.",
 	}, nil
@@ -800,7 +791,7 @@ func (s *Service) GetSSLSSHProfile(ctx context.Context, input SSLProfileQuery) (
 
 // GetLogReceipt reads FortiAnalyzer logstats and optionally keeps one device.
 func (s *Service) GetLogReceipt(ctx context.Context, input LogReceiptQuery) (any, error) {
-	adom, _, err := s.resolveAnalyzerADOM(input.Profile, input.ADOM)
+	adom, _, err := s.resolveAnalyzerADOMField(input.Profile, input.ADOM, "adom")
 	if err != nil {
 		return nil, err
 	}
@@ -829,12 +820,6 @@ func (s *Service) snapshotGeneratedAt() time.Time {
 		return time.Time{}
 	}
 	return s.store.Snapshot().GeneratedAt
-}
-
-// resolveAnalyzerADOM uses the requested FortiAnalyzer ADOM, the single
-// ADOM configured on the profile, or root when the profile allows every ADOM.
-func (s *Service) resolveAnalyzerADOM(profile, requested string) (adom, source string, err error) {
-	return s.resolveAnalyzerADOMField(profile, requested, "analyzer_adom")
 }
 
 // resolveAnalyzerADOMField names the caller's own field in the error, so an
@@ -877,6 +862,9 @@ func applyLogFocus(request *fortinet.LogSearchRequest, focus string) error {
 	case "deny":
 		if request.LogType == "" {
 			request.LogType = "traffic"
+		}
+		if filter := strings.TrimSpace(request.Filter); filter != "" {
+			request.Filter = "(" + filter + ")"
 		}
 		request.Filter = andFilter(request.Filter, `action="deny"`)
 	case "webfilter", "web-filter", "web_filter":
@@ -1112,6 +1100,7 @@ func protocolFilter(protocol string) string {
 
 func shortSession(record map[string]any) map[string]any {
 	return map[string]any{
+		"vrf":       firstField(record, "vrf"),
 		"src":       firstField(record, "src", "saddr", "srcip", "src_ip", "source"),
 		"dst":       firstField(record, "dst", "daddr", "dstip", "dst_ip", "destination"),
 		"sport":     firstField(record, "sport", "srcport", "src_port"),
@@ -1119,6 +1108,9 @@ func shortSession(record map[string]any) map[string]any {
 		"proto":     firstField(record, "proto", "protocol"),
 		"policy_id": firstField(record, "policyid", "policy_id", "policy"),
 		"snat":      firstField(record, "snat", "snat_ip", "snatip", "snaddr", "srcnat", "naddr"),
+		"snat_port": firstField(record, "snat_port", "snatport", "nport"),
+		"dnat":      firstField(record, "dnat", "dnat_ip", "dnatip", "dnaddr"),
+		"dnat_port": firstField(record, "dnat_port", "dnatport"),
 		"duration":  firstField(record, "duration", "expiry"),
 		"bytes":     firstField(record, "bytes", "sentbyte", "rcvdbyte"),
 	}
@@ -1226,29 +1218,6 @@ func summarizeSLA(value any) []map[string]any {
 		})
 	}
 	return rows
-}
-
-func filterRecords(rows []map[string]any, needles []string) []map[string]any {
-	var wanted []string
-	for _, needle := range needles {
-		needle = strings.TrimSpace(needle)
-		if needle != "" {
-			wanted = append(wanted, needle)
-		}
-	}
-	if len(wanted) == 0 {
-		return rows
-	}
-	var kept []map[string]any
-	for _, row := range rows {
-		for _, needle := range wanted {
-			if recordMentions(row, needle) {
-				kept = append(kept, row)
-				break
-			}
-		}
-	}
-	return kept
 }
 
 func recordMentions(record map[string]any, needle string) bool {

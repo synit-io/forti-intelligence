@@ -390,3 +390,18 @@ func TestOverflowEssentialMetadataStillReturnsBoundedRecoveryError(t *testing.T)
 		t.Fatalf("essential scope overflow lost recovery: %s", text)
 	}
 }
+
+func TestTraceOverflowKeepsHopLogRecovery(t *testing.T) {
+	logs := &fortinet.LogSearchResult{Count: 2, Records: []any{"row1", "row2"}, RecoveryAction: &fortinet.LogNextAction{Arguments: &fortinet.LogSearchArguments{TaskID: "7", Offset: 4, Limit: 2}}}
+	full := service.CompactInvestigation{InvestigateOutput: service.InvestigateOutput{Hops: []service.InvestigateHop{{Logs: logs}}}}
+	fallbacks := investigationOverflow(full)
+	recovery := fallbacks[1].(map[string]any)["hop_logs"].([]map[string]any)
+	if len(recovery) != 1 || recovery[0]["next_action"].(*fortinet.LogNextAction).Arguments.Offset != 4 {
+		t.Fatalf("recovery=%+v", recovery)
+	}
+	result := fallbacks[0].(map[string]any)["evidence"].(service.CompactInvestigation)
+	hop := result.Hops[0].Logs
+	if len(logs.Records.([]any)) != 2 || hop.Records != nil || result.Omitted["log_records"] != 2 || hop.NextAction.Arguments.Offset != 4 || hop.NextAction.Arguments.Limit != 1 {
+		t.Fatalf("hop=%+v", hop)
+	}
+}

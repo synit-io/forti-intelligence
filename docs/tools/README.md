@@ -15,7 +15,7 @@ Start with the [investigation guide](../use-cases.md) for task-oriented examples
 | [`resolve_route`](resolve_route.md) | Follow the configured path or compare it with the installed route for one destination IP, FortiGate and VDOM. |
 | [`get_fortigate_interfaces`](get_fortigate_interfaces.md) | Inspect one FortiGate interface and zone inventory without dumping every managed device. |
 | [`get_routing_neighbors`](get_routing_neighbors.md) | Check BGP, OSPF, and SD-WAN SLA state when operational routing can differ from the configured path. |
-| [`get_nat_for_flow`](get_nat_for_flow.md) | Find configured central SNAT, IP pool, and VIP objects that mention a flow. |
+| [`get_nat_for_flow`](get_nat_for_flow.md) | Find configured central SNAT, IP pool, and VIP candidates for a flow. |
 | [`get_firewall_sessions`](get_firewall_sessions.md) | Find current sessions for a flow or policy and check observed source translation within the inspected sample. |
 | [`resolve_address_identity`](resolve_address_identity.md) | Find the DHCP, ARP, FSSO, or authenticated firewall-user records that mention an address now. |
 

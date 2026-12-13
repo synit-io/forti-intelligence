@@ -3,6 +3,7 @@ package inventory
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 
 // RouteQuery selects configured-route evidence for one destination address.
 type RouteQuery struct {
+	VRF     *int   `json:"vrf,omitempty"`
 	IP      string `json:"ip" jsonschema:"Destination IPv4 or IPv6 address to route, for example 8.8.8.8"`
 	Profile string `json:"profile,omitempty" jsonschema:"Limit to one FortiManager profile name"`
 	ADOM    string `json:"adom,omitempty" jsonschema:"Limit to one ADOM name"`
@@ -58,7 +60,7 @@ type RouteResult struct {
 	Limitation         string           `json:"limitation"`
 }
 
-const routeLimitation = "Configured routing from the FortiManager device database: connected networks, static routes, policy routes and SD-WAN rules. Dynamic routes (BGP/OSPF), SD-WAN health/SLA state, VRFs and route health are not in the database; use get_fortigate_settings /api/v2/monitor/router/ipv4 on the FortiGate when they can change the decision. No candidate is not proof that the device lacks a route."
+const routeLimitation = "Configured routing from the FortiManager device database: connected networks, static routes, policy routes and SD-WAN rules. Dynamic routes (BGP/OSPF), SD-WAN health/SLA state and route health are not in the database; use get_fortigate_settings /api/v2/monitor/router/ipv4 on the FortiGate when they can change the decision. No candidate is not proof that the device lacks a route."
 
 // ResolveRoute returns, for every device VDOM in scope that has a matching
 // connected network or static route, the preferred route tier. It performs
@@ -71,6 +73,9 @@ func (s *Store) ResolveRoute(query RouteQuery) (RouteResult, error) {
 // that reads further data from the same snapshot sees one consistent
 // inventory even when a refresh publishes a new one meanwhile.
 func ResolveRouteIn(snapshot Snapshot, query RouteQuery) (RouteResult, error) {
+	if query.VRF != nil && *query.VRF < 0 {
+		return RouteResult{}, fmt.Errorf("vrf must not be negative")
+	}
 	ip, err := netip.ParseAddr(strings.TrimSpace(query.IP))
 	if err != nil || ip.Zone() != "" || ip.IsUnspecified() {
 		return RouteResult{}, fmt.Errorf("ip must be a concrete IPv4 or IPv6 address without a zone")
@@ -88,6 +93,11 @@ func ResolveRouteIn(snapshot Snapshot, query RouteQuery) (RouteResult, error) {
 	for _, device := range snapshot.Devices {
 		if query.Profile != "" && device.Profile != query.Profile || query.ADOM != "" && device.ADOM != query.ADOM || query.Device != "" && device.Name != query.Device {
 			continue
+		}
+		scoped, mixed := RoutingInstance(device, query.VRF)
+		device = scoped
+		if len(mixed) > 0 && (query.VDOM == "" || mixed[query.VDOM]) {
+			result.Warnings = append(result.Warnings, fmt.Sprintf("Multiple configured VRFs on %s/%s/%s. Specify vrf for ambiguous VDOMs.", device.Profile, device.ADOM, device.Name))
 		}
 		candidates, objectRoutes := BestRoutes(device, ip, query.VDOM)
 		unresolvedObjects += objectRoutes
@@ -134,10 +144,10 @@ func ResolveRouteIn(snapshot Snapshot, query RouteQuery) (RouteResult, error) {
 func BestRoutes(device fortinet.Device, ip netip.Addr, vdom string) ([]RouteCandidate, int) {
 	byVDOM := make(map[string][]RouteCandidate)
 	unresolved := 0
-	zoneOf := make(map[string]string, len(device.Interfaces))
+	zoneOf := make(map[interfaceKey]string, len(device.Interfaces))
 	for _, iface := range device.Interfaces {
 		if iface.Zone != "" {
-			zoneOf[iface.Name] = iface.Zone
+			zoneOf[interfaceKey{firstNonEmptyVDOM(iface.VDOM), iface.Name}] = iface.Zone
 		}
 	}
 	down := downInterfaces(device)
@@ -145,7 +155,7 @@ func BestRoutes(device fortinet.Device, ip netip.Addr, vdom string) ([]RouteCand
 		return RouteCandidate{Profile: device.Profile, ADOM: device.ADOM, Device: device.Name, VDOM: routeVDOM}
 	}
 	for _, iface := range device.Interfaces {
-		if down[iface.Name] {
+		if down[interfaceKey{firstNonEmptyVDOM(iface.VDOM), iface.Name}] {
 			// An administratively down interface has no connected route.
 			continue
 		}
@@ -201,7 +211,7 @@ func BestRoutes(device fortinet.Device, ip netip.Addr, vdom string) ([]RouteCand
 		if err != nil || !prefix.Contains(ip) {
 			continue
 		}
-		if down[route.Interface] {
+		if down[interfaceKey{firstNonEmptyVDOM(route.VDOM), route.Interface}] {
 			// FortiOS does not install a route over a disabled interface.
 			continue
 		}
@@ -218,13 +228,22 @@ func BestRoutes(device fortinet.Device, ip netip.Addr, vdom string) ([]RouteCand
 		if candidate.Interface == "" && route.SDWANZone != "" {
 			candidate.Interface = route.SDWANZone
 		}
-		candidate.Zone = zoneOf[candidate.Interface]
+		candidate.Zone = zoneOf[interfaceKey{routeVDOM, candidate.Interface}]
 		if members := SDWANZoneMembers(device, routeVDOM, candidate.SDWANZone); len(members) > 0 {
 			candidate.SDWANMembers = members
 		} else if candidate.SDWANZone == "" {
 			if members := SDWANZoneMembers(device, routeVDOM, candidate.Interface); len(members) > 0 {
 				// Older configurations route to the zone name as the device.
 				candidate.SDWANZone, candidate.SDWANMembers = candidate.Interface, members
+			}
+		}
+		if len(candidate.SDWANMembers) > 0 {
+			// The zone may exist but have no usable route to a member.
+			candidate.SDWANMembers = slices.DeleteFunc(candidate.SDWANMembers, func(member fortinet.SDWANMember) bool {
+				return down[interfaceKey{routeVDOM, member.Interface}]
+			})
+			if len(candidate.SDWANMembers) == 0 {
+				continue
 			}
 		}
 		candidate.Distance, candidate.Priority, candidate.SeqNum, candidate.Comment = route.Distance, route.Priority, route.SeqNum, route.Comment
@@ -266,11 +285,13 @@ func BestRoutes(device fortinet.Device, ip netip.Addr, vdom string) ([]RouteCand
 	return result, unresolved
 }
 
-func downInterfaces(device fortinet.Device) map[string]bool {
-	down := make(map[string]bool)
+type interfaceKey struct{ vdom, name string }
+
+func downInterfaces(device fortinet.Device) map[interfaceKey]bool {
+	down := make(map[interfaceKey]bool)
 	for _, iface := range device.Interfaces {
 		if strings.EqualFold(strings.TrimSpace(iface.Status), "down") {
-			down[iface.Name] = true
+			down[interfaceKey{firstNonEmptyVDOM(iface.VDOM), iface.Name}] = true
 		}
 	}
 	return down
@@ -285,7 +306,7 @@ func DownInterfaceRoutes(device fortinet.Device, ip netip.Addr, vdom string) int
 	}
 	count := 0
 	for _, iface := range device.Interfaces {
-		if !down[iface.Name] || vdom != "" && firstNonEmptyVDOM(iface.VDOM) != vdom {
+		if !down[interfaceKey{firstNonEmptyVDOM(iface.VDOM), iface.Name}] || vdom != "" && firstNonEmptyVDOM(iface.VDOM) != vdom {
 			continue
 		}
 		for _, network := range append(append([]string(nil), iface.Networks...), iface.Network) {
@@ -296,7 +317,7 @@ func DownInterfaceRoutes(device fortinet.Device, ip netip.Addr, vdom string) int
 		}
 	}
 	for _, route := range device.Routes {
-		if !down[route.Interface] || route.Status == "disable" || vdom != "" && firstNonEmptyVDOM(route.VDOM) != vdom {
+		if !down[interfaceKey{firstNonEmptyVDOM(route.VDOM), route.Interface}] || route.Status == "disable" || vdom != "" && firstNonEmptyVDOM(route.VDOM) != vdom {
 			continue
 		}
 		if prefix, err := netip.ParsePrefix(route.Destination); err == nil && prefix.Contains(ip) {

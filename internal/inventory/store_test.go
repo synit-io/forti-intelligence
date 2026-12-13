@@ -128,7 +128,7 @@ func TestGroupsForDeviceIncludesNestedGroups(t *testing.T) {
 		{Name: "branches/east", Members: []fortinet.PackageMember{{Device: "branch-1"}}},
 		{Name: "all-branches", Members: []fortinet.PackageMember{{Device: "branches/east"}}},
 	}
-	got := groupsForDevice(groups, "branch-1")
+	got, _ := groupsForDevice(groups, "branch-1")
 	want := []string{"all-branches", "branches/east"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("groupsForDevice() = %#v, want %#v", got, want)
@@ -429,5 +429,46 @@ func TestEveryDeviceListDeniedNamesTheAccount(t *testing.T) {
 	snapshot := store.Refresh(context.Background())
 	if len(snapshot.Profiles) != 1 || !snapshot.Profiles[0].Stale || !strings.Contains(snapshot.Profiles[0].Error, "account itself is refused") {
 		t.Fatalf("profile = %#v", snapshot.Profiles)
+	}
+}
+
+type cancelDeviceManager struct {
+	refreshTestManager
+	cancel context.CancelFunc
+}
+
+func (m *cancelDeviceManager) ListDevices(ctx context.Context, adom string) ([]fortinet.Device, error) {
+	if adom == "test-adom-b" {
+		m.cancel()
+		return nil, ctx.Err()
+	}
+	return nil, nil
+}
+
+func TestRefreshPreservesDeletions(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	m := &cancelDeviceManager{cancel: cancel}
+	var previous Snapshot
+	for _, adom := range []string{"test-adom-a", "test-adom-b", "test-adom-c", "test-adom-removed"} {
+		if adom != "test-adom-removed" {
+			m.adoms = append(m.adoms, fortinet.ADOM{Name: adom})
+		}
+		previous.ADOMs = append(previous.ADOMs, ADOMRecord{Profile: "fmg", ADOM: fortinet.ADOM{Name: adom}})
+		previous.Devices = append(previous.Devices, fortinet.Device{Profile: "fmg", ADOM: adom, Name: "edge"})
+	}
+	store := NewStore(map[string]fortinet.Manager{"fmg": m}, 0, 1)
+	store.setSnapshot(previous)
+	out := store.Refresh(ctx)
+	if len(out.ADOMs) != 3 || len(out.Devices) != 2 || len(store.FindDevices("fmg", "test-adom-b", "edge")) != 1 || len(store.FindDevices("fmg", "test-adom-c", "edge")) != 1 {
+		t.Fatalf("ADOMs=%d devices=%d errors=%v", len(out.ADOMs), len(out.Devices), out.Errors)
+	}
+}
+
+func TestAnalyzerOnlyInventoryReadyWithoutRefreshError(t *testing.T) {
+	store := NewStore(nil, 0, 1)
+	snapshot := store.Refresh(t.Context())
+	if !snapshot.Usable() || len(snapshot.Errors) != 0 {
+		t.Errorf("analyzer-only snapshot=%+v", snapshot)
 	}
 }

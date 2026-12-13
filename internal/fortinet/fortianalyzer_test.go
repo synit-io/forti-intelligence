@@ -200,3 +200,89 @@ func TestFortiAnalyzerAPIV3ReadUsesTopLevelParameters(t *testing.T) {
 		t.Fatalf("Read() = %#v, want one record", value)
 	}
 }
+
+func TestWrappedLogPages(t *testing.T) {
+	for _, size := range []int{0, 2, 25} {
+		rows := make([]any, size)
+		for i := range rows {
+			rows[i] = map[string]any{"srcip": "192.0.2.1"}
+		}
+		result := logSearchResult("faz", LogSearchRequest{Limit: 25}, "", "42", 0, 25, []any{map[string]any{"percentage": 100, "logs": rows}}, false, nil)
+		if !result.Complete || result.Count != size || (result.NextAction != nil) != (size == 25) {
+			t.Errorf("size %d: complete=%v count=%d next=%v", size, result.Complete, result.Count, result.NextAction)
+		} else if size == 25 && (result.NextAction.Kind != "new_search" || result.NextAction.Arguments.Offset != size) {
+			t.Errorf("wrong continuation: %+v", result.NextAction)
+		}
+	}
+}
+
+func TestSynchronousLogIDs(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			return
+		}
+		if request["method"] != "add" {
+			t.Errorf("unexpected poll")
+			w.WriteHeader(400)
+			return
+		}
+		rows := []any{map[string]any{"id": 42, "tid": 7, "srcip": "192.0.2.1", "nested": map[string]any{"taskid": 13}}}
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": []any{map[string]any{"data": rows}}})
+	}))
+	defer server.Close()
+	client, err := NewFortiAnalyzer(config.ProfileConfig{Name: "faz", Product: config.ProductFortiAnalyzer, URL: server.URL, AllowInsecureHTTP: true, APIKey: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	out, err := client.SearchLogs(t.Context(), LogSearchRequest{ADOM: "test-adom-primary"})
+	if err != nil || !out.Complete || out.Count != 1 || out.TaskID != "" {
+		t.Fatalf("synchronous page: %+v, %v", out, err)
+	}
+}
+
+func TestLogTaskMetadataOnly(t *testing.T) {
+	row := map[string]any{"id": 42, "srcip": "192.0.2.1"}
+	for _, result := range []any{[]any{row}, map[string]any{"logs": []any{row}}, map[string]any{"data": []any{row}}} {
+		if id := taskID(result); id != "" {
+			t.Errorf("used row ID %s as task", id)
+		}
+	}
+	for _, result := range []any{[]any{map[string]any{"tid": 42}}, map[string]any{"data": map[string]any{"task_id": 42}}, map[string]any{"id": 42}} {
+		if id := taskID(result); id != "42" {
+			t.Errorf("missing task ID for %v", result)
+		}
+	}
+}
+
+func TestSearchADOMHint(t *testing.T) {
+	for _, adoms := range [][]string{nil, {"test-adom-one", "test-adom-two"}} {
+		client, err := NewFortiAnalyzer(config.ProfileConfig{Name: "faz", Product: config.ProductFortiAnalyzer, URL: "https://faz.invalid", APIKey: "test", ADOMs: adoms})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		_, err = client.SearchLogs(t.Context(), LogSearchRequest{})
+		if err == nil || !strings.Contains(err.Error(), "set adom") || strings.Contains(err.Error(), "analyzer_adom") {
+			t.Errorf("unexpected hint: %v", err)
+		}
+	}
+}
+
+func TestNestedLogPageMetadata(t *testing.T) {
+	row := map[string]any{"id": 42, "srcip": "192.0.2.1", "data": "text"}
+	result := []any{map[string]any{"id": 99, "total-lines": 7, "data": map[string]any{"progress": 50, "logs": []any{row}}}}
+	out := logSearchResult("faz", LogSearchRequest{}, "", "", 0, 0, result, false, nil)
+	if out.Complete || out.Progress != 50 || out.TotalCount != 7 || out.Count != 1 || taskID(result) != "" {
+		t.Fatalf("nested page: %+v", out)
+	}
+	empty := map[string]any{"payload": map[string]any{"items": []any{}}}
+	if _, _, done := logSearchState(empty); !done || countFromResult(empty) != 0 {
+		t.Fatal("empty page incomplete")
+	}
+	if taskID([]any{row}) != "" || countFromResult([]any{row}) != 1 {
+		t.Fatal("misread single row as metadata")
+	}
+}

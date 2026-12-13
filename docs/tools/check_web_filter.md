@@ -12,7 +12,7 @@ Explain which configured web-filter profiles allow, block, exempt, or conditiona
 | `url` | string | No | The URL itself. Enables static URL filter entries and FortiGuard local rating overrides, which match the URL rather than its category. Pass it whenever the question is about a concrete site. |
 | `profile` | string | No | FortiManager profile name. The default FortiManager profile is used when omitted. |
 | `adom` | string | No | Limit evaluation to one ADOM. All inventoried ADOMs of the profile are evaluated when omitted and no device is given. |
-| `device` | string | No | FortiGate that filters the user's web traffic. Only the policy packages assigned to it are read, and results are limited to profiles applied on it. |
+| `device` | string | No | One inventoried FortiGate. Specify profile and adom for duplicate names. Only assigned packages are read. |
 | `vdom` | string | No | Limit results to this VDOM of the device. |
 | `policy_id` | integer | No | Firewall policy that carries the user's traffic on device (for example from lookup_firewall_policy): only the web filter profile it applies is evaluated. Requires device. |
 
@@ -36,6 +36,10 @@ The identifiers and values below are fictional. Replace them with your verified 
 
 ## Behavior and limits
 
+Static category names work across devices. A name learned from a FortiGate is available for one hour in the same profile, ADOM, device and VDOM (root for category lookup when omitted). Use numeric IDs when checking another scope. Policy install targets can narrow a device-wide package to a VDOM through nested groups.
+
+Local URL matching retains the query string. Use the original URL when checking query-dependent rules. The URL returned by `rate_url` omits the query string.
+
 `check_web_filter` takes `category` (id or name from `rate_url`, several comma-separated) and/or `url`, plus optional `profile`, `adom`, `device`, `vdom` and `policy_id` (with `device`: evaluate only the profile that policy applies). It reads only FortiManager configuration:
 
 1. Per ADOM, cached for five minutes: web filter profiles, URL filter tables, FortiGuard local ratings, local categories, security profile groups and FortiManager's category list in one multiplexed request, plus the package list. Profiles, profile groups and URL filter tables that policies refer to but the ADOM lacks are read once from the global ADOM when the profile has no allowlist or includes `global`. Otherwise, global-only references remain unresolved.
@@ -50,6 +54,8 @@ The identifiers and values below are fictional. Replace them with your verified 
 4. Each profile is mapped to the enabled policies that reference it directly or through a profile group, with the device VDOMs from package scope or the policy's install-on list, FortiManager's stored package status (`_package/status`), and the device config and connection status.
 
 The check answers within `server.request_timeout` (default 30s). Reads run as a background load job that concurrent checks share and that keeps filling the caches, bounded by `refresh_timeout`, after the answer is sent. If the budget ends first, the result has `complete: false`: profile decisions are returned as soon as the objects are read, and policies and devices follow on the next call, served from the cache. With `device`, profiles without a policy on that FortiGate are listed under `not_on_device`; `unused_profiles` is only reported for checks without a device, which read every package. The summary lists which profiles block, allow, are conditional, or unknown. `refresh_inventory` drops the cached configuration. The result is configuration evidence; deep-inspection requirements for HTTPS paths, quotas, overrides and schedules are stated as limitations, not verified.
+
+A device lookup fails if the name is absent, ambiguous or conflicts with the selected ADOM. An empty device package selection reads no policies. If inventory cannot verify assignment, check the warnings before interpreting missing profiles.
 
 Provide at least `category` or `url`. `policy_id` requires `device`; copy the carrying policy from that hop rather than checking an unrelated rule. See the [website flow guide](../use-cases.md#example-2-explain-a-website-block).
 

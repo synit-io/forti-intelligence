@@ -9,7 +9,7 @@ Check whether FortiAnalyzer has recent log-receipt evidence for a device before 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
 | `profile` | string | No | FortiAnalyzer profile. The default profile is used when omitted. |
-| `adom` | string | No | FortiAnalyzer ADOM |
+| `adom` | string | No | FortiAnalyzer ADOM. Omit for the single configured ADOM or root on unrestricted profiles. Required with multiple ADOMs. |
 | `device` | string | No | Keep the logstats row whose name, serial or devname matches. All rows when omitted. |
 
 Required means required by the tool schema; conditional scope requirements are described below. Live MCP schemas are authoritative.

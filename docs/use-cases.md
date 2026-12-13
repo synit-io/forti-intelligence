@@ -91,7 +91,7 @@ Filter fields must be supported by the analyzer release; discover them with [`ge
 
 Suppose the branch accept log records policy 44 and source translation from `10.1.0.10` to `172.16.0.1`. That is observed translation for this incident. [`get_firewall_sessions`](tools/get_firewall_sessions.md) can supply current session evidence; [`get_nat_for_flow`](tools/get_nat_for_flow.md) supplies candidate configuration only.
 
-The investigation wrapper uses the original tuple downstream. Repeat the core route and policy checks with the observed translated source. For [`lookup_firewall_policy`](tools/lookup_firewall_policy.md):
+For current connections, [trace the live session](tools/investigate_traffic.md#trace-a-current-flow) with `trace_nat`, both ports and TCP or UDP. Use `per_hop_logs` for separate verified searches and `include_return_path` for the inferred reply. For this historical event, repeat the core route and policy checks with the source observed in the incident log. For [`lookup_firewall_policy`](tools/lookup_firewall_policy.md):
 
 ```json
 {

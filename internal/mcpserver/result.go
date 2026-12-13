@@ -167,6 +167,19 @@ func investigationOverflow(compact service.CompactInvestigation) []any {
 	omitted := make(map[string]int, len(compact.Omitted))
 	maps.Copy(omitted, compact.Omitted)
 	compact.Omitted = omitted
+	compact.Hops = append([]service.InvestigateHop(nil), v.Hops...)
+	for i, h := range compact.Hops {
+		if h.Logs == nil {
+			continue
+		}
+		logs := *h.Logs
+		logs.Records = nil
+		logs.LogReceipt = nil
+		logs.NextAction = smallerPageAction(logs.RecoveryAction)
+		logs.Hint = "Hop records omitted by the result size limit. Recover this offset with a smaller page."
+		compact.Omitted["log_records"] += h.Logs.Count
+		compact.Hops[i].Logs = &logs
+	}
 	if v.Logs != nil {
 		logs := *v.Logs
 		logs.Records = nil
@@ -174,9 +187,9 @@ func investigationOverflow(compact service.CompactInvestigation) []any {
 		logs.NextAction = smallerPageAction(logs.RecoveryAction)
 		logs.Hint = "Records omitted by the result size limit; recover the same offset with a smaller page."
 		compact.Logs = &logs
-		compact.Omitted["log_records"] = v.Logs.Count
+		compact.Omitted["log_records"] += v.Logs.Count
 	}
-	hint := "Request detail=compact; if still too large, scope device and vdom, use one destination address, omit include_logs, or use focused tools. No omitted records were delivered."
+	hint := "Request detail=compact; if still too large, scope device and vdom, use one destination address, omit include_logs and per_hop_logs, or use focused tools. No omitted records were delivered."
 	full := map[string]any{"error": "result_too_large", "representation_truncated": true, "hint": hint, "evidence": compact}
 	errors := make([]string, 0, min(len(v.Errors), 8))
 	for _, message := range v.Errors {
@@ -189,6 +202,17 @@ func investigationOverflow(compact service.CompactInvestigation) []any {
 	if v.Logs != nil {
 		logFallbacks, _ := overflowResults(*v.Logs)
 		essential["logs"] = logFallbacks[len(logFallbacks)-2]
+	}
+	var recovery []map[string]any
+	for i, h := range compact.Hops {
+		if h.Logs != nil {
+			recovery = append(recovery, map[string]any{"hop": i + 1, "device": h.Route.Device, "vdom": h.Route.VDOM, "profile": h.Logs.Profile, "adom": h.Logs.ADOM, "task_id": h.Logs.TaskID, "offset": h.Logs.Offset, "omitted_records": h.Logs.Count, "next_action": h.Logs.NextAction})
+		}
+	}
+	if len(recovery) > 0 {
+		withRecovery := maps.Clone(essential)
+		withRecovery["hop_logs"] = recovery
+		return []any{full, withRecovery, essential}
 	}
 	return []any{full, essential}
 }

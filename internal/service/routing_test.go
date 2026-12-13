@@ -181,3 +181,48 @@ func (m *routeInventoryManager) ListRoutesBatch(_ context.Context, _ string, tar
 	}
 	return result, nil
 }
+
+func TestRouteInterfaceStateAndZonesStayInVDOM(t *testing.T) {
+	d := fortinet.Device{
+		Interfaces: []fortinet.Interface{{Name: "wan", Zone: "outside", Networks: []string{"192.0.2.0/24"}}, {Name: "wan", VDOM: "blue", Zone: "blue-zone", Status: "down", Networks: []string{"192.0.2.0/24"}}},
+		Routes:     []fortinet.Route{{Interface: "wan", Destination: "0.0.0.0/0", VDOM: "root"}, {Interface: "wan", Destination: "0.0.0.0/0", VDOM: "blue"}},
+	}
+	for _, raw := range []string{"192.0.2.2", "203.0.113.1"} {
+		ip := netip.MustParseAddr(raw)
+		if n := inventory.DownInterfaceRoutes(d, ip, "root"); n != 0 {
+			t.Errorf("other VDOM suppressed %d routes", n)
+		}
+		routes, _ := inventory.BestRoutes(d, ip, "")
+		if len(routes) != 1 || routes[0].VDOM != "root" || routes[0].Zone != "outside" {
+			t.Errorf("routes for %s: %+v", raw, routes)
+		}
+	}
+	d.Interfaces[1].Status = "up"
+	tuple := routeTuple{dst: netip.MustParseAddr("203.0.113.1")}
+	for vdom, want := range map[string]string{"root": "outside", "blue": "blue-zone"} {
+		got := evaluateRouting(d, vdom, tuple, nil)
+		if len(got.Routes) != 1 || got.Routes[0].Zone != want || strings.Join(got.EgressZones, ",") != want {
+			t.Errorf("%s: %+v", vdom, got)
+		}
+	}
+}
+
+func TestRouteInterfaceStateForPolicyAndSDWAN(t *testing.T) {
+	d := fortinet.Device{Interfaces: []fortinet.Interface{{Name: "wan", Status: "down", VDOM: "blue"}, {Name: "wan", Zone: "outside"}}}
+	for _, vdom := range []string{"root", "blue"} {
+		d.PolicyRoutes = append(d.PolicyRoutes, fortinet.PolicyRoute{VDOM: vdom, OutputDevice: "wan", SeqNum: 1})
+		d.Routes = append(d.Routes, fortinet.Route{VDOM: vdom, SDWANZone: "uplink", Destination: "0.0.0.0/0"})
+		d.SDWAN = append(d.SDWAN, fortinet.SDWANConfig{VDOM: vdom, Members: []fortinet.SDWANMember{{Interface: "wan", Zone: "uplink", SeqNum: 1}}})
+	}
+	tuple := routeTuple{dst: netip.MustParseAddr("203.0.113.1")}
+	for _, policy := range []bool{true, false} {
+		if !policy {
+			d.PolicyRoutes = nil
+		}
+		root := evaluateRouting(d, "root", tuple, nil)
+		blue := evaluateRouting(d, "blue", tuple, nil)
+		if (root.PolicyRoute != nil) != policy || len(root.EgressInterfaces) != 1 || !containsString(root.EgressZones, "outside") || blue.PolicyRoute != nil || len(blue.EgressInterfaces) != 0 {
+			t.Errorf("policy=%v root=%+v blue=%+v", policy, root, blue)
+		}
+	}
+}

@@ -6,10 +6,12 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"go.yaml.in/yaml/v4"
 )
@@ -22,9 +24,10 @@ const (
 // Config is the complete process configuration. Secrets should normally be
 // supplied through environment substitutions in the YAML file.
 type Config struct {
-	Server   ServerConfig    `yaml:"server"`
-	Profiles []ProfileConfig `yaml:"profiles"`
-	Rating   RatingConfig    `yaml:"rating"`
+	SourcePath string          `yaml:"-" json:"-"`
+	Server     ServerConfig    `yaml:"server"`
+	Profiles   []ProfileConfig `yaml:"profiles"`
+	Rating     RatingConfig    `yaml:"rating"`
 	// Defaults is accepted only so existing configurations that define a YAML
 	// anchor at the top level (`defaults: &defaults {...}`) keep loading. Its
 	// content is never applied on its own; merge it explicitly where needed.
@@ -217,9 +220,10 @@ func Load(path string) (Config, error) {
 		path = tryConfigPath("/etc/forti-intelligence/config.yaml")
 	}
 	if path == "" {
-		return cfg, nil
+		return Config{}, ErrNoProfiles
 	}
 
+	cfg.SourcePath = path
 	contents, err := os.ReadFile(path)
 	if err != nil {
 		return Config{}, fmt.Errorf("read config %q: %w", path, err)
@@ -259,6 +263,12 @@ func (c *Config) normalizeAndValidate() error {
 	switch strings.Trim(strings.ToLower(c.Server.MCPPath), "/") {
 	case "healthz", "ready", "metrics":
 		return fmt.Errorf("server.mcp_path %q conflicts with the built-in /healthz, /ready and /metrics routes", c.Server.MCPPath)
+	}
+	// ServeMux interprets braces as wildcards and trailing slashes as
+	// subtrees. Accept one canonical, literal endpoint only.
+	endpoint := c.Server.MCPPath
+	if path.Clean(endpoint) != endpoint || endpoint == "/" || strings.ContainsAny(endpoint, "{}%?#\\") || strings.IndexFunc(endpoint, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+		return fmt.Errorf("server.mcp_path must be a literal path such as /mcp without wildcards, escapes, whitespace, query, fragment or empty/dot segments")
 	}
 	// Without authentication of some kind any client could choose the identity
 	// recorded for its calls, so the header needs an authenticating proxy or a
@@ -370,6 +380,9 @@ func (c *Config) normalizeAndValidate() error {
 			}
 			defaultByProduct[p.Product] = p.Name
 		}
+	}
+	if len(c.Profiles) == 0 {
+		return ErrNoProfiles
 	}
 	return nil
 }

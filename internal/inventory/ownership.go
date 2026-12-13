@@ -10,6 +10,7 @@ import (
 
 // OwnershipQuery selects connected-network evidence, not a forwarding decision.
 type OwnershipQuery struct {
+	VRF     *int   `json:"vrf,omitempty" jsonschema:"Restrict connected interfaces to this routing instance, including zero"`
 	IP      string `json:"ip" jsonschema:"IPv4 or IPv6 address to locate, for example 10.49.0.17"`
 	Profile string `json:"profile,omitempty" jsonschema:"Limit to one FortiManager profile name"`
 	ADOM    string `json:"adom,omitempty" jsonschema:"Limit to one ADOM name"`
@@ -18,6 +19,7 @@ type OwnershipQuery struct {
 }
 
 type OwnershipCandidate struct {
+	VRF              int       `json:"vrf"`
 	Profile          string    `json:"profile"`
 	ADOM             string    `json:"adom"`
 	Device           string    `json:"device"`
@@ -57,7 +59,7 @@ func buildOwnershipIndex(snapshot Snapshot) map[netip.Prefix][]OwnershipCandidat
 			if vdom == "" {
 				vdom = "root"
 			}
-			candidate := OwnershipCandidate{Profile: device.Profile, ADOM: device.ADOM, Device: device.Name, Serial: device.Serial, VDOM: vdom, Interface: iface.Name, Zone: iface.Zone, InterfaceIP: iface.IP, ConnectionStatus: device.ConnectionStatus, InterfaceStatus: iface.Status, DataAsOf: device.DataAsOf}
+			candidate := OwnershipCandidate{VRF: iface.VRF, Profile: device.Profile, ADOM: device.ADOM, Device: device.Name, Serial: device.Serial, VDOM: vdom, Interface: iface.Name, Zone: iface.Zone, InterfaceIP: iface.IP, ConnectionStatus: device.ConnectionStatus, InterfaceStatus: iface.Status, DataAsOf: device.DataAsOf}
 			for _, target := range device.PackageTargets {
 				if target.VDOM == "" || target.VDOM == vdom {
 					candidate.Packages = append(candidate.Packages, target.Package)
@@ -88,6 +90,9 @@ func buildOwnershipIndex(snapshot Snapshot) map[netip.Prefix][]OwnershipCandidat
 // results. The index and freshness metadata belong to the same snapshot.
 // All overlaps are retained, ordered most-specific first; no network I/O occurs.
 func (s *Store) ResolveIPOwnership(query OwnershipQuery) (OwnershipResult, error) {
+	if query.VRF != nil && *query.VRF < 0 {
+		return OwnershipResult{}, fmt.Errorf("vrf must not be negative")
+	}
 	ip, err := netip.ParseAddr(strings.TrimSpace(query.IP))
 	if err != nil || ip.Zone() != "" || ip.IsUnspecified() {
 		return OwnershipResult{}, fmt.Errorf("ip must be a concrete IPv4 or IPv6 address without a zone")
@@ -99,7 +104,7 @@ func (s *Store) ResolveIPOwnership(query OwnershipQuery) (OwnershipResult, error
 	result := OwnershipResult{IP: ip.String(), Scope: query, GeneratedAt: s.snapshot.GeneratedAt, Ready: !s.snapshot.GeneratedAt.IsZero(), RefreshInProgress: !s.startedAt.IsZero(), Candidates: []OwnershipCandidate{}, Limitation: "Connected-network candidates only; not proof of route, endpoint ownership, live state, or policy permission. No match is not proof of absence. Inspect profiles and errors for retained or incomplete data; offline FortiGates keep their FortiManager database data and are listed under unavailable_devices."}
 	for bits := ip.BitLen(); bits > 0; bits-- {
 		for _, candidate := range s.ownership[netip.PrefixFrom(ip, bits).Masked()] {
-			if query.Profile != "" && candidate.Profile != query.Profile || query.ADOM != "" && candidate.ADOM != query.ADOM || query.Device != "" && candidate.Device != query.Device || query.VDOM != "" && candidate.VDOM != query.VDOM {
+			if query.VRF != nil && candidate.VRF != *query.VRF || query.Profile != "" && candidate.Profile != query.Profile || query.ADOM != "" && candidate.ADOM != query.ADOM || query.Device != "" && candidate.Device != query.Device || query.VDOM != "" && candidate.VDOM != query.VDOM {
 				continue
 			}
 			candidate.Packages = append([]string(nil), candidate.Packages...)

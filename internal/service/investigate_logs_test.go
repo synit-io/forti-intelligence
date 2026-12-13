@@ -85,3 +85,25 @@ func TestInvestigationLogsUseIPv6ICMPProtocolWithoutPortFilters(t *testing.T) {
 		t.Fatalf("ICMPv6 logs = %#v, %v", out.Logs, err)
 	}
 }
+
+func TestScopedAnalyzerIdentity(t *testing.T) {
+	for name, rows := range map[string][]map[string]any{
+		"conflicting identifiers": {{"serial": "FGT123", "devid": "FGT456", "devname": "edge-log"}},
+		"unverified cluster":      {{"sn": "FGT-CLUSTER", "serial": "FGT123", "devname": "edge-log"}},
+		"missing serial":          {{"name": "edge", "devname": "edge-log"}},
+		"conflicting devid":       {{"name": "edge", "devid": "FGT456", "devname": "edge-log"}},
+		"duplicate logged name":   {{"serial": "FGT123", "devname": "edge-log"}, {"serial": "FGT456", "devname": "edge-log"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			app, _, a := deskFixture(t)
+			a.devices = rows
+			a.search = func(r fortinet.LogSearchRequest) (fortinet.LogSearchResult, error) {
+				return fortinet.LogSearchResult{ADOM: r.ADOM, Device: r.Device, Filter: r.Filter, Count: 1, Complete: true}, nil
+			}
+			out, err := app.Investigate(t.Context(), InvestigateInput{SourceIP: "10.1.1.7", DestinationIP: "10.1.1.72", Device: "fgt", VDOM: "root", IncludeLogs: true})
+			if err != nil || out.Logs == nil || out.Logs.Device != "" || strings.Contains(out.Logs.Filter, "vd=") || !strings.Contains(strings.Join(out.Logs.Warnings, " "), "candidates") {
+				t.Fatalf("unexpected scope: %+v, %v", out.Logs, err)
+			}
+		})
+	}
+}

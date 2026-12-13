@@ -11,7 +11,7 @@ Check whether FortiManager reports a device policy package as installed, modifie
 | `profile` | string | No | FortiManager profile name. The default profile is used when omitted. |
 | `adom` | string | No | ADOM that manages the FortiGate; taken from the inventory when omitted |
 | `device` | string | Yes | Managed FortiGate name as shown in inventory_status |
-| `vdom` | string | No | One VDOM; all inventoried VDOMs when omitted, at most 48. |
+| `vdom` | string | No | One VDOM. Omit for up to 48 inventoried VDOMs, or root if no VDOMs are known. |
 
 Required means required by the tool schema; conditional scope requirements are described below. Live MCP schemas are authoritative.
 

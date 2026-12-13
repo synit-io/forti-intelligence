@@ -39,20 +39,20 @@ func parseWebTarget(raw string) (webTarget, error) {
 	if !strings.Contains(value, "://") {
 		if hasSchemePrefix(value) {
 			// "https:/example.com" would otherwise be read as host "https".
-			return webTarget{}, fmt.Errorf("invalid url %q; write the address in full, for example https://www.example.com/path", raw)
+			return webTarget{}, fmt.Errorf("invalid url; write the address in full, for example https://www.example.com/path")
 		}
 		value = "http://" + value
 	}
 	parsed, err := url.Parse(value)
 	if err != nil || parsed.Host == "" {
-		return webTarget{}, fmt.Errorf("invalid url %q; use a hostname or a full address such as https://www.example.com/path", raw)
+		return webTarget{}, fmt.Errorf("invalid url; use a hostname or a full address such as https://www.example.com/path")
 	}
 	// A trailing dot is the same DNS name; match it like the pattern side,
 	// which drops it in splitURLPattern.
 	host := strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
 	if net.ParseIP(host) == nil {
 		if err := validateDestinationHostname(host); err != nil {
-			return webTarget{}, fmt.Errorf("invalid url %q: %w", raw, err)
+			return webTarget{}, fmt.Errorf("invalid url: %w", err)
 		}
 	}
 	path := parsed.EscapedPath()

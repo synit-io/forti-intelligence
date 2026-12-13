@@ -149,3 +149,19 @@ func TestRefreshCollectsRoutesAndResolvesThem(t *testing.T) {
 		t.Fatalf("scoped errors = %#v", result.Errors)
 	}
 }
+
+func TestVRFZoneRouteIsolation(t *testing.T) {
+	d := routeFixtureDevice()
+	d.Interfaces[1].VRF = 7
+	d.Routes = []fortinet.Route{{Destination: "0.0.0.0/0", VDOM: "root", SDWANZone: "uplinks", Family: "ipv4"}}
+	d.SDWAN = []fortinet.SDWANConfig{{VDOM: "root", Members: []fortinet.SDWANMember{{Zone: "uplinks", Interface: "wan1"}}}}
+	for _, tc := range []struct {
+		id   *int
+		want int
+	}{{nil, 0}, {new(0), 0}, {new(7), 1}} {
+		out, err := ResolveRouteIn(Snapshot{Devices: []fortinet.Device{d}}, RouteQuery{VRF: tc.id, VDOM: "root", IP: "192.0.2.1"})
+		if err != nil || len(out.Candidates) != tc.want || tc.want == 1 && len(out.Candidates[0].SDWANMembers) != 1 {
+			t.Fatalf("vrf=%v result=%+v err=%v", tc.id, out, err)
+		}
+	}
+}

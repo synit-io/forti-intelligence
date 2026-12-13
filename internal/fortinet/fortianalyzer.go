@@ -184,9 +184,9 @@ func (c *FortiAnalyzer) SearchLogs(ctx context.Context, request LogSearchRequest
 		case 1:
 			request.ADOM = c.rpc.profile.ADOMs[0]
 		case 0:
-			return LogSearchResult{}, fmt.Errorf("ADOM is required: FortiAnalyzer profile %q has no ADOM configured; set analyzer_adom or profiles[%q].adoms", c.Name(), c.Name())
+			return LogSearchResult{}, fmt.Errorf("ADOM is required: FortiAnalyzer profile %q has no ADOM configured; set adom or profiles[%q].adoms", c.Name(), c.Name())
 		default:
-			return LogSearchResult{}, fmt.Errorf("ADOM is required: FortiAnalyzer profile %q has several ADOMs (%s); set analyzer_adom", c.Name(), strings.Join(c.rpc.profile.ADOMs, ", "))
+			return LogSearchResult{}, fmt.Errorf("ADOM is required: FortiAnalyzer profile %q has several ADOMs (%s); set adom", c.Name(), strings.Join(c.rpc.profile.ADOMs, ", "))
 		}
 	}
 	if err := c.validateADOM(request.ADOM); err != nil {
@@ -361,8 +361,13 @@ func (c *FortiAnalyzer) SearchLogs(ctx context.Context, request LogSearchRequest
 	}
 	taskID := taskID(result)
 	if taskID == "" {
-		if _, isList := logRecords(result).([]any); isList {
-			// Releases that answer synchronously return the records directly.
+		if rows, isList := logRecords(result).([]any); isList {
+			// Normalize bare synchronous rows before deriving completion and
+			// continuation. Preserve explicit progress on wrapped pages.
+			_, progress, _, page := logPage(result)
+			if _, bare := result.([]any); bare && !page && progress == nil {
+				result = map[string]any{"data": rows}
+			}
 			searchResult := logSearchResult(c.Name(), request, effectiveFilter, "", request.Offset, request.Limit, result, false, warnings)
 			searchResult.ApplianceTimezone = applianceZone
 			searchResult.TimeRangeSent = timeRangeSent
@@ -552,35 +557,36 @@ func timezoneLabel(value time.Time) string {
 // the percentage decides completion; the log records themselves (which can
 // carry their own status fields) are never inspected. Releases that send
 // no percentage return the finished page directly.
-func logSearchState(result any) (progress, totalCount int, complete bool) {
-	envelope := logSearchEnvelope(result)
-	if envelope == nil {
-		return 0, 0, false
+// Read page metadata across object wrappers, stopping at the first row
+// array. Fields inside log rows are never submission or progress metadata.
+func logPage(result any) (rows []any, progress, total any, found bool) {
+	if items, ok := result.([]any); ok && len(items) == 1 {
+		result = items[0]
 	}
-	value := field(envelope, "percentage", "progress", "progress-percent", "progress_percent")
-	progress = min(max(intValue(value), 0), 100)
-	totalCount = intValue(field(envelope, "total-count", "total_count", "total-lines", "total_lines", "total-logs", "total_logs", "matched-logs", "matched_logs"))
-	if value != nil {
-		return progress, totalCount, progress >= 100
-	}
-	return progress, totalCount, field(envelope, "data", "logs") != nil
-}
-
-func logSearchEnvelope(result any) map[string]any {
-	switch typed := result.(type) {
-	case map[string]any:
-		if field(typed, "percentage", "progress", "data", "logs") == nil {
-			if nested := field(typed, "result", "payload"); nested != nil {
-				return logSearchEnvelope(nested)
+	for {
+		record, ok := result.(map[string]any)
+		if !ok || field(record, "srcip", "dstip", "devname", "logid", "eventtime") != nil {
+			return
+		}
+		if progress == nil {
+			progress = field(record, "percentage", "progress", "progress-percent", "progress_percent")
+		}
+		if total == nil {
+			total = field(record, "total-count", "total_count", "total-lines", "total_lines", "total-logs", "total_logs", "matched-logs", "matched_logs")
+		}
+		for _, key := range []string{"logs", "data", "records", "results", "items", "payload"} {
+			if rows, found = field(record, key).([]any); found {
+				return
 			}
 		}
-		return typed
-	case []any:
-		if len(typed) == 1 {
-			return logSearchEnvelope(typed[0])
-		}
+		result = field(record, "data", "result", "payload")
 	}
-	return nil
+}
+
+func logSearchState(result any) (progress, totalCount int, complete bool) {
+	_, value, total, page := logPage(result)
+	progress = min(max(intValue(value), 0), 100)
+	return progress, intValue(total), progress >= 100 || value == nil && page
 }
 
 // logViewRequestOptions are JSON-RPC get parameters, sent next to url. Other
@@ -664,41 +670,57 @@ func (c *FortiAnalyzer) Close() error {
 	return c.rpc.logout(ctx)
 }
 
+// A submit can return task metadata or a synchronous page. Never search
+// a row array for identifiers: fields such as id and tid belong to the log.
 func taskID(result any) string {
-	if record, ok := result.(map[string]any); ok {
-		if value := field(record, "tid", "task_id", "taskid", "id"); value != nil {
-			return stringValueValue(value)
+	if items, ok := result.([]any); ok {
+		if len(items) != 1 {
+			return ""
 		}
-		if data := field(record, "data", "result"); data != nil {
-			if value := taskID(data); value != "" {
-				return value
+		// A bare single log row also looks like a one-item RPC envelope.
+		// Accept only submission metadata in this ambiguous representation.
+		record, _ := items[0].(map[string]any)
+		if field(record, "data", "result", "payload") == nil {
+			for key := range record {
+				switch strings.ToLower(key) {
+				case "tid", "taskid", "task_id", "id", "status", "url":
+				default:
+					return ""
+				}
 			}
 		}
+		result = record
 	}
-	if records, ok := result.([]any); ok {
-		for _, record := range records {
-			if value := taskID(record); value != "" {
-				return value
-			}
-		}
+	record, ok := result.(map[string]any)
+	if !ok {
+		return ""
+	}
+	if _, _, _, page := logPage(record); page || field(record, "srcip", "dstip", "devname", "logid", "eventtime") != nil {
+		return ""
+	}
+	if value := field(record, "tid", "task_id", "taskid", "id"); value != nil {
+		return stringValueValue(value)
+	}
+	if metadata, ok := field(record, "data", "result", "payload").(map[string]any); ok {
+		return taskID(metadata)
 	}
 	return ""
 }
 
-// logRecords returns the page of log rows. dataFromResult unwraps data,
-// payload, records, results and items. Some releases put the same array
-// under logs, which completion already notices when percentage is absent.
 func logRecords(result any) any {
-	records := dataFromResult(result)
-	if rows, ok := records.([]any); ok && len(rows) > 0 {
-		return records
+	rows, progress, _, page := logPage(result)
+	if page {
+		return rows
 	}
-	if envelope := logSearchEnvelope(result); envelope != nil {
-		if logs := field(envelope, "logs"); logs != nil {
-			return logs
+	if progress != nil {
+		return nil
+	}
+	if items, ok := result.([]any); ok && len(items) == 1 {
+		if row, ok := items[0].(map[string]any); ok && field(row, "srcip", "dstip", "devname", "logid", "eventtime") != nil {
+			return items
 		}
 	}
-	return records
+	return dataFromResult(result)
 }
 
 func countFromResult(result any) int {

@@ -314,7 +314,7 @@ func TestFortiManagerListInterfacesMatchesManualAPIKeyRequest(t *testing.T) {
 	if !ok {
 		t.Fatalf("fields = %#v, want array", parameter["fields"])
 	}
-	wantFields := []string{"name", "alias", "type", "ip", "ipv6", "vdom", "status", "role", "interface", "secondaryip"}
+	wantFields := []string{"name", "alias", "type", "ip", "ipv6", "vdom", "status", "role", "interface", "secondaryip", "vrf"}
 	if len(fields) != len(wantFields) {
 		t.Fatalf("fields = %#v, want %#v", fields, wantFields)
 	}

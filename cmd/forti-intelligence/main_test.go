@@ -24,7 +24,7 @@ func TestInventoryHealthReportsReadiness(t *testing.T) {
 	}
 	store.Refresh(context.Background())
 	health = inventoryHealth(store)
-	if health["inventory_ready"] != true || health["refresh_errors"] != 1 || health["inventory_generated_at"] == nil {
+	if health["inventory_ready"] != true || health["refresh_errors"] != 0 || health["inventory_generated_at"] == nil {
 		t.Fatalf("health after refresh = %#v", health)
 	}
 	if !inventoryReady(store) {
@@ -144,7 +144,7 @@ func TestOperationalRoutesStayOpenWithoutToken(t *testing.T) {
 
 func TestHealthcheckUsesConfiguredTokenOnlyForAuto(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	if err := os.WriteFile(path, []byte("server:\n  listen_address: \"0.0.0.0:9443\"\n  http_bearer_token: \"config-token\"\n"), 0600); err != nil {
+	if err := os.WriteFile(path, []byte("server:\n  listen_address: \"0.0.0.0:9443\"\n  http_bearer_token: \"config-token\"\nprofiles: [{name: faz, product: fortianalyzer, url: 'https://faz.invalid', api_key: test}]\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("FORTI_INTELLIGENCE_CONFIG", filepath.Join(t.TempDir(), "missing.yaml"))

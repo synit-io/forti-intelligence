@@ -824,6 +824,7 @@ func (s *Service) GetFortiManagerSettings(ctx context.Context, profile, adom, de
 		if readErr != nil {
 			return nil, readErr
 		}
+		result.ReadAt = time.Now()
 		if cacheable {
 			s.storeCacheValue(&s.monitorCache, key, result, ttl, epoch)
 		}
@@ -971,7 +972,7 @@ func (s *Service) ListPolicies(ctx context.Context, input PolicyListInput) (any,
 		} else {
 			packages = make([]string, 0, len(listed))
 			for _, pkg := range listed {
-				if device == "" || scopeUnavailable || packageTargetsDevice(pkg, targetDevice) {
+				if device == "" || policyScopeIncludes(pkg.Members, targetDevice, "") {
 					packages = append(packages, pkg.Name)
 				}
 			}
@@ -991,7 +992,7 @@ func (s *Service) ListPolicies(ctx context.Context, input PolicyListInput) (any,
 					continue
 				}
 				found = true
-				if !packageTargetsDevice(pkg, targetDevice) {
+				if !policyScopeIncludes(pkg.Members, targetDevice, "") {
 					scopeVerified = false
 					scopeWarnings = append(scopeWarnings, fmt.Sprintf("Policy package %q is not assigned to %s/%s; package scope is unverified.", packageName, adom, device))
 				}
@@ -1019,7 +1020,7 @@ func (s *Service) ListPolicies(ctx context.Context, input PolicyListInput) (any,
 	}
 	warnings := append([]string(nil), scopeWarnings...)
 	if scopeUnavailable && device != "" {
-		warnings = append(warnings, "FortiManager device-group scope could not be refreshed for this ADOM; all listed packages were included for the requested device.")
+		warnings = append(warnings, "Package assignments could not be verified. Device-group assignments may be missing.")
 	}
 	packageResults := result["packages"].(map[string]any)
 	total, skipped, returned := 0, 0, 0
@@ -1204,7 +1205,10 @@ func withoutDynamicMappings(value any) any {
 				copied[key] = field
 			}
 		}
-		copied["dynamic_mapping_omitted"] = true
+		mapping := record["dynamic_mapping"]
+		if rows, ok := mapping.([]any); mapping != nil && (!ok || len(rows) > 0) {
+			copied["dynamic_mapping_omitted"] = true
+		}
 		return copied
 	}
 	switch typed := value.(type) {
@@ -1666,13 +1670,12 @@ func (s *Service) withRefreshTimeout(ctx context.Context) (context.Context, cont
 	return context.WithTimeout(ctx, timeout)
 }
 
-func packageTargetsDevice(pkg fortinet.PolicyPackage, device fortinet.Device) bool {
-	if len(pkg.Members) == 0 {
-		return true
-	}
-	for _, member := range pkg.Members {
-		if member.Device == device.Name || containsString(device.Groups, member.Device) {
-			return true
+func policyScopeIncludes(scope []fortinet.PackageMember, device fortinet.Device, vdom string) bool {
+	for _, member := range scope {
+		for _, assigned := range inventory.MemberVDOMs(device, member) {
+			if assigned == "" || vdom == "" || assigned == vdom {
+				return true
+			}
 		}
 	}
 	return false

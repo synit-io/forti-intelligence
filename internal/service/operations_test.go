@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -347,7 +348,7 @@ func TestDeskToolsFilterIdentityVPNHAAndNeighbors(t *testing.T) {
 
 func TestNATPolicyHistoryAndSSLUseCachedReads(t *testing.T) {
 	app, manager, _ := deskFixture(t)
-	nat, err := app.GetNATMapping(context.Background(), NATQuery{Device: "fgt", SourceIP: "10.1.1.1"})
+	nat, err := app.GetNATMapping(context.Background(), NATQuery{DeviceScope: DeviceScope{Device: "fgt"}, SourceIP: "10.1.1.1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +358,7 @@ func TestNATPolicyHistoryAndSSLUseCachedReads(t *testing.T) {
 		t.Fatalf("nat = %#v", nat)
 	}
 	reads := manager.objectReads.Load()
-	if _, err := app.GetNATMapping(context.Background(), NATQuery{Device: "fgt", SourceIP: "10.1.1.1"}); err != nil {
+	if _, err := app.GetNATMapping(context.Background(), NATQuery{DeviceScope: DeviceScope{Device: "fgt"}, SourceIP: "10.1.1.1"}); err != nil {
 		t.Fatal(err)
 	}
 	if manager.objectReads.Load() != reads {
@@ -431,7 +432,7 @@ func (a *focusAnalyzer) Read(_ context.Context, resource string, _ map[string]an
 	if a.devices != nil {
 		return a.devices, nil
 	}
-	return []any{map[string]any{"devname": "edge-log", "sn": "FGT-CLUSTER", "serial": "FGT123", "name": "edge-log"}}, nil
+	return []any{map[string]any{"devname": "edge-log", "sn": "FGT123", "serial": "FGT123", "name": "edge-log"}}, nil
 }
 func (a *focusAnalyzer) Close() error { return nil }
 
@@ -451,12 +452,13 @@ func TestCountAndDeviceMapOmitRows(t *testing.T) {
 	if len(analyzer.reads) != 1 || !strings.Contains(analyzer.reads[0], "/logsearch/count/9") {
 		t.Fatalf("analyzer reads = %#v", analyzer.reads)
 	}
+	analyzer.devices = []map[string]any{{"devname": "edge-log", "sn": "FGT-CLUSTER", "serial": "FGT123", "name": "edge-log"}}
 	mapped, err := app.MapAnalyzerDevice(context.Background(), AnalyzerDeviceQuery{Device: "fgt"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	matches := mapped.(map[string]any)["matches"].([]map[string]any)
-	if mapped.(map[string]any)["analyzer_adom"] != "test-adom-analyzer" || mapped.(map[string]any)["analyzer_adom_source"] != "configured" || len(matches) != 1 {
+	if mapped.(map[string]any)["analyzer_adom"] != "test-adom-analyzer" || mapped.(map[string]any)["analyzer_adom_source"] != "configured" || len(matches) != 1 || matches[0]["identity_conflict"] != true {
 		t.Fatalf("map = %#v", mapped)
 	}
 	receipt, err := app.GetLogReceipt(context.Background(), LogReceiptQuery{Device: "fgt123"})
@@ -465,5 +467,83 @@ func TestCountAndDeviceMapOmitRows(t *testing.T) {
 	}
 	if receipt.(map[string]any)["adom"] != "test-adom-analyzer" || len(receipt.(map[string]any)["devices"].([]map[string]any)) != 1 {
 		t.Fatalf("receipt = %#v", receipt)
+	}
+}
+
+func TestDenyFocusGroupsWholeFilter(t *testing.T) {
+	r := fortinet.LogSearchRequest{Filter: "(srcip=192.0.2.1 AND dstport=443) OR srcip=192.0.2.2"}
+	want := "(" + r.Filter + `) AND action="deny"`
+	if err := applyLogFocus(&r, "deny"); err != nil || r.Filter != want {
+		t.Fatalf("filter=%q err=%v", r.Filter, err)
+	}
+}
+
+func TestPackageHistoryNestedGroupAndUnavailableScope(t *testing.T) {
+	app, m := lookupFixture(t, nil, nil, nil)
+	const adom = "test-adom-primary"
+	m.groups = map[string][]fortinet.DeviceGroup{adom: {{Name: "sites", Members: []fortinet.PackageMember{{Device: "branch"}}}, {Name: "branch", Members: []fortinet.PackageMember{{Device: "fgt"}}}}}
+	m.packages[adom] = []fortinet.PolicyPackage{{Name: "assigned", Members: []fortinet.PackageMember{{Device: "sites", VDOM: "root"}}}, {Name: "other", Members: []fortinet.PackageMember{{Device: "sites", VDOM: "blue"}}}}
+	read := func() map[string]any {
+		app.store.Refresh(t.Context())
+		v, err := app.GetPackageHistory(t.Context(), PackageHistoryQuery{DeviceScope: DeviceScope{Device: "fgt", VDOM: "root"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.(map[string]any)
+	}
+	if p := read()["packages"].([]map[string]any); len(p) != 1 || p[0]["name"] != "assigned" {
+		t.Fatalf("packages=%v", p)
+	}
+	m.groups[adom][1].Members[0].VDOM = "blue"
+	m.packages[adom] = append(m.packages[adom], fortinet.PolicyPackage{Name: "inherited", Members: []fortinet.PackageMember{{Device: "sites"}}})
+	if p := read()["packages"].([]map[string]any); len(p) != 0 {
+		t.Fatalf("blue assignment reached root: %v", p)
+	}
+	d := app.store.Snapshot().Devices[0]
+	if len(d.PackageTargets) != 2 || d.PackageTargets[0].VDOM != "blue" || d.PackageTargets[1].VDOM != "blue" {
+		t.Fatalf("group targets=%v", d.PackageTargets)
+	}
+	m.groups[adom][0].MemberError = "incomplete"
+	if got := read(); got["package_scope_verified"] != false {
+		t.Fatalf("unverified package scope: %v", got)
+	}
+}
+
+func TestAnalyzerADOMHints(t *testing.T) {
+	app, _, _ := deskFixture(t)
+	app.cfg.Profiles[1].ADOMs = []string{"test-adom-one", "test-adom-two"}
+	ctx := t.Context()
+	_, receipt := app.GetLogReceipt(ctx, LogReceiptQuery{})
+	_, mapping := app.MapAnalyzerDevice(ctx, AnalyzerDeviceQuery{Device: "fgt"})
+	_, logs := app.investigateLogs(ctx, InvestigateInput{SourceIP: "192.0.2.1", DestinationIP: "192.0.2.2"}, &InvestigateOutput{})
+	for field, err := range map[string]error{"adom": receipt, "analyzer_adom": mapping, "log_adom": logs} {
+		if err == nil || !strings.HasPrefix(err.Error(), field+" is required") {
+			t.Errorf("want %s hint, got %v", field, err)
+		}
+	}
+}
+
+func TestPackageInstallVDOMDefaults(t *testing.T) {
+	app, m, _ := deskFixture(t)
+	device := &m.devices["test-adom-branch"][0]
+	device.VDOMs = []string{"root", "blue"}
+	for i := 0; i < 47; i++ {
+		device.VDOMs = append(device.VDOMs, fmt.Sprintf("test-%d", i))
+	}
+	app.store.Refresh(t.Context())
+	for _, tc := range []struct {
+		vdom      string
+		want      int
+		truncated bool
+	}{{"", 48, true}, {"blue", 1, false}} {
+		v, err := app.GetPackageInstallStatus(t.Context(), DeviceScope{Device: "fgt", VDOM: tc.vdom})
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := v.(map[string]any)
+		statuses := result["install_status"].(map[string]fortinet.PackageStatus)
+		if len(statuses) != tc.want || statuses["fgt/blue"].VDOM != "blue" || result["truncated"] != tc.truncated {
+			t.Errorf("vdom=%q count=%d truncated=%v", tc.vdom, len(statuses), result["truncated"])
+		}
 	}
 }

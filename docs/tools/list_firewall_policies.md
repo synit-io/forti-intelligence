@@ -36,7 +36,7 @@ The identifiers and values below are fictional. Replace them with your verified 
 
 ## Behavior and limits
 
-Select an ADOM explicitly, or supply `device` so inventory resolves it. An omitted package reads the ADOM's packages, or the packages assigned to the selected device. Nested paths such as `folder/package` are preserved.
+Select an ADOM explicitly, or supply `device` so inventory resolves it. An omitted package reads the ADOM's packages, or the packages assigned to the selected device. An empty member list assigns a package to no device. An explicitly requested package can still be inspected when `package_scope_verified` is false. Check warnings for missing group assignments. Nested paths such as `folder/package` are preserved.
 
 Rows retain profile, ADOM, package, policy provenance, interfaces, IPv4 and IPv6 addresses, internet services, users/groups, services, schedule, UTM status, security-profile references, and install-on scope. `policy_id` narrows to a rule but is not globally unique.
 

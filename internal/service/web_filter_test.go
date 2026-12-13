@@ -27,6 +27,7 @@ type webFilterManager struct {
 	ratingErr      error
 	ratingCalls    int
 	ratingDevices  []string
+	ratingTargets  []string
 	profileReads   int
 	globalReads    int
 	statusReads    int
@@ -83,6 +84,7 @@ func (m *webFilterManager) PackageStatusBatch(_ context.Context, _ string, targe
 }
 func (m *webFilterManager) LookupURLRating(_ context.Context, _, device, _, target string) (fortinet.URLRating, error) {
 	m.ratingCalls++
+	m.ratingTargets = append(m.ratingTargets, target)
 	m.ratingDevices = append(m.ratingDevices, device)
 	if m.ratingErr != nil {
 		return fortinet.URLRating{}, m.ratingErr
@@ -707,5 +709,120 @@ func TestCheckWebFilterAnswersWithinBudgetAndCompletesFromCache(t *testing.T) {
 	}
 	if corp := profileResult(t, second, "corp-web"); len(corp.Policies) != 2 {
 		t.Fatalf("completed corp-web policies = %#v", corp.Policies)
+	}
+}
+
+func TestScopedWebFilterDevice(t *testing.T) {
+	app, m := newWebFilterService(t)
+	const other = "test-adom-secondary"
+	m.adoms = append(m.adoms, fortinet.ADOM{Name: other})
+	m.devices[other] = []fortinet.Device{{Name: "edge-1", VDOMs: []string{"root"}}}
+	m.packages[other] = []fortinet.PolicyPackage{{Name: "secondary", Members: []fortinet.PackageMember{{Device: "edge-1", VDOM: "root"}}}}
+	m.policies[other+"/secondary"] = m.policies["test-adom-primary/default"][:1]
+	app.store.Refresh(t.Context())
+	in := CheckWebFilterInput{Category: "52", Device: "edge-1", ADOM: other}
+	out, err := app.CheckWebFilter(t.Context(), in)
+	if err != nil || len(out.Profiles) != 1 || out.Profiles[0].ADOM != other || len(out.Profiles[0].Policies) != 1 || out.Profiles[0].Policies[0].Package != "secondary" {
+		t.Fatalf("wrong scope: %+v, %v", out.Summary, err)
+	}
+	in.ADOM = ""
+	if _, err := app.CheckWebFilter(t.Context(), in); err == nil {
+		t.Error("accepted ambiguous device")
+	}
+	in.Device = "edge-2"
+	in.ADOM = other
+	if _, err := app.CheckWebFilter(t.Context(), in); err == nil {
+		t.Error("accepted conflicting ADOM")
+	}
+}
+
+func TestScopedWebFilterWithoutAssignedPackages(t *testing.T) {
+	app, m := newCountingWebFilterService(t, 0)
+	out, err := app.CheckWebFilter(t.Context(), CheckWebFilterInput{Device: "edge-down", Category: "52"})
+	if err != nil || len(out.Profiles) != 0 || out.Summary.PackagesEvaluated != 0 || m.readCount("default")+m.readCount("branch") != 0 {
+		t.Fatalf("unassigned device: %+v, %v", out.Summary, err)
+	}
+}
+
+func TestRatingScopeAcrossADOMsAndVDOMs(t *testing.T) {
+	app, m := newWebFilterService(t)
+	const other = "test-adom-secondary"
+	m.adoms = append(m.adoms, fortinet.ADOM{Name: other})
+	m.devices[other] = []fortinet.Device{{Name: "edge-down", VDOMs: []string{"root", "blue"}, ConnectionStatus: "up"}}
+	app.store.Refresh(t.Context())
+	app.cfg.Rating = config.RatingConfig{Device: "edge-down", ADOM: "test-adom-primary"}
+	in := RateURLInput{URL: "example.test", Device: "edge-down", ADOM: other}
+	out, err := app.RateURL(t.Context(), in)
+	if err != nil || out.Rating.ADOM != other || out.Rating.Selection != "requested device" {
+		t.Fatalf("fallback=%+v %v", out.Rating, err)
+	}
+	app.cfg.Rating = config.RatingConfig{Device: "edge-down", ADOM: other, VDOM: "blue"}
+	choices, err := app.ratingDeviceChoices("fmg-a", app.store.Snapshot(), ratingScope{Device: in.Device, ADOM: other, VDOM: "root"})
+	if err != nil || len(choices) != 2 || choices[0].vdom != "blue" || choices[1].vdom != "root" {
+		t.Errorf("choices=%+v", choices)
+	}
+	app.cfg.Rating = config.RatingConfig{}
+	in.ADOM = ""
+	if _, err := app.RateURL(t.Context(), in); err == nil || !strings.Contains(err.Error(), "adom") {
+		t.Errorf("ambiguous device error=%v", err)
+	}
+}
+
+func TestRatingOmitsQueryButLocalFilterKeepsIt(t *testing.T) {
+	app, m := newWebFilterService(t)
+	for _, suffix := range []string{"?test=one#part", "?test=two"} {
+		in := RateURLInput{URL: "https://example.test/a%2Fb" + suffix, Device: "edge-1"}
+		out, err := app.RateURL(t.Context(), in)
+		if err != nil || out.Query.URL != "example.test/a%2Fb" || out.Path != "/a%2Fb" {
+			t.Fatalf("rating query=%v path=%q err=%v", out.Query, out.Path, err)
+		}
+		target, err := parseWebTarget(in.URL)
+		if err != nil || !strings.Contains(target.Full, "?test=") {
+			t.Errorf("missing local query: %+v", target)
+		}
+	}
+	if len(m.ratingTargets) != 1 || m.ratingTargets[0] != "example.test/a%2Fb" {
+		t.Errorf("rating targets=%v", m.ratingTargets)
+	}
+	for key := range app.webFilter.ratings {
+		if strings.Contains(key, "?") {
+			t.Error("query in rating cache key")
+		}
+	}
+}
+
+func TestCategoryCatalogScope(t *testing.T) {
+	app, _ := newWebFilterService(t)
+	key := ratingChoice{profile: "fmg-a", adom: "test-adom-primary", device: "edge-1", vdom: "root"}.key()
+	entry := fortiGateCategoryEntry{created: time.Now(), names: map[int]string{201: "Synthetic local"}}
+	app.webFilter.categories[key] = entry
+	check := func(device, vdom string) error {
+		_, err := app.CheckWebFilter(t.Context(), CheckWebFilterInput{Device: device, VDOM: vdom, Category: "Synthetic local"})
+		return err
+	}
+	if err := check("edge-1", "root"); err != nil {
+		t.Fatal(err)
+	}
+	for _, device := range []string{"", "edge-2"} {
+		if err := check(device, "root"); err == nil {
+			t.Errorf("category leaked to %q", device)
+		}
+	}
+	if err := check("edge-1", "blue"); err == nil {
+		t.Error("category leaked to blue")
+	}
+	entry.created = time.Now().Add(-2 * fortiGateCategoryTTL)
+	app.webFilter.categories[key] = entry
+	if err := check("edge-1", "root"); err == nil {
+		t.Error("used expired category")
+	}
+}
+
+func TestWebFilterInstallOnNarrowsDeviceWidePackage(t *testing.T) {
+	d := fortinet.Device{Name: "edge-1", Profile: "fmg-a", ADOM: "test-adom-primary", PackageTargets: []fortinet.PackageTarget{{Package: "shared"}}, GroupScopes: []fortinet.PackageMember{{Device: "sites", VDOM: "blue"}}}
+	cfg := &webFilterConfig{policies: map[string]map[string][]fortinet.FirewallPolicy{"policy": {"shared": {{WebFilterProfile: "web", Scope: []fortinet.PackageMember{{Device: "sites"}}}}}}}
+	usage := webFilterPolicyUsage(cfg, nil, inventory.Snapshot{Devices: []fortinet.Device{d}}, d.Profile, d.ADOM)
+	if len(usage["web"]) != 1 || strings.Join(usage["web"][0].Devices, ",") != "edge-1/blue" {
+		t.Fatalf("usage=%+v", usage)
 	}
 }

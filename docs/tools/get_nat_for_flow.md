@@ -1,8 +1,8 @@
 # `get_nat_for_flow`
 
-Find configured central SNAT, IP pool, and VIP objects that mention a flow.
+Find configured central SNAT, IP pool, and VIP candidates for a flow.
 
-**Evidence and freshness:** FortiManager ADOM object tables, using the object cache; reads the first 200 objects of each table.
+**Evidence and freshness:** FortiManager ADOM object tables, using cached pages of 200 objects up to 1,000 per table.
 
 ## Inputs
 
@@ -13,8 +13,8 @@ Find configured central SNAT, IP pool, and VIP objects that mention a flow.
 | `device` | string | Yes | Managed FortiGate name as shown in inventory_status |
 | `vdom` | string | No | VDOM; root when omitted |
 | `source_ip` | string | No | Source address of the flow, matched against central SNAT and IP pools when those objects carry an address |
-| `destination_ip` | string | No | Destination address, matched against VIP external addresses |
-| `port` | integer | No | Destination port, matched against VIP external ports when present |
+| `destination_ip` | string | No | Destination address, matched against central SNAT destinations and VIP external addresses |
+| `port` | integer | No | Destination port, 0 to omit or 1 to 65535 for central SNAT and VIP external ports |
 
 Required means required by the tool schema; conditional scope requirements are described below. Live MCP schemas are authoritative.
 
@@ -36,9 +36,13 @@ The identifiers and values below are fictional. Replace them with your verified 
 
 ## Behavior and limits
 
-Reads `firewall/central-snat-map`, `firewall/ippool`, and `firewall/vip`. A row is kept when it contains the source, destination, or port text. Matching is textual rather than a complete NAT-rule evaluation; indirect object references remain names.
+An empty dynamic mapping list leaves the base object usable. An omitted nonempty mapping or a referenced pool missing from the selected scope makes coverage incomplete. A matching central SNAT rule can still appear without its pool.
 
-The result includes `central_snat`, `ippool`, `vip`, and per-table `errors`. The first-200-object bound can omit relevant rows; use paged object reads to inspect additional configuration when needed.
+Supply literal IP addresses. The tool checks central SNAT source and destination fields against IPs, subnets, ranges and resolvable named addresses or groups. It includes pools referenced by matching rules and pools containing the supplied source IP. VIPs match external IPs or ranges. A supplied destination port narrows rules and VIPs with configured port constraints. Comments and unrelated numeric fields do not select rows. Omit all flow fields for a bounded table listing.
+
+Explicit object assignments must match the device or its group and VDOM. Objects without assignments are ADOM-wide candidates. The tool skips unresolved references and omitted dynamic mappings. It does not evaluate rule order, interfaces, protocols or installation state.
+
+Read `coverage` for the scanned, matched and unresolved counts for `central_snat`, `ippool` and `vip`. A full fifth page sets `truncated` because more objects may exist. Unresolved data, truncation or a read failure makes `complete` false. Earlier matches survive page errors. Inspect `errors` and use `list_policy_objects` for further pages or per-device mappings.
 
 These are candidate mappings, not the address or port written on the wire. Verify translation with a session or traffic log before changing downstream routing, policy, or log queries. Do not select a single translated address from a pool without evidence.
 

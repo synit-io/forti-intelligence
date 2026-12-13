@@ -10,6 +10,8 @@ import (
 	"time"
 )
 
+const analyzerYAML = "\nprofiles: [{name: faz, product: fortianalyzer, url: 'https://faz.invalid', api_key: test}]\n"
+
 func TestDefaultRefreshIntervalIsHourly(t *testing.T) {
 	cfg := Default()
 	if cfg.Server.RefreshInterval != "1h" || cfg.RefreshIntervalDuration() != time.Hour {
@@ -38,7 +40,7 @@ func TestAuditSyslogConfiguration(t *testing.T) {
 	} {
 		t.Run(tc.target+" "+tc.caFile, func(t *testing.T) {
 			contents := "server:\n  audit:\n    syslog:\n      target: \"" + tc.target + "\"\n      ca_file: \"" + tc.caFile + "\"\n"
-			if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+			if err := os.WriteFile(path, []byte(contents+analyzerYAML), 0600); err != nil {
 				t.Fatal(err)
 			}
 			cfg, err := Load(path)
@@ -83,7 +85,7 @@ func TestAuditSyslogSuppressHTTPStdout(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "audit.yaml")
 			contents := "server:\n  audit:\n    syslog: {" + tc.settings + "}\n"
-			if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+			if err := os.WriteFile(path, []byte(contents+analyzerYAML), 0600); err != nil {
 				t.Fatal(err)
 			}
 			cfg, err := Load(path)
@@ -130,7 +132,7 @@ func TestAuditSyslogIdentityConfiguration(t *testing.T) {
 			}
 			contents := fmt.Sprintf("server:\n%s  audit:\n    syslog:\n      target: %q\n      user_header: %q\n      system_id: %q\n",
 				trustedProxy, tc.target, tc.userHeader, tc.systemID)
-			if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+			if err := os.WriteFile(path, []byte(contents+analyzerYAML), 0600); err != nil {
 				t.Fatal(err)
 			}
 			cfg, err := Load(path)
@@ -305,7 +307,7 @@ func TestToolConfiguration(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.yaml")
-			if err := os.WriteFile(path, []byte(tc.yaml), 0600); err != nil {
+			if err := os.WriteFile(path, []byte(tc.yaml+analyzerYAML), 0600); err != nil {
 				t.Fatal(err)
 			}
 			cfg, err := Load(path)
@@ -362,6 +364,51 @@ func TestLoadRejectsReservedMCPPath(t *testing.T) {
 		}
 		if _, err := Load(file); err == nil || !strings.Contains(err.Error(), "conflicts") {
 			t.Fatalf("Load(mcp_path %s) error = %v, want a conflict error", path, err)
+		}
+	}
+}
+
+func TestRequireApplianceProfile(t *testing.T) {
+	cfg := Default()
+	if err := cfg.Validate(); err != ErrNoProfiles {
+		t.Fatalf("empty profiles: %v", err)
+	}
+	cfg.Profiles = []ProfileConfig{{Name: "faz", Product: ProductFortiAnalyzer, URL: "https://faz.invalid", APIKey: "test"}}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("analyzer alone: %v", err)
+	}
+}
+
+func TestLiteralMCPPath(t *testing.T) {
+	cfg := Default()
+	cfg.Profiles = []ProfileConfig{{Name: "faz", Product: ProductFortiAnalyzer, URL: "https://faz.invalid", APIKey: "test"}}
+	for _, path := range []string{"/", "/mcp/", "/mcp/{name}", "/bad{", "/mcp?x", "/a#x", "/a//b", "/a/../b", "/./mcp", "/x%2Fy", "/a b", "/x\\y", "/x\ny"} {
+		cfg.Server.MCPPath = path
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "mcp_path") {
+			t.Errorf("path %q: %v", path, err)
+		}
+	}
+	for _, path := range []string{"mcp", "/team-a/mcp.v2"} {
+		cfg.Server.MCPPath = path
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("path %q: %v", path, err)
+		}
+	}
+}
+
+func TestConfigSourcePrecedence(t *testing.T) {
+	dir := t.TempDir()
+	env, flag := filepath.Join(dir, "env.yaml"), filepath.Join(dir, "flag.yaml")
+	for _, path := range []string{env, flag} {
+		if err := os.WriteFile(path, []byte(analyzerYAML), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("FORTI_INTELLIGENCE_CONFIG", env)
+	for input, want := range map[string]string{"": env, flag: flag} {
+		cfg, err := Load(input)
+		if err != nil || cfg.SourcePath != want {
+			t.Errorf("Load(%q) source=%q error=%v", input, cfg.SourcePath, err)
 		}
 	}
 }

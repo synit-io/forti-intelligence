@@ -98,7 +98,15 @@ make build VERSION=3.0.0
 ./bin/forti-intelligence --version
 ```
 
-Edit the copied YAML and replace placeholder credentials before starting. Point your MCP client's stdio configuration at the built binary:
+Edit the copied YAML and replace placeholder credentials before starting. Validate it without contacting appliances.
+
+```sh
+./bin/forti-intelligence --check-config --config ./forti-intelligence.yaml
+```
+
+The CLI and MCP initialization report the same version. Unversioned builds report `dev`. Pass `VERSION=3.0.0` to Make or `--build-arg VERSION=3.0.0` to Docker for this release. Follow the [deployment acceptance checklist](docs/operations.md#deployment-acceptance-checklist) after connecting.
+
+Point your MCP client's stdio configuration at the built binary:
 
 ```json
 {
@@ -171,6 +179,8 @@ If upgrading from v1.2.0, all 29 tool names carry over. Two changes introduced i
 Policy lookup and traffic investigation now accept IPv4 and IPv6 ping without ports. Route tracing can follow another VDOM on the same firewall. For one destination IP, device and VDOM, `resolve_route` with `live: true` adds installed routes and reported equal-cost next hops. Session lookup sends supported filters to FortiOS and reports how many rows it checked locally. [Investigation examples](docs/use-cases.md) · [Session lookup](docs/tools/get_firewall_sessions.md)
 
 Traffic investigations use the known flow fields and flag log rows whose device or VDOM still needs verification. Analyzer device mapping and log receipt match names and serials. A missing search task can be resubmitted immediately with the returned `new_search` arguments. Raw appliance results preserve large integer IDs, timestamps and counters. [Traffic investigation](docs/tools/investigate_traffic.md) · [Log search](docs/tools/search_fortianalyzer_logs.md)
+
+For a current flow, [trace session translations, reverse routing and per-hop logs](docs/tools/investigate_traffic.md#trace-a-current-flow). Use [`resolve_route` with `live: true`](docs/tools/resolve_route.md#routing-instances-and-comparison) to compare configured and installed forwarding in a selected VRF.
 
 ## Documentation
 

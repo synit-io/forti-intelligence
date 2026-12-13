@@ -30,7 +30,7 @@ const (
 
 // ServerVersion is the MCP implementation version. The linker sets it with
 // -X github.com/synit-io/forti-intelligence/internal/mcpserver.ServerVersion.
-var ServerVersion = "0.1.0"
+var ServerVersion = "dev"
 
 type Server struct {
 	app        *service.Service
@@ -309,7 +309,7 @@ func narrowingAdvice(tool string) string {
 	case "search_fortianalyzer_logs":
 		return "Use next_action with a smaller limit at the SAME offset for omitted records. If essential scope exceeds the cap, narrow the original filter/time range; recover unknown task scope first."
 	case "investigate_traffic":
-		return "Request detail=compact, scope device/vdom and one destination address, omit include_logs, or use focused ownership, routing and policy tools."
+		return "Request detail=compact, scope device/vdom and one destination address, omit include_logs and per_hop_logs, or use focused ownership, routing and policy tools."
 	case "get_firewall_sessions":
 		return "Pass source_ip, destination_ip, policy_id, or a smaller count."
 	case "count_fortianalyzer_logs":
