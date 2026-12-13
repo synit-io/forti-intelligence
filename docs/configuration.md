@@ -1,6 +1,6 @@
 # Configuration and deployment
 
-Build and connect Forti Intelligence v3.0.0 to your Fortinet appliances. For changes affecting existing deployments, see the [upgrade guide](../README.md#upgrading-to-v300).
+Build and connect Forti Intelligence v4.0.0 to your Fortinet appliances. For changes affecting existing deployments, see the [upgrade guide](../README.md#upgrading-to-v400).
 
 ## Enable or disable MCP tools
 
@@ -51,7 +51,7 @@ To record the HTTP user, set `user_header` to the name of a dedicated identity h
 
 Because of that, the server only reads the header when the listener authenticates its callers: either `http_trusted_proxy: true` or a non-empty `http_bearer_token` must be configured. Without one of the two, startup fails. With a shared bearer token every token holder can still choose the name it records, so the header is only as trustworthy as that token; use the proxy setting when per-user identity matters.
 
-Both identity settings are optional and require a syslog target. Follow the [upgrade steps](../README.md#upgrading-to-v300) before starting v3.0.0 with an existing configuration.
+Both identity settings are optional and require a syslog target. Follow the [upgrade steps](../README.md#upgrading-to-v400) before starting v4.0.0 with an existing configuration.
 
 **Rollback.** Restore the configuration saved before upgrading. If reusing an edited copy, remove `system_id` and `user_header` for v2.2.0 or earlier. Also remove `suppress_http_stdout` for v2.1.0 or earlier. Older binaries reject unsupported keys even when their values are empty or false.
 
@@ -98,15 +98,14 @@ The host also uses DNS for destination hostnames. If you enable audit forwarding
 
 ## Configure
 
-For a new installation, use the v3.0.0 release with the corrected [example configuration](../config.example.yaml) from the current branch; do not copy the older example from the v3.0.0 tag. Edit its appliance URLs, profile names, permitted ADOMs, and FortiAnalyzer timezone. Remove the entire FortiAnalyzer profile if you only use FortiManager.
+For a new installation, copy the [example configuration](../config.example.yaml) from the v4.0.0 release checkout. Edit its appliance URLs, profile names, permitted ADOMs, and FortiAnalyzer timezone. Remove the entire FortiAnalyzer profile if you only use FortiManager.
 
-The loader rejects unknown keys and expands only references of the form `${ENV_VAR}`, **including ones in YAML comments**. Referenced variables must be present and nonempty. Remove unused references instead of commenting them out. See the [v3 migration guide](../README.md#upgrading-to-v300) for startup errors and rollback.
+The loader rejects unknown keys and expands only references of the form `${ENV_VAR}`, **including ones in YAML comments**. Referenced variables must be present and nonempty. Remove unused references instead of commenting them out. See the [v4 migration guide](../README.md#upgrading-to-v400) for startup errors and rollback.
 
 ```sh
-git clone --branch v3.0.0 https://github.com/synit-io/forti-intelligence.git
+git clone --branch v4.0.0 https://github.com/synit-io/forti-intelligence.git
 cd forti-intelligence
-git fetch origin main
-(umask 077; git show FETCH_HEAD:config.example.yaml > forti-intelligence.yaml)
+(umask 077; cat config.example.yaml > forti-intelligence.yaml)
 export FMG_USERNAME=api-readonly
 export FMG_PASSWORD='replace-with-your-FortiManager-password'
 # Only if you retain the FortiAnalyzer profile:
@@ -185,7 +184,7 @@ Inventory starts in the background. See [inventory freshness and diagnostics](op
 For a local MCP client, build the binary with the release version. The `VERSION` value sets both the CLI version and the version reported to MCP clients.
 
 ```sh
-make build VERSION=3.0.0
+make build VERSION=4.0.0
 ./bin/forti-intelligence --version
 ./bin/forti-intelligence --config "$PWD/forti-intelligence.yaml" --transport stdio
 ```
@@ -246,7 +245,7 @@ server:
 Set `server.listen_address` to `"0.0.0.0:8080"` for this container so the automatic health check uses the same address/port settings as the server. Provide the credentials for the profiles you kept. The command below publishes the authenticated service on host localhost only.
 
 ```sh
-docker pull synitio/forti-intelligence:3.0.0
+docker pull synitio/forti-intelligence:4.0.0
 docker run --rm \
   --user "$(id -u):$(id -g)" \
   --publish 127.0.0.1:8080:8080 \
@@ -254,14 +253,14 @@ docker run --rm \
   --env FMG_USERNAME --env FMG_PASSWORD \
   --env FAZ_USERNAME --env FAZ_PASSWORD \
   --env FORTI_MCP_HTTP_TOKEN \
-  synitio/forti-intelligence:3.0.0
+  synitio/forti-intelligence:4.0.0
 ```
 
 The image starts Streamable HTTP on `0.0.0.0:8080` and loads `/etc/forti-intelligence/config.yaml` by default. The image user is UID 65532. This example uses your non-root host UID/GID to read the owner-only configuration. Mount any private CA files at their YAML paths and make them readable by the container user.
 
 The image uses `--healthcheck=auto` to probe `/ready`. The probe reads the YAML listen address, so keep its port aligned with the running server's port. If you override the container command, set the same address in YAML and supply the configuration path through `FORTI_INTELLIGENCE_CONFIG`. Auto mode sends the token resolved from the YAML. When running it directly, pass the same `--config` and `--listen` values used by the server. An explicit probe URL uses only `FORTI_MCP_HTTP_TOKEN` and redirects fail the probe. Include the bearer token in manual requests to `/healthz`, `/ready`, and `/metrics` when authentication is enabled.
 
-To build locally from the release checkout, run `docker build --build-arg VERSION=3.0.0 -t forti-intelligence:local .` and use `forti-intelligence:local` in the run command. The build context excludes local configurations, environment files, private keys/certificates, logs, and the ignored local `testdata/` capture directory. The image includes the project license and dependency notices at `/usr/share/doc/forti-intelligence/`.
+To build locally from the release checkout, run `docker build --build-arg VERSION=4.0.0 -t forti-intelligence:local .` and use `forti-intelligence:local` in the run command. The build context excludes local configurations, environment files, private keys/certificates, logs, and the ignored local `testdata/` capture directory. The image includes the project license and dependency notices at `/usr/share/doc/forti-intelligence/`.
 
 ## Deployment security
 

@@ -1,6 +1,6 @@
 # Forti Intelligence MCP server
 
-Understand why a connection fails, which firewall handles it, and what evidence supports the answer. Forti Intelligence v3.0.0 connects an MCP-compatible assistant to your FortiManager and optional FortiAnalyzer so you can investigate Fortinet networks in plain language.
+Understand why a connection fails, which firewall handles it, and what evidence supports the answer. Forti Intelligence v4.0.0 connects an MCP-compatible assistant to your FortiManager and optional FortiAnalyzer so you can investigate Fortinet networks in plain language.
 
 The server brings inventory, routing, policies, inspection profiles, current firewall state, and logs into one investigation. It helps the assistant follow traffic across managed firewalls, compare configuration with observed events, and explain the next useful check with the device and policy identifiers an administrator needs.
 
@@ -82,19 +82,18 @@ For the source build below, use Make and Go 1.27.4 or newer. CI and the release 
 
 Copy [config.example.yaml](config.example.yaml) to a private local configuration. Set the appliance URLs and allowed ADOMs, then supply its credential variables through your shell, MCP client, or deployment secret store. A `.env` file is not loaded automatically. If using FortiAnalyzer, set its profile `timezone`; remove that profile for FortiManager-only use.
 
-For a new installation, clone the release below and download the corrected example from the current branch. The v3.0.0 tag still contains an older example whose commented credentials are expanded. For an existing deployment, keep your configuration and follow the [upgrade steps](#upgrading-to-v300).
+For a new installation, use the example included in the release checkout. For an existing deployment, keep your configuration and follow the [upgrade steps](#upgrading-to-v400).
 
 ```sh
-git clone --branch v3.0.0 https://github.com/synit-io/forti-intelligence.git
+git clone --branch v4.0.0 https://github.com/synit-io/forti-intelligence.git
 cd forti-intelligence
-git fetch origin main
-(umask 077; git show FETCH_HEAD:config.example.yaml > forti-intelligence.yaml)
+(umask 077; cat config.example.yaml > forti-intelligence.yaml)
 export FMG_USERNAME=api-readonly
 export FMG_PASSWORD='replace-with-your-FortiManager-password'
 # Only if you retain the FortiAnalyzer profile:
 export FAZ_USERNAME=api-readonly
 export FAZ_PASSWORD='replace-with-your-FortiAnalyzer-password'
-make build VERSION=3.0.0
+make build VERSION=4.0.0
 ./bin/forti-intelligence --version
 ```
 
@@ -104,7 +103,7 @@ Edit the copied YAML and replace placeholder credentials before starting. Valida
 ./bin/forti-intelligence --check-config --config ./forti-intelligence.yaml
 ```
 
-The CLI and MCP initialization report the same version. Unversioned builds report `dev`. Pass `VERSION=3.0.0` to Make or `--build-arg VERSION=3.0.0` to Docker for this release. Follow the [deployment acceptance checklist](docs/operations.md#deployment-acceptance-checklist) after connecting.
+The CLI and MCP initialization report the same version. Unversioned builds report `dev`. Pass `VERSION=4.0.0` to Make or `--build-arg VERSION=4.0.0` to Docker for this release. Follow the [deployment acceptance checklist](docs/operations.md#deployment-acceptance-checklist) after connecting.
 
 Point your MCP client's stdio configuration at the built binary:
 
@@ -128,7 +127,17 @@ If the client starts with a clean environment, add the credential variables to i
 
 For multiple appliance profiles, permissions, private CAs, Streamable HTTP, bearer authentication, and Docker, follow the [configuration and deployment guide](docs/configuration.md). For freshness, caching, partial reads, or slow requests, see [operations and diagnostics](docs/operations.md). Restrict MCP access to intended users and review your client's model-provider data-sharing settings before sending sensitive inventory, identities, or logs.
 
-The `synitio/forti-intelligence:3.0.0` image supports Linux on AMD64 and ARM64. [Run with Docker](docs/configuration.md#run-with-docker)
+For Linux on AMD64 or ARM64, use `synitio/forti-intelligence:4.0.0` once published. [Run with Docker](docs/configuration.md#run-with-docker)
+
+## Upgrading to v4.0.0
+
+Save your current binary or image reference and configuration for rollback. If you are upgrading from v2, review the [v3 migration steps](#upgrading-to-v300) first.
+
+1. Configure at least one appliance profile. FortiAnalyzer-only deployments remain supported. Set `server.mcp_path` to a literal endpoint such as `/mcp`. Remove wildcards, escaped characters, dot segments and trailing or repeated slashes.
+2. Run the new binary with [`--check-config`](docs/configuration.md#validate-before-startup) using the production configuration, environment and transport settings. This checks startup options offline. Verify connectivity and permissions with the [deployment checklist](docs/operations.md#deployment-acceptance-checklist).
+3. Review clients that depend on inferred scope. Supply `vrf` for ambiguous routing instances. Treat unverified package assignments as inconclusive and check analyzer identity warnings before attributing logs to a device. See [traffic investigation](docs/tools/investigate_traffic.md) for the optional trace settings.
+
+To roll back, restore the previous binary or image and its saved configuration together. Remove v4-only tool arguments from client requests.
 
 ## Upgrading to v3.0.0
 
@@ -210,8 +219,8 @@ Run the project checks before submitting code changes:
 ```sh
 go test -race ./...
 go vet ./...
-make build VERSION=3.0.0
-docker build --build-arg VERSION=3.0.0 -t forti-intelligence:local .
+make build VERSION=4.0.0
+docker build --build-arg VERSION=4.0.0 -t forti-intelligence:local .
 ```
 
 ## License
