@@ -96,6 +96,42 @@ Uncached current device reads and URL rating therefore still depend on a reachab
 
 The host also uses DNS for destination hostnames. If you enable audit forwarding, the host needs outbound access to the configured syslog collector. Model-provider connectivity and data handling belong to your MCP client, outside the appliance connections described here. See the tool pages for cache freshness, supported resources, and partial-read behavior.
 
+## Create API accounts
+
+Start with one FortiManager account per profile for inventory and stored configuration. FortiAnalyzer and a separate URL rating account are optional. **JSON API Access** (`rpc-permit`) controls which API operations the account can request. The **administrator profile** controls which resources it can access. Keep unrelated profile permissions at **None**.
+
+### Set up the FortiManager account
+
+1. Under **System Settings > Admin > Admin Profiles**, create a custom profile with the read permissions below.
+2. Under **System Settings > Admin > Administrators**, create a **REST API Admin** for API key authentication or a regular administrator for username and password authentication. Assign the custom profile and set **JSON API Access** to **Read**.
+3. Assign only the administrative domains (ADOMs) the deployment needs. Restrict **Trusted Hosts** to the MCP server's source IP as seen by the appliance. Keep automatic registration disabled if offered.
+4. For a REST API Admin, generate the key and save it in your deployment secret store. In the [MCP profile](#fortimanager-and-fortianalyzer-profiles), replace the example `username` and `password` fields with `api_key: "${FMG_API_KEY}"` and supply that environment variable. For session login, keep the username and password fields.
+
+| FortiManager profile permission | Setting | When needed |
+| --- | --- | --- |
+| Device Manager | Read | Device inventory, interfaces, zones and stored device configuration |
+| Policy & Objects, including Policy Packages & Objects (`adom-policy-packages`) | Read | Package inventory, policies and objects |
+| System Settings (`system-setting`) and Administrative Domain (`adom-switch`) | Read | Automatic ADOM discovery via `/dvmdb/adom` |
+
+An explicit `adoms` allowlist skips discovery. Verify inventory with that scope before granting discovery permissions. The account still needs access to devices and packages in each listed ADOM.
+
+See Fortinet's [API administrator guide](https://docs.fortinet.com/document/fortimanager/8.0.0/administration-guide/797124) and [profile settings](https://docs.fortinet.com/document/fortimanager/7.6.0/cli-reference/845251/admin). Labels and minimum permissions can vary by release.
+
+### Optional features and permissions
+
+| Feature | Account and permissions | What to verify on your appliances |
+| --- | --- | --- |
+| Live FortiGate reads | Start with the primary FortiManager account and JSON API **Read**. | Test `get_fortigate_settings` with `resource: interfaces` on an authorized device. Database reads do not establish permission to execute `/sys/proxy/json`. Verify each required live resource before widening access. |
+| [FortiGuard URL rating](tools/rate_url.md#behavior-and-limits) | Prefer a separate FortiManager account with JSON API **Read-Write**, a read-only profile and access only to the rating device's ADOM. Set `rating.api_key` or `rating.username` and `rating.password`. | FortiOS 7.4 requires a proxied POST. Run `rate_url` with an approved test URL and confirm a category is returned. |
+| FortiAnalyzer status and device mapping | Create a [FortiAnalyzer API administrator](https://docs.fortinet.com/document/fortianalyzer/7.6.6/administration-guide/797124/creating-administrators-for-the-fortianalyzer-api) with its own credentials, trusted hosts and ADOM assignments. Start with JSON API **Read** and **Read** for System Settings, Administrative Domain and Device Manager. | Verify `fortianalyzer_status` and `map_analyzer_device`. These profile settings are a starting point. The exact minimum depends on the release and resources used. |
+| [Log searches and counts](tools/search_fortianalyzer_logs.md#behavior-and-limits) | Add **Read** for Log View/FortiView (`log-viewer`) to the analyzer profile. Search task creation (`add`) may require JSON API **Read-Write**. Keep the profile itself read-only. | Run `search_fortianalyzer_logs` around a known event. If task creation is denied, check ADOM and Log View access before increasing JSON API access. A successful status check does not test task creation. |
+
+### Verify account access
+
+`--check-config` runs offline. After startup, follow the [deployment acceptance checklist](operations.md#deployment-acceptance-checklist). Confirm a successful refresh in `inventory_status` and check a known policy with `list_firewall_policies`. Test the optional features you use, including those called through `investigate_traffic`.
+
+For persistent `code -11: No permission for the resource` errors, use the profile and stage in the server error log to identify the denied request. Check the account's ADOM assignment, administrator profile and JSON API access for that operation.
+
 ## Configure
 
 For a new installation, copy the [example configuration](../config.example.yaml) from the v4.0.0 release checkout. Edit its appliance URLs, profile names, permitted ADOMs, and FortiAnalyzer timezone. Remove the entire FortiAnalyzer profile if you only use FortiManager.
@@ -174,8 +210,6 @@ profiles:
 Set `timezone` (IANA name such as `Europe/Berlin`) on FortiAnalyzer profiles. FortiAnalyzer interprets Log View time ranges as wall-clock values in its own or the ADOM time zone; with `timezone` set, RFC3339 inputs with any offset are converted before they are sent. Without it the caller's wall clock is sent unchanged and every search result carries a warning.
 
 Use either `username` + `password` or `api_key` for each profile. An API key is sufficient by itself; do not add a username or password unless you intentionally want session-based authentication. Username/password uses JSON-RPC session login/logout. API-key profiles send `Authorization: Bearer` and never put the key in the request URL. Profile URLs must use HTTPS; `allow_insecure_http: true` is available only for controlled HTTP test/lab endpoints. `insecure_skip_verify` is available for lab certificates; use `ca_file` for a trusted private CA in production. Optional static headers can be supplied with `headers:`.
-
-For unrestricted FortiManager inventory, the REST API administrator's assigned profile must be allowed to read the inventory resource `/dvmdb/adom`, not only policy objects inside individual ADOMs. With an explicit `adoms` allowlist, `/dvmdb/adom` discovery is skipped, but the administrator still needs read permission for the configured ADOM device/package/interface resources. At minimum, verify JSON API Access is `Read`, the profile has `System Settings` (`system-setting`) and `Administrative Domain` (`adom-switch`) set to `Read`, and the administrator is assigned to every intended ADOM. For the later device/package stages, also grant the corresponding read-only Device Manager and Policy Packages & Objects permissions. A `code -11: No permission for the resource` response means the appliance rejected that effective permission scope; the server records the appliance code/message and the profile/stage in its error log.
 
 Inventory starts in the background. See [inventory freshness and diagnostics](operations.md#inventory-freshness-and-scope) before interpreting an incomplete first snapshot.
 
