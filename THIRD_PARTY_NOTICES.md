@@ -40,7 +40,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-## github.com/google/jsonschema-go v0.4.3
+## github.com/google/jsonschema-go v0.4.4
 
 ### LICENSE
 
@@ -68,7 +68,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## github.com/modelcontextprotocol/go-sdk v1.9.0
+## github.com/modelcontextprotocol/go-sdk v1.9.1
 
 ### LICENSE
 

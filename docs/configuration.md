@@ -57,14 +57,14 @@ Both identity settings are optional and require a syslog target. Follow the [upg
 
 ## Requirements
 
-- Go 1.27.4 or newer and Make for the source build below, or Docker to build and run the container
+- Go 1.27.5 or newer and Make for the source build below, or Docker to build and run the container
 - An MCP client supporting stdio or Streamable HTTP
 - FortiManager 7.4.x or newer with JSON API access to the administrative domains (ADOMs) used for inventory and FortiGate investigations
 - FortiAnalyzer 7.x or newer with JSON API access enabled for analyzer status and log workflows (optional for FortiManager-only use)
 - A least-privilege JSON API administrator per appliance/profile
 - HTTPS access from the MCP host to the configured FortiManager and optional FortiAnalyzer profiles, and DNS access for hostname lookups
 
-The official MCP Go SDK is pinned to v1.9.0, which supports MCP protocol `2026-07-28` and older negotiated versions.
+The official MCP Go SDK is pinned to v1.9.1, which supports MCP protocol `2026-07-28` and older negotiated versions.
 
 Dependency maintenance is configured in [`.github/dependabot.yml`](../.github/dependabot.yml). Dependabot checks daily for Go module updates (including indirect dependencies), Docker image updates, and GitHub Actions updates, including major releases. Keep dependency pins on stable releases: Dependabot excludes prereleases when the current version is stable. Review update pull requests and their CI results before merging.
 
