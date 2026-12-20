@@ -21,9 +21,20 @@ Use a separate output directory for each revision you compare. The script writes
 | `logs-*.json` | Check empty, unfinished, and complete pages, plus recovery when a result exceeds the size limit. |
 | `measurements.txt` | Test results and byte counts for the serialized catalog, instructions, and results. For overflow, compare the attempted and returned sizes. |
 
+## Example: denied HTTPS flow
+
+The synthetic deny fixture investigates TCP/443 from `10.0.0.42` to `203.0.113.50`. The output below summarizes the fixture; it is not raw JSON or a capture from a live firewall.
+
+```text
+Configured policy: deny (policy 1)
+Return path:       not checked
+```
+
+Open `investigation-deny-full.json` and `investigation-deny-compact.json` from the output directory to compare the matching decision, route and coverage. The compact view preserves the policy decision without claiming a packet was observed or that the untested return path works. For a separate, illustrated two-firewall example, see the [investigation walkthrough](use-cases.md#example-path-and-answer).
+
 ## Implementation status
 
-| Area | Available in v4.0.0 |
+| Area | Current behavior |
 | --- | --- |
 | Tool discovery | The server advertises 29 tools by default. Disabling a tool removes it from discovery and rejects direct calls. The fixture script measures the default catalog in both rating configurations. |
 | Investigation results | Full detail is the default. The compact view removes duplicate evidence and raw live lookup data. Fixtures compare policy decisions, unknown source ports, multiple destinations, and partial reads across both views. |
