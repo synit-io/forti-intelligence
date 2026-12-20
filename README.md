@@ -12,8 +12,8 @@ Forti Intelligence is open source, self-hosted, and read-only at the tool bounda
 [🐳 Docker Hub](https://hub.docker.com/r/synitio/forti-intelligence) ·
 [📖 Documentation](docs/operations.md) ·
 [⚖️ License](LICENSE) ·
-[👥 Discord Community](https://www.synit.io/discord)
-
+[👥 Discord Community](https://www.synit.io/discord) ·
+[![Forti Intelligence MCP on mcprush](https://mcprush.com/badge/forti-intelligence-mcp/score.svg?theme=light)](https://mcprush.com/to/forti-intelligence-mcp?ref=badge)
 ---
 
 ## One MCP endpoint for multiple FortiGates
