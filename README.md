@@ -16,6 +16,36 @@ Forti Intelligence is open source, self-hosted, and read-only at the tool bounda
 [![Forti Intelligence MCP on mcprush](https://mcprush.com/badge/forti-intelligence-mcp/score.svg?theme=light)](https://mcprush.com/to/forti-intelligence-mcp?ref=badge)
 ---
 
+## Try a diagnosis without hardware
+
+> **Why can’t `10.0.0.42` reach `203.0.113.50` over TCP/443?**
+>
+> On the synthetic firewall `fgt/root`, policy 1 denies the flow from `lan` to `wan`. That makes it the likely cause. There is no live lookup or traffic log to confirm an actual block. The return path is unchecked.
+
+From a checkout containing `examples/demo`, run this command with Go 1.27.5 to see the policy decision without credentials or a model.
+
+```sh
+go test -v -count=1 ./examples/demo -run '^TestDemo$'
+```
+
+[Connect your MCP client](examples/demo/README.md) · [Read the recorded conversation](examples/demo/README.md#recorded-investigation)
+
+## Permissions and data flow
+
+```mermaid
+flowchart LR
+    A[Administrator] --> C[MCP client]
+    C <--> L[Selected model]
+    C <--> I[Forti Intelligence]
+    I <--> M[FortiManager]
+    M <--> G[Managed FortiGates]
+    I <--> F[Optional FortiAnalyzer]
+```
+
+The server authenticates to appliances. A local stdio client may supply credentials through its environment. A remote HTTP client only needs access to the MCP endpoint. The MCP client receives tool results and may send identifiers, topology and raw log records to its model provider. Review client settings before connecting. Local audit records omit arguments and results.
+
+Use [scoped accounts](docs/configuration.md#create-api-accounts) and [tool controls](docs/configuration.md#enable-or-disable-mcp-tools). Combined investigations can still search logs or rate URLs when the corresponding standalone tools are disabled. Log searches create analyzer tasks and URL rating can require a POST. Neither changes firewall configuration.
+
 ## One MCP endpoint for multiple FortiGates
 
 The MCP host connects to FortiManager and, optionally, FortiAnalyzer over their JSON-RPC APIs. FortiManager supplies the managed-device inventory and stored configuration; FortiAnalyzer supplies recorded traffic and security events. The assistant can investigate multiple FortiGates, VDOMs, ADOMs, and manager profiles through one Forti Intelligence endpoint, without configuring a separate MCP connection or credentials for each FortiGate.
@@ -137,6 +167,8 @@ Use `audit_id` to find matching tool diagnostics. Set `server.audit.syslog.targe
 
 ## Documentation
 
+- [Editable handoff](docs/handoff.md) for Markdown and JSON incident reports.
+- [Prometheus alerts](examples/monitoring/README.md) for inventory freshness, scrape failures and unavailable devices.
 - [Visual investigation guide](docs/use-cases.md) for traffic, website, and MCP audit examples.
 - [Tool reference](docs/tools/README.md): inputs, examples, behavior, freshness, and limits for all 29 tools. You can [enable or disable individual tools](docs/configuration.md#enable-or-disable-mcp-tools).
 - [Configuration and deployment](docs/configuration.md): appliance requirements, permissions, profiles, and client connections.

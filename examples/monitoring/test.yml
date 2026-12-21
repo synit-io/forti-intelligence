@@ -1,0 +1,49 @@
+rule_files: [rules.yml]
+evaluation_interval: 1m
+tests:
+  # Age, refresh errors, readiness and stale profiles each get six minutes
+  # with a healthy minute between them. The stale-profile gauge then disappears.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="forti-intelligence",instance="demo"}'
+        values: '1x42'
+      - series: 'forti_intelligence_inventory_ready{job="forti-intelligence",instance="demo"}'
+        values: '1x19 0x5 1x16'
+      - series: 'forti_intelligence_inventory_age_seconds{job="forti-intelligence",instance="demo"}'
+        values: '60x5 7300x5 60x30'
+      - series: 'forti_intelligence_refresh_errors{job="forti-intelligence",instance="demo"}'
+        values: '0x12 1x5 0x23'
+      - series: 'forti_intelligence_stale_profiles{job="forti-intelligence",instance="demo"}'
+        values: '0x26 1x5 0x1 stale'
+      - series: 'forti_intelligence_unavailable_devices{job="forti-intelligence",instance="demo"}'
+        values: '0x12 1x5 0x23'
+    alert_rule_test:
+      - {eval_time: 5m, alertname: FortiInventoryMissing, exp_alerts: []}
+      - {eval_time: 5m, alertname: FortiInventoryStale, exp_alerts: []}
+      - {eval_time: 5m, alertname: FortiDeviceUnavailable, exp_alerts: []}
+      - eval_time: 11m
+        alertname: FortiInventoryStale
+        exp_alerts: &demo
+          - exp_labels: {job: forti-intelligence, instance: demo}
+      - {eval_time: 12m, alertname: FortiInventoryStale, exp_alerts: []}
+      - {eval_time: 17m, alertname: FortiInventoryStale, exp_alerts: []}
+      - {eval_time: 18m, alertname: FortiInventoryStale, exp_alerts: *demo}
+      - {eval_time: 18m, alertname: FortiDeviceUnavailable, exp_alerts: *demo}
+      - {eval_time: 19m, alertname: FortiInventoryStale, exp_alerts: []}
+      - {eval_time: 25m, alertname: FortiInventoryStale, exp_alerts: *demo}
+      - {eval_time: 26m, alertname: FortiInventoryStale, exp_alerts: []}
+      - {eval_time: 32m, alertname: FortiInventoryStale, exp_alerts: *demo}
+      - {eval_time: 33m, alertname: FortiInventoryStale, exp_alerts: []}
+      - {eval_time: 40m, alertname: FortiInventoryMissing, exp_alerts: *demo}
+  # A failed scrape and a missing job have different alert labels.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="forti-intelligence",instance="demo"}'
+        values: '0x5 stale'
+    alert_rule_test:
+      - {eval_time: 4m, alertname: FortiInventoryMissing, exp_alerts: []}
+      - {eval_time: 5m, alertname: FortiInventoryMissing, exp_alerts: *demo}
+      - eval_time: 11m
+        alertname: FortiInventoryMissing
+        exp_alerts:
+          - exp_labels: {job: forti-intelligence}

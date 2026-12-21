@@ -1,0 +1,20 @@
+groups:
+  - name: forti-intelligence
+    rules:
+      - alert: FortiInventoryMissing
+        expr: |
+          absent(up{job="forti-intelligence"})
+          or (up{job="forti-intelligence"} == 0)
+          or (up{job="forti-intelligence"} unless on(job, instance)
+            (count by(job, instance) ({job="forti-intelligence", __name__=~"forti_intelligence_(inventory_ready|inventory_age_seconds|refresh_errors|stale_profiles|unavailable_devices)"}) == 5))
+        for: 5m
+      - alert: FortiInventoryStale
+        expr: |
+          forti_intelligence_inventory_ready{job="forti-intelligence"} == 0
+          or forti_intelligence_inventory_age_seconds{job="forti-intelligence"} > 7200
+          or forti_intelligence_refresh_errors{job="forti-intelligence"} > 0
+          or forti_intelligence_stale_profiles{job="forti-intelligence"} > 0
+        for: 5m
+      - alert: FortiDeviceUnavailable
+        expr: forti_intelligence_unavailable_devices{job="forti-intelligence"} > 0
+        for: 5m
