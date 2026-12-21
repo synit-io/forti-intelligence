@@ -134,12 +134,12 @@ For persistent `code -11: No permission for the resource` errors, use the profil
 
 ## Configure
 
-For a new installation, copy the [example configuration](../config.example.yaml) from the v4.0.1 release checkout. Edit its appliance URLs, profile names, permitted ADOMs, and FortiAnalyzer timezone. Remove unused profiles and their environment references. For FortiAnalyzer alone, keep only the analyzer profile and set only its credential variables.
+For a new installation, copy the [example configuration](../config.example.yaml) from the v4.1.0 release checkout. Edit its appliance URLs, profile names, permitted ADOMs, and FortiAnalyzer timezone. Remove unused profiles and their environment references. For FortiAnalyzer alone, keep only the analyzer profile and set only its credential variables.
 
 The loader rejects unknown keys and expands only references of the form `${ENV_VAR}`, **including ones in YAML comments**. Referenced variables must be present and nonempty. Remove unused references instead of commenting them out.
 
 ```sh
-git clone --branch v4.0.1 https://github.com/synit-io/forti-intelligence.git
+git clone --branch v4.1.0 https://github.com/synit-io/forti-intelligence.git
 cd forti-intelligence
 (umask 077; cat config.example.yaml > forti-intelligence.yaml)
 export FMG_USERNAME=api-readonly
@@ -158,7 +158,7 @@ Shared YAML settings can be defined under a top-level `defaults` anchor. Use a Y
 Build from the release checkout. Validate with the same configuration, transport and listen address you plan to use.
 
 ```sh
-make build VERSION=4.0.1
+make build VERSION=4.1.0
 ./bin/forti-intelligence --check-config --config ./forti-intelligence.yaml --transport http --listen 127.0.0.1:8080
 ```
 
@@ -287,7 +287,7 @@ server:
 Set `server.listen_address` to `"0.0.0.0:8080"` for this container so the automatic health check uses the same address/port settings as the server. Provide the credentials for the profiles you kept. The command below publishes the authenticated service on host localhost only.
 
 ```sh
-docker pull synitio/forti-intelligence:4.0.1
+docker pull synitio/forti-intelligence:4.1.0
 docker run --rm \
   --user "$(id -u):$(id -g)" \
   --publish 127.0.0.1:8080:8080 \
@@ -295,14 +295,14 @@ docker run --rm \
   --env FMG_USERNAME --env FMG_PASSWORD \
   --env FAZ_USERNAME --env FAZ_PASSWORD \
   --env FORTI_MCP_HTTP_TOKEN \
-  synitio/forti-intelligence:4.0.1
+  synitio/forti-intelligence:4.1.0
 ```
 
 The image starts Streamable HTTP on `0.0.0.0:8080` and loads `/etc/forti-intelligence/config.yaml` by default. The image user is UID 65532. This example uses your non-root host UID/GID to read the owner-only configuration. Mount any private CA files at their YAML paths and make them readable by the container user.
 
 The image uses `--healthcheck=auto` to probe `/ready`. The probe reads the YAML listen address, so keep its port aligned with the running server's port. If you override the container command, set the same address in YAML and supply the configuration path through `FORTI_INTELLIGENCE_CONFIG`. Auto mode sends the token resolved from the YAML. When running it directly, pass the same `--config` and `--listen` values used by the server. An explicit probe URL uses only `FORTI_MCP_HTTP_TOKEN` and redirects fail the probe. Include the bearer token in manual requests to `/healthz`, `/ready`, and `/metrics` when authentication is enabled.
 
-To build locally from the release checkout, run `docker build --build-arg VERSION=4.0.1 -t forti-intelligence:local .` and use `forti-intelligence:local` in the run command. The build context excludes local configurations, environment files, private keys/certificates, logs, and the ignored local `testdata/` capture directory. The image includes the project license and dependency notices at `/usr/share/doc/forti-intelligence/`.
+To build locally from the release checkout, run `docker build --build-arg VERSION=4.1.0 -t forti-intelligence:local .` and use `forti-intelligence:local` in the run command. The build context excludes local configurations, environment files, private keys/certificates, logs, and the ignored local `testdata/` capture directory. The image includes the project license and dependency notices at `/usr/share/doc/forti-intelligence/`.
 
 ## Deployment security
 

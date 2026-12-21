@@ -115,7 +115,7 @@ For the source build below, use Make and Go 1.27.5 or newer. CI and the release 
 Use [config.example.yaml](config.example.yaml) from the release you install. The commands below create a private copy for a new installation. Set the appliance URLs and allowed ADOMs, then supply its credential variables through your shell, MCP client, or deployment secret store. A `.env` file is not loaded automatically. If using FortiAnalyzer, set its profile `timezone`; remove that profile for FortiManager-only use.
 
 ```sh
-git clone --branch v4.0.1 https://github.com/synit-io/forti-intelligence.git
+git clone --branch v4.1.0 https://github.com/synit-io/forti-intelligence.git
 cd forti-intelligence
 (umask 077; cat config.example.yaml > forti-intelligence.yaml)
 export FMG_USERNAME=api-readonly
@@ -123,7 +123,7 @@ export FMG_PASSWORD='replace-with-your-FortiManager-password'
 # Only if you retain the FortiAnalyzer profile:
 export FAZ_USERNAME=api-readonly
 export FAZ_PASSWORD='replace-with-your-FortiAnalyzer-password'
-make build VERSION=4.0.1
+make build VERSION=4.1.0
 ./bin/forti-intelligence --version
 ```
 
@@ -133,7 +133,7 @@ Edit the copied YAML and replace placeholder credentials before starting. Valida
 ./bin/forti-intelligence --check-config --config ./forti-intelligence.yaml
 ```
 
-The CLI and MCP initialization report the same version. Unversioned builds report `dev`. Pass `VERSION=4.0.1` to Make or `--build-arg VERSION=4.0.1` to Docker for this release. Follow the [deployment acceptance checklist](docs/operations.md#deployment-acceptance-checklist) after connecting.
+The CLI and MCP initialization report the same version. Unversioned builds report `dev`. Pass `VERSION=4.1.0` to Make or `--build-arg VERSION=4.1.0` to Docker for this release. Follow the [deployment acceptance checklist](docs/operations.md#deployment-acceptance-checklist) after connecting.
 
 Point your MCP client's stdio configuration at the built binary:
 
@@ -157,7 +157,7 @@ If the client starts with a clean environment, add the credential variables to i
 
 For multiple appliance profiles, permissions, private CAs, Streamable HTTP, bearer authentication, and Docker, follow the [configuration and deployment guide](docs/configuration.md). For freshness, caching, partial reads, or slow requests, see [operations and diagnostics](docs/operations.md). Restrict MCP access to intended users and review your client's model-provider data-sharing settings before sending sensitive inventory, identities, or logs.
 
-For Linux on AMD64 or ARM64, use `synitio/forti-intelligence:4.0.1` from Docker Hub. [Run with Docker](docs/configuration.md#run-with-docker)
+For Linux on AMD64 or ARM64, use `synitio/forti-intelligence:4.1.0` from Docker Hub. [Run with Docker](docs/configuration.md#run-with-docker)
 
 ## MCP audit log
 

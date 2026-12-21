@@ -2,10 +2,10 @@
 
 The demo runs the Forti Intelligence MCP server over stdio with a single in-memory FortiManager. It reads no deployment configuration, needs no appliance credentials and opens no network listener.
 
-Use Go 1.27.5 and a checkout containing `examples/demo`. The v4.0.1 release used in the production setup predates this example. For a fresh checkout, clone the main branch. Skip the first two commands if you already have this directory in your checkout.
+Use Go 1.27.5. If you are already in the root of a v4.1.0 checkout, skip the first two commands.
 
 ```sh
-git clone --branch main https://github.com/synit-io/forti-intelligence.git
+git clone --branch v4.1.0 https://github.com/synit-io/forti-intelligence.git
 cd forti-intelligence
 go build -o ./bin/forti-demo ./examples/demo
 go test -v -count=1 ./examples/demo -run '^TestDemo$'
