@@ -1,6 +1,6 @@
 # Configuration and deployment
 
-Build and connect Forti Intelligence to your Fortinet appliances. For changes affecting existing deployments, see the [upgrade guide](../README.md#upgrading-to-v400).
+Build and connect Forti Intelligence to your Fortinet appliances.
 
 ## Enable or disable MCP tools
 
@@ -51,7 +51,7 @@ To record the HTTP user, set `user_header` to the name of a dedicated identity h
 
 Because of that, the server only reads the header when the listener authenticates its callers: either `http_trusted_proxy: true` or a non-empty `http_bearer_token` must be configured. Without one of the two, startup fails. With a shared bearer token every token holder can still choose the name it records, so the header is only as trustworthy as that token; use the proxy setting when per-user identity matters.
 
-Both identity settings are optional and require a syslog target. Follow the [upgrade steps](../README.md#upgrading-to-v400) when migrating a pre-v4 configuration.
+Both identity settings are optional and require a syslog target.
 
 **Rollback.** Restore the configuration saved before upgrading. If reusing an edited copy, remove `system_id` and `user_header` for v2.2.0 or earlier. Also remove `suppress_http_stdout` for v2.1.0 or earlier. Older binaries reject unsupported keys even when their values are empty or false.
 
@@ -136,7 +136,7 @@ For persistent `code -11: No permission for the resource` errors, use the profil
 
 For a new installation, copy the [example configuration](../config.example.yaml) from the v4.0.1 release checkout. Edit its appliance URLs, profile names, permitted ADOMs, and FortiAnalyzer timezone. Remove the entire FortiAnalyzer profile if you only use FortiManager.
 
-The loader rejects unknown keys and expands only references of the form `${ENV_VAR}`, **including ones in YAML comments**. Referenced variables must be present and nonempty. Remove unused references instead of commenting them out. See the [v4 migration guide](../README.md#upgrading-to-v400) for startup errors and rollback.
+The loader rejects unknown keys and expands only references of the form `${ENV_VAR}`, **including ones in YAML comments**. Referenced variables must be present and nonempty. Remove unused references instead of commenting them out.
 
 ```sh
 git clone --branch v4.0.1 https://github.com/synit-io/forti-intelligence.git

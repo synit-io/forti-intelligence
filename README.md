@@ -82,9 +82,7 @@ The MCP does not install policies, edit configuration, execute scripts, or commi
 
 For the source build below, use Make and Go 1.27.5 or newer. CI and the release container build use Go 1.27.5. You can also run the container. You need an MCP client, network access to your appliances, and [least-privilege API accounts](docs/configuration.md#create-api-accounts). Core FortiManager reads target 7.4.x or newer. FortiAnalyzer 7.x or newer is optional for log workflows. Release-specific proxy resources and permissions still need verification on your appliances.
 
-Copy [config.example.yaml](config.example.yaml) to a private local configuration. Set the appliance URLs and allowed ADOMs, then supply its credential variables through your shell, MCP client, or deployment secret store. A `.env` file is not loaded automatically. If using FortiAnalyzer, set its profile `timezone`; remove that profile for FortiManager-only use.
-
-For a new installation, use the example included in the [v4.0.1 release](https://github.com/synit-io/forti-intelligence/releases/tag/v4.0.1). For an existing deployment, keep your configuration and follow the [upgrade steps](#upgrading-to-v400).
+Use [config.example.yaml](config.example.yaml) from the release you install. The commands below create a private copy for a new installation. Set the appliance URLs and allowed ADOMs, then supply its credential variables through your shell, MCP client, or deployment secret store. A `.env` file is not loaded automatically. If using FortiAnalyzer, set its profile `timezone`; remove that profile for FortiManager-only use.
 
 ```sh
 git clone --branch v4.0.1 https://github.com/synit-io/forti-intelligence.git
@@ -131,83 +129,16 @@ For multiple appliance profiles, permissions, private CAs, Streamable HTTP, bear
 
 For Linux on AMD64 or ARM64, use `synitio/forti-intelligence:4.0.1` from Docker Hub. [Run with Docker](docs/configuration.md#run-with-docker)
 
-## Upgrading to v4.0.0
-
-These v4 migration steps also apply when upgrading to v4.0.1 from an earlier major version.
-
-Save your current binary or image reference and configuration for rollback. If you are upgrading from v2, review the [v3 migration steps](#upgrading-to-v300) first.
-
-1. Configure at least one appliance profile. FortiAnalyzer-only deployments remain supported. Set `server.mcp_path` to a literal endpoint such as `/mcp`. Remove wildcards, escaped characters, dot segments and trailing or repeated slashes.
-2. Run the new binary with [`--check-config`](docs/configuration.md#validate-before-startup) using the production configuration, environment and transport settings. This checks startup options offline. Verify connectivity and permissions with the [deployment checklist](docs/operations.md#deployment-acceptance-checklist).
-3. Review clients that depend on inferred scope. Supply `vrf` for ambiguous routing instances. Treat unverified package assignments as inconclusive and check analyzer identity warnings before attributing logs to a device. See [traffic investigation](docs/tools/investigate_traffic.md) for the optional trace settings.
-
-To roll back, restore the previous binary or image and its saved configuration together. Remove v4-only tool arguments from client requests.
-
-## Upgrading to v3.0.0
-
-Before changing the image, save the working v2 configuration and record its image tag or digest. Migrate a **copy**; do not overwrite ADOM scopes, permissions, or private CA settings with the example. Use the [corrected example on main](https://github.com/synit-io/forti-intelligence/blob/main/config.example.yaml), not the file bundled at the v3.0.0 tag.
-
-| Startup symptom | What to change in the copied YAML or deployment |
-| --- | --- |
-| `environment variable … is unset or empty` | Supply each required variable in the **MCP process/container** environment, not just your shell or a Compose/Swarm interpolation file. v3 substitutes braced names before parsing YAML, **even in comments**. Delete unused references entirely (including commented HTTP, profile API, or rating keys from the tagged example). For an API-key-only profile, delete both `username` and `password` references. If unused, delete the whole FortiAnalyzer profile. |
-| A value uses the old `$NAME` syntax | Change a deliberate variable reference to `${NAME}`. v3 leaves bare dollar signs alone, so the old form is passed literally and can cause an appliance authentication error rather than a YAML error. Substituted values still have to be valid inside the YAML scalar; be careful with quotes, backslashes, or newlines. |
-| `field … not found` or `parse config` | Compare the named field and its indentation with the [configuration reference](docs/configuration.md). Correct a typo or remove an unsupported key; do not remove a working scope restriction. A top-level `defaults:` anchor is still accepted; merge it explicitly where needed, using valid keys. |
-| `server.audit.syslog.user_header requires …` | If you do not need per-user audit identity (including stdio), remove only `user_header`; keep the syslog target. Otherwise use a trusted proxy that authenticates requests and **overwrites** that header, with direct access blocked, or configure a bearer token. A shared token does not verify each user's identity. |
-| Non-loopback HTTP is rejected, or `mcp_path` conflicts with a built-in route | Use `/mcp` or another non-reserved path. For stdio/local HTTP, keep the default loopback listener. The Docker image binds inside the container to `0.0.0.0:8080`: publishing only on host localhost does not bypass the authentication check. Configure [HTTP authentication](docs/configuration.md#run-with-docker) rather than marking an untrusted proxy as trusted. |
-
-Start the pinned v3.0.0 binary or image in a separate test deployment using the same transport, config mount/path, and secret injection you will use in production. Check logs for `configuration loaded` and the expected profile/ADOM scopes. Configuration loading alone is not a connectivity test: for HTTP, require an authenticated `/ready` response of 200 with the expected inventory before switching traffic. For stdio, reconnect the client and verify `inventory_status`. If you use FortiAnalyzer, also run a scoped log count; FortiManager readiness does not verify analyzer access.
-
-- **Log search and count:** Pass the FortiAnalyzer `adom` explicitly unless the profile names exactly one allowed ADOM. This is a tool-call rule, not a startup error. Count data is returned directly under `count`, not in a JSON-RPC envelope.
-- **Scope and monitoring:** If the FortiManager allowlist omits `global`, web-filter lookups leave objects found only in that ADOM unresolved. Route clients should accept `local_gateway` as a path end. For collectors upgrading from v2.1.0, syslog also adds the service IP, optional identity fields, and a UTF-8 marker before the JSON body.
-- **Rollback:** Restore both the pinned previous binary/image and the original YAML/env wiring, then recheck inventory. Do not roll back using the edited v3 config.
-
-[Configuration and deployment](docs/configuration.md) · [Readiness and diagnostics](docs/operations.md)
-
-## Upgrading to v2.3.1
-
-Use your existing v2.3.0 configuration. If your syslog collector passes the raw message body to a JSON parser, configure it to remove the UTF-8 byte order mark (`EF BB BF`) when present. This lets the same parser read records from v2.3.1 and from v2.3.0 after a rollback. [Audit forwarding](docs/configuration.md#audit-forwarding)
-
-## Upgrading to v2.3.0
-
-1. Start v2.3.0 with your existing configuration. Forwarded audit records now carry the MCP service IP in the syslog `HOSTNAME` field.
-2. To group records across IP changes, set `server.audit.syslog.system_id`. To identify HTTP users, set `server.audit.syslog.user_header` to a header your authenticating proxy overwrites. Restart after adding either setting. [Audit forwarding](docs/configuration.md#audit-forwarding)
-
-**Rollback to v2.2.0.** Remove `system_id` and `user_header` from `server.audit.syslog` before starting v2.2.0. Its parser rejects either key even with an empty value.
-
-## Upgrading to v2.2.0
-
-1. Start the v2.2.0 binary or container with your existing v2.1.0 configuration.
-2. If you collect HTTP audit records through syslog and want to suppress the stdout copy, configure a valid `server.audit.syslog.target`, set `server.audit.syslog.suppress_http_stdout: true`, and restart. On a forwarding failure, the server writes the record and a warning to stderr. [Audit forwarding](docs/configuration.md#audit-forwarding)
-
-**Rollback to v2.1.0.** Remove `suppress_http_stdout` from the configuration before starting the old version. v2.1.0 rejects the key even when its value is `false`.
-
-## Upgrading to v2.1.0
-
-Existing v2.0.0 configurations and tool calls work without edits. Audit logging starts automatically on upgrade.
-
-### MCP audit log
+## MCP audit log
 
 Each action that reaches MCP dispatch produces one JSON record on completion. HTTP deployments write it to stdout. Local stdio clients receive protocol messages on stdout and audit records on stderr. The record includes the method, registered tool name when applicable, outcome, and duration. Arguments and results stay out of the audit record.
 
 Use `audit_id` to find matching tool diagnostics. Set `server.audit.syslog.target` to forward a copy to a collector. [Syslog configuration](docs/configuration.md#audit-forwarding) · [Audit fields and coverage](docs/operations.md#mcp-audit-records)
 
-## Upgrading to v2.0.0
-
-If upgrading from v1.2.0, all 29 tool names carry over. Two changes introduced in v2.0.0 affect existing calls.
-
-- **Generic appliance reads.** On a profile with an `adoms` allowlist, `get_fortimanager_status` and `get_fortianalyzer_data` require a supported path naming an allowed administrative domain (ADOM), except for `/sys/status`. Replace a global device read such as `/dvmdb/device` with `/dvmdb/adom/<adom>/device`. A filter on a global path does not establish ADOM scope. [Profile configuration](docs/configuration.md#fortimanager-and-fortianalyzer-profiles)
-- **Firewall policy results.** When `protocol` is omitted or set to `any`, `lookup_firewall_policy` returns separate TCP and UDP decisions. A client that reads only `decisions[0]` can miss a denial. Pass the known protocol, or group decisions by manager profile, ADOM, device, VDOM, package, destination and `protocol`. [Policy lookup](docs/tools/lookup_firewall_policy.md)
-
-Policy lookup and traffic investigation now accept IPv4 and IPv6 ping without ports. Route tracing can follow another VDOM on the same firewall. For one destination IP, device and VDOM, `resolve_route` with `live: true` adds installed routes and reported equal-cost next hops. Session lookup sends supported filters to FortiOS and reports how many rows it checked locally. [Investigation examples](docs/use-cases.md) · [Session lookup](docs/tools/get_firewall_sessions.md)
-
-Traffic investigations use the known flow fields and flag log rows whose device or VDOM still needs verification. Analyzer device mapping and log receipt match names and serials. A missing search task can be resubmitted immediately with the returned `new_search` arguments. Raw appliance results preserve large integer IDs, timestamps and counters. [Traffic investigation](docs/tools/investigate_traffic.md) · [Log search](docs/tools/search_fortianalyzer_logs.md)
-
-For a current flow, [trace session translations, reverse routing and per-hop logs](docs/tools/investigate_traffic.md#trace-a-current-flow). Use [`resolve_route` with `live: true`](docs/tools/resolve_route.md#routing-instances-and-comparison) to compare configured and installed forwarding in a selected VRF.
-
 ## Documentation
 
 - [Visual investigation guide](docs/use-cases.md) for traffic, website, and MCP audit examples.
-- [Tool reference](docs/tools/README.md): all 29 tools, each with a dedicated page for inputs, examples, behavior, freshness, and limits.
+- [Tool reference](docs/tools/README.md): inputs, examples, behavior, freshness, and limits for all 29 tools. You can [enable or disable individual tools](docs/configuration.md#enable-or-disable-mcp-tools).
 - [Configuration and deployment](docs/configuration.md): appliance requirements, permissions, profiles, and client connections.
 - [Operations and diagnostics](docs/operations.md): inventory, caching, error handling, and request timing.
 - [MCP evaluation](docs/mcp-evaluation.md) for repeatable catalog and result checks.
@@ -223,8 +154,8 @@ Run the project checks before submitting code changes:
 ```sh
 go test -race ./...
 go vet ./...
-make build VERSION=4.0.1
-docker build --build-arg VERSION=4.0.1 -t forti-intelligence:local .
+make build
+docker build -t forti-intelligence:local .
 ```
 
 ## License

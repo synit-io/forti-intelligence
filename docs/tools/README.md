@@ -4,7 +4,7 @@ Tool availability is configurable through [`server.tools`](../configuration.md#e
 
 Forti Intelligence provides 29 read-only MCP tools. Each page documents its inputs, example call, evidence source, freshness, and limits. The live tool descriptions and schemas remain authoritative for your running server.
 
-Start with the [investigation guide](../use-cases.md) for task-oriented examples. For setup and upgrades, see [appliance permissions](../configuration.md) and the [v4.0.0 upgrade notes](../../README.md#upgrading-to-v400). Operators can trace completed tool calls using the [MCP audit records](../operations.md#mcp-audit-records).
+Start with the [investigation guide](../use-cases.md) for task-oriented examples. For setup and appliance permissions, see [configuration and deployment](../configuration.md). Operators can trace completed tool calls using the [MCP audit records](../operations.md#mcp-audit-records).
 
 ## Traffic, ownership, and routing
 
