@@ -39,13 +39,13 @@ Use an explicit host and port. With `tls://`, the server verifies the collector'
 
 Configure the receiver for RFC 5424 messages with octet counting. Each frame begins with the decimal byte length of the entire syslog message and one space. This framing applies to both TLS and plain TCP. [TLS framing](https://datatracker.ietf.org/doc/html/rfc5425#section-4.3) · [TCP framing](https://datatracker.ietf.org/doc/html/rfc6587#section-3.4.1)
 
-To route audit records, match facility `local0`, severity `informational`, application `forti-intelligence`, and message ID `mcp-audit`. Starting in v2.3.1, the UTF-8 message body (`MSG`) begins with a three-byte marker (`EF BB BF`) followed by the audit JSON. If your collector passes the marker through, strip it from the start of `MSG` before parsing JSON. Local audit output and the stderr fallback use plain JSON lines. [RFC 5424 message format](https://datatracker.ietf.org/doc/html/rfc5424#section-6)
+To route audit records, match facility `local0`, severity `informational`, application `forti-intelligence`, and message ID `mcp-audit`. The UTF-8 message body (`MSG`) begins with a three-byte marker (`EF BB BF`) followed by the audit JSON. If your collector passes the marker through, strip it from the start of `MSG` before parsing JSON. Local audit output and the stderr fallback use plain JSON lines. [RFC 5424 message format](https://datatracker.ietf.org/doc/html/rfc5424#section-6)
 
 If your deployment collects both stdout and syslog, set `suppress_http_stdout: true` to send HTTP audit records only to syslog. On a detected forwarding failure, the server writes the full JSON record and a warning with the same `audit_id` to stderr. Tool calls continue. Stdio always writes its local audit record to stderr.
 
 Enabling `suppress_http_stdout` requires a valid syslog target. An invalid target or unreadable CA file prevents startup. [Audit fields and delivery limits](operations.md#mcp-audit-records)
 
-**Source and user identity (since v2.3.0).** The syslog `HOSTNAME` field carries the local IP that accepted the MCP HTTP request. For stdio, or when the HTTP socket address is unavailable, it carries the local IP used to connect to the collector. In a container this can be a container IP. Set `system_id` to a stable deployment name such as `forti-prod-eu1` to group records across address changes. Use printable text up to 128 bytes.
+**Source and user identity.** The syslog `HOSTNAME` field carries the local IP that accepted the MCP HTTP request. For stdio, or when the HTTP socket address is unavailable, it carries the local IP used to connect to the collector. In a container this can be a container IP. Set `system_id` to a stable deployment name such as `forti-prod-eu1` to group records across address changes. Use printable text up to 128 bytes.
 
 To record the HTTP user, set `user_header` to the name of a dedicated identity header. Configure your reverse proxy to authenticate the user, overwrite any client-supplied value with that user's identifier, and restrict direct access to the MCP endpoint. A caller who can set this header can choose the identity that appears in the log. Forti Intelligence uses the value for auditing only. Supply an identifier suitable for logging and keep credentials out of this header.
 
@@ -53,22 +53,22 @@ Because of that, the server only reads the header when the listener authenticate
 
 Both identity settings are optional and require a syslog target.
 
-**Rollback.** Restore the configuration saved before upgrading. If reusing an edited copy, remove `system_id` and `user_header` for v2.2.0 or earlier. Also remove `suppress_http_stdout` for v2.1.0 or earlier. Older binaries reject unsupported keys even when their values are empty or false.
-
 ## Requirements
+
+Configure at least one appliance. For inventory and FortiGate investigations, use FortiManager. For recorded events, use FortiAnalyzer. To correlate a managed device with its logs, configure both.
 
 - Go 1.27.5 or newer and Make for the source build below, or Docker to build and run the container
 - An MCP client supporting stdio or Streamable HTTP
 - FortiManager 7.4.x or newer with JSON API access to the administrative domains (ADOMs) used for inventory and FortiGate investigations
 - FortiAnalyzer 7.x or newer with JSON API access enabled for analyzer status and log workflows (optional for FortiManager-only use)
 - A least-privilege JSON API administrator per appliance/profile
-- HTTPS access from the MCP host to the configured FortiManager and optional FortiAnalyzer profiles, and DNS access for hostname lookups
+- HTTPS access from the MCP host to each configured appliance, and DNS access for hostname lookups
 
 The official MCP Go SDK is pinned to v1.9.1, which supports MCP protocol `2026-07-28` and older negotiated versions.
 
 Dependency maintenance is configured in [`.github/dependabot.yml`](../.github/dependabot.yml). Dependabot checks daily for Go module updates (including indirect dependencies), Docker image updates, and GitHub Actions updates, including major releases. Keep dependency pins on stable releases: Dependabot excludes prereleases when the current version is stable. Review update pull requests and their CI results before merging.
 
-CI reads the Go version from `go.mod` for tests and vet. When upgrading Go, set the Docker builder to the same patch version. The runtime uses the Distroless Debian 13 `nonroot` image, pinned by digest.
+CI reads the Go version from `go.mod` for tests and vet. The Docker builder uses the same Go patch version. The runtime uses the Distroless Debian 13 `nonroot` image, pinned by digest.
 
 FortiManager 7.4.x and newer are supported for the core ADOM, device, policy-package, object, interface, and policy-read routes. IPv6 policies are read from `firewall/policy`, which holds IPv4 and IPv6 policies since FortiOS 6.4 (separate `srcaddr6`/`dstaddr6` columns), plus the legacy `policy6` table of older ADOMs, whose absence is cached; `policy64` holds NAT64 policies and is not read as IPv6 policies. Live policy lookup is proxied to the managed FortiGate, so its availability also depends on the target FortiOS release and API permissions, not only on the FortiManager version.
 
@@ -98,7 +98,7 @@ The host also uses DNS for destination hostnames. If you enable audit forwarding
 
 ## Create API accounts
 
-Start with one FortiManager account per profile for inventory and stored configuration. FortiAnalyzer and a separate URL rating account are optional. **JSON API Access** (`rpc-permit`) controls which API operations the account can request. The **administrator profile** controls which resources it can access. Keep unrelated profile permissions at **None**.
+For inventory and stored configuration, start with one FortiManager account per profile. For analyzer-only deployments, skip to [FortiAnalyzer permissions](#optional-features-and-permissions). **JSON API Access** (`rpc-permit`) controls which API operations the account can request. The **administrator profile** controls which resources it can access. Keep unrelated profile permissions at **None**.
 
 ### Set up the FortiManager account
 
@@ -128,13 +128,13 @@ See Fortinet's [API administrator guide](https://docs.fortinet.com/document/fort
 
 ### Verify account access
 
-`--check-config` runs offline. After startup, follow the [deployment acceptance checklist](operations.md#deployment-acceptance-checklist). Confirm a successful refresh in `inventory_status` and check a known policy with `list_firewall_policies`. Test the optional features you use, including those called through `investigate_traffic`.
+`--check-config` runs offline. After startup, follow the [deployment acceptance checklist](operations.md#deployment-acceptance-checklist). For FortiManager, confirm a successful refresh in `inventory_status` and check a known policy with `list_firewall_policies`. Test the optional features you use, including those called through `investigate_traffic`.
 
 For persistent `code -11: No permission for the resource` errors, use the profile and stage in the server error log to identify the denied request. Check the account's ADOM assignment, administrator profile and JSON API access for that operation.
 
 ## Configure
 
-For a new installation, copy the [example configuration](../config.example.yaml) from the v4.0.1 release checkout. Edit its appliance URLs, profile names, permitted ADOMs, and FortiAnalyzer timezone. Remove the entire FortiAnalyzer profile if you only use FortiManager.
+For a new installation, copy the [example configuration](../config.example.yaml) from the v4.0.1 release checkout. Edit its appliance URLs, profile names, permitted ADOMs, and FortiAnalyzer timezone. Remove unused profiles and their environment references. For FortiAnalyzer alone, keep only the analyzer profile and set only its credential variables.
 
 The loader rejects unknown keys and expands only references of the form `${ENV_VAR}`, **including ones in YAML comments**. Referenced variables must be present and nonempty. Remove unused references instead of commenting them out.
 
@@ -155,9 +155,10 @@ Shared YAML settings can be defined under a top-level `defaults` anchor. Use a Y
 
 ### Validate before startup
 
-Run the binary in the deployment environment with the same configuration, transport and listen override you intend to use.
+Build from the release checkout. Validate with the same configuration, transport and listen address you plan to use.
 
 ```sh
+make build VERSION=4.0.1
 ./bin/forti-intelligence --check-config --config ./forti-intelligence.yaml --transport http --listen 127.0.0.1:8080
 ```
 
@@ -169,18 +170,21 @@ A valid configuration prints `configuration valid` and exits with status 0. Conf
 
 Server startup requires at least one FortiManager or FortiAnalyzer profile. A missing configuration or empty profile list exits with status 2. FortiAnalyzer-only deployments can serve log tools without a FortiManager inventory.
 
-Every `profiles` entry is an independent named connection. Add as many FortiManager (`product: fortimanager`) and FortiAnalyzer (`product: fortianalyzer`) profiles as needed. Profile names must be unique. For profile-specific tools, `default: true` is selected separately per product when a tool call does not specify `profile`; mark at most one profile of each product as the default. `lookup_firewall_policy` is intentionally cross-profile when `profile` is omitted and searches all inventoried FortiManager profiles.
+Every `profiles` entry is an independent named connection. Add as many FortiManager (`product: fortimanager`) and FortiAnalyzer (`product: fortianalyzer`) profiles as needed. Profile names must be unique. For profile-specific tools, `default: true` is selected separately per product when a tool call does not specify `profile`; mark at most one profile of each product as the default. If none is marked, the first profile of that product is the default. `lookup_firewall_policy` is intentionally cross-profile when `profile` is omitted and searches all inventoried FortiManager profiles.
 
-FortiManager profiles may set `adoms` to an array of permitted ADOM names. The allowlist applies to ADOM discovery, managed-device/interface/package/object/policy reads, proxy reads, and policy lookup. When it is set, the configured names are used directly and the server does not call `/dvmdb/adom` to discover unrelated ADOMs. Omit it to preserve unrestricted ADOM discovery. This is useful when FMG exposes product/default ADOMs that are not readable or do not contain FortiGates; those ADOMs are never sent to later inventory stages.
+**Set scope explicitly.** On either product, omitting `adoms` or setting `adoms: []` allows every ADOM the appliance account can access. To restrict a profile, use a nonempty list such as `adoms: ["test-adom-east"]`. Set the list separately on each profile.
+
+For FortiManager, the allowlist applies to ADOM discovery, managed-device/interface/package/object/policy reads, proxy reads, and policy lookup. When it is set, the configured names are used directly and the server does not call `/dvmdb/adom` to discover unrelated ADOMs. List only the ADOMs you want inventoried.
 
 On either FortiManager or FortiAnalyzer profiles with `adoms` set, generic reads accept `/sys/status` and paths explicitly scoped to an allowed ADOM. Use `/dvmdb/adom/<adom>/device` to read one ADOM's device list. Appliance-wide ADOM lists, device lists, tasks, and other tenant data without an ADOM path require a profile without an allowlist. On an allowlisted FortiManager profile, web-filter lookups can read global objects only when the allowlist includes `global`.
 
-This is a complete 1..N layout pattern:
+This example uses two profiles per product. Replace the sample ADOMs and time zones with your own.
 
 ```yaml
 profiles:
   - name: fmg-prod
     product: fortimanager
+    adoms: ["test-adom-east"]
     url: "https://fmg-prod.example.com"
     username: "${FMG_PROD_USERNAME}"
     password: "${FMG_PROD_PASSWORD}"
@@ -189,12 +193,15 @@ profiles:
 
   - name: fmg-dr
     product: fortimanager
+    adoms: ["test-adom-west"]
     url: "https://fmg-dr.example.com"
     api_key: "${FMG_DR_API_KEY}"
     default: false
 
   - name: faz-prod
     product: fortianalyzer
+    adoms: ["test-adom-logs"]
+    timezone: "Europe/Berlin"
     url: "https://faz-prod.example.com"
     username: "${FAZ_PROD_USERNAME}"
     password: "${FAZ_PROD_PASSWORD}"
@@ -202,23 +209,24 @@ profiles:
 
   - name: faz-archive
     product: fortianalyzer
+    adoms: ["test-adom-archive"]
+    timezone: "Europe/Berlin"
     url: "https://faz-archive.example.com"
     api_key: "${FAZ_ARCHIVE_API_KEY}"
     default: false
 ```
 
-Set `timezone` (IANA name such as `Europe/Berlin`) on FortiAnalyzer profiles. FortiAnalyzer interprets Log View time ranges as wall-clock values in its own or the ADOM time zone; with `timezone` set, RFC3339 inputs with any offset are converted before they are sent. Without it the caller's wall clock is sent unchanged and every search result carries a warning.
+Set `timezone` to match the analyzer or ADOM (IANA name such as `Europe/Berlin`) on FortiAnalyzer profiles. FortiAnalyzer interprets Log View time ranges as wall-clock values in its own or the ADOM time zone; with `timezone` set, RFC3339 inputs with any offset are converted before they are sent. Without it the caller's wall clock is sent unchanged and every search result carries a warning.
 
-Use either `username` + `password` or `api_key` for each profile. An API key is sufficient by itself; do not add a username or password unless you intentionally want session-based authentication. Username/password uses JSON-RPC session login/logout. API-key profiles send `Authorization: Bearer` and never put the key in the request URL. Profile URLs must use HTTPS; `allow_insecure_http: true` is available only for controlled HTTP test/lab endpoints. `insecure_skip_verify` is available for lab certificates; use `ca_file` for a trusted private CA in production. Optional static headers can be supplied with `headers:`.
+Use either `username` + `password` or `api_key` for each profile. A nonempty `api_key` takes precedence. Remove both `username` and `password` lines for API-key authentication so the loader does not require unused variables. Username/password uses JSON-RPC session login/logout. API-key profiles send `Authorization: Bearer` and never put the key in the request URL. Profile URLs must use HTTPS; `allow_insecure_http: true` is available only for controlled HTTP test/lab endpoints. `insecure_skip_verify` is available for lab certificates; use `ca_file` for a trusted private CA in production. Optional static headers can be supplied with `headers:`.
 
 Inventory starts in the background. See [inventory freshness and diagnostics](operations.md#inventory-freshness-and-scope) before interpreting an incomplete first snapshot.
 
 ### Start the MCP server
 
-For a local MCP client, build the binary with the release version. The `VERSION` value sets both the CLI version and the version reported to MCP clients.
+After validation, check the binary version and start the local server. The `VERSION` value sets both the CLI version and the version reported to MCP clients.
 
 ```sh
-make build VERSION=4.0.1
 ./bin/forti-intelligence --version
 ./bin/forti-intelligence --config "$PWD/forti-intelligence.yaml" --transport stdio
 ```
@@ -245,7 +253,7 @@ The Streamable HTTP endpoint is configured in stateless mode for MCP protocol `2
 
 If the MCP client starts the process with a clean environment, add the variables referenced by the YAML to that client's `env` section. The exact configuration filename and remote-server syntax differ between MCP clients; keep the command, arguments, and absolute paths from the example.
 
-For Streamable HTTP with bearer authentication, uncomment `http_bearer_token: "${FORTI_MCP_HTTP_TOKEN}"` in the YAML and export the token before starting the server:
+For Streamable HTTP with bearer authentication, replace the commented empty token setting under `server` with `http_bearer_token: "${FORTI_MCP_HTTP_TOKEN}"` and export the token before starting the server:
 
 ```sh
 export FORTI_MCP_HTTP_TOKEN="$(openssl rand -hex 32)"

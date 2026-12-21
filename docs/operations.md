@@ -15,8 +15,10 @@ Use a known test flow and the same environment as the deployed process. Skip HTT
 | 5. Inventory | Call `inventory_status` for the expected manager profile and ADOM. Confirm the device, snapshot time and successful refresh. | Check ADOM permissions and stale or partial reads. A ready server can still serve retained data. |
 | 6. Configuration evidence | Run `resolve_route` for a known destination and `lookup_firewall_policy` for the same flow with explicit profile, ADOM, device, VDOM, protocol and applicable ports. Compare the configured next hop and policy ID with the known configuration. | Check source interface, package assignment, table coverage and refresh time. Separate live discrepancies from configured results. |
 | 7. Optional live evidence | If authorized, call `get_fortigate_settings` with `resource: interfaces` on the same target. Expect the known interface in the proxy response. | Check device connectivity and proxy permissions separately from database read access. |
-| 8. Analyzer | Verify `map_analyzer_device` against the known serial and logged name. Run `search_fortianalyzer_logs` with that name, a short absolute time window around a known event and `limit: 5`. Verify scope, progress and records. | Check analyzer ADOM, timezone, `get_log_receipt` and `next_action`. Empty results alone cannot establish that traffic was absent. |
+| 8. Analyzer | Check `fortianalyzer_status`. If FortiManager is configured, verify `map_analyzer_device` against the known serial and logged name. Run `search_fortianalyzer_logs` with a known analyzer device name, a short absolute time window around a known event and `limit: 5`. Verify scope, progress and records. | Check analyzer ADOM, timezone, `get_log_receipt` and `next_action`. Empty results alone cannot establish that traffic was absent. |
 | 9. Access and audit | Verify a successful tool call in the [audit log](#mcp-audit-records). On a test profile with an ADOM allowlist, request a generic device read for an excluded synthetic ADOM. Expect a tool error, no data and an audit record for the failed call. | If data is returned, stop and check the selected profile and allowlist. For missing records check the configured audit destination and syslog forwarding. |
+
+For a **FortiAnalyzer-only deployment**, skip steps 5–7. A successful `/ready` probe confirms that the first snapshot exists. Verify analyzer access separately in step 8. For log searches and counts, pass the analyzer `adom` unless the profile allows exactly one ADOM. An unrestricted profile also requires an explicit `adom` for these calls.
 
 The automated checks use synthetic appliance responses. Run `go test -race ./cmd/forti-intelligence -run 'TestCLI|TestDeployment'` to exercise the CLI and deployment workflow locally. Run `go test -race ./internal/mcpserver -run TestToolSchemasCarry` to compare published input schemas with the tool pages.
 
@@ -43,7 +45,7 @@ Each client action that reaches MCP dispatch produces one JSON line at completio
 
 The base record excludes credentials, arguments, results, and error messages. A shared bearer token alone cannot identify an operator.
 
-**Additional fields in syslog (since v2.3.0).** Use the syslog envelope's `HOSTNAME` to find the MCP service IP. The following fields can appear in the forwarded JSON.
+**Additional fields in syslog.** Use the syslog envelope's `HOSTNAME` to find the MCP service IP. The following fields can appear in the forwarded JSON.
 
 | Field | When it appears |
 | --- | --- |
