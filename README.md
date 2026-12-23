@@ -1,5 +1,7 @@
 # Forti Intelligence MCP server
 
+![Forti Intelligence MCP](./docs/forti-intelligence.svg)
+
 Understand why a connection fails, which firewall handles it, and what evidence supports the answer. Forti Intelligence connects an MCP-compatible assistant to your FortiManager and optional FortiAnalyzer so you can investigate Fortinet networks in plain language.
 
 The server brings inventory, routing, policies, inspection profiles, current firewall state, and logs into one investigation. It helps the assistant follow traffic across managed firewalls, compare configuration with observed events, and explain the next useful check with the device and policy identifiers an administrator needs.
