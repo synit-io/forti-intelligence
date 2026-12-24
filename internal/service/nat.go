@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net"
 	"strings"
 
@@ -25,6 +26,10 @@ func (s *Service) GetNATMapping(ctx context.Context, input NATQuery) (any, error
 	if input.SourceIP != "" && src == nil || input.DestinationIP != "" && dst == nil {
 		return nil, fmt.Errorf("source_ip and destination_ip must be IP addresses when supplied")
 	}
+	if src != nil && dst != nil && (src.To4() == nil) != (dst.To4() == nil) {
+		return nil, fmt.Errorf("NAT candidate scans require addresses of the same family")
+	}
+	ipv6 := src != nil && src.To4() == nil || dst != nil && dst.To4() == nil
 	if input.Port < 0 || input.Port > 65535 {
 		return nil, fmt.Errorf("port must be between 0 and 65535")
 	}
@@ -49,7 +54,7 @@ func (s *Service) GetNATMapping(ctx context.Context, input NATQuery) (any, error
 	resolve := func() *addressResolver {
 		if resolver == nil {
 			objects := s.policyObjects(ctx, manager, adom, (src != nil && src.To4() == nil) || (dst != nil && dst.To4() == nil), false, s.snapshotGeneratedAt())
-			resolver = newAddressResolver(objects.addresses)
+			resolver = scopedAddressResolver(objects.addresses, target, vdom)
 			for _, e := range objects.errors {
 				errors = append(errors, e)
 				result["complete"] = false
@@ -64,13 +69,35 @@ func (s *Service) GetNATMapping(ctx context.Context, input NATQuery) (any, error
 		if table == "central-snat-map" {
 			key = "central_snat"
 		}
+		resource := "firewall/" + table
+		if ipv6 {
+			if table == "central-snat-map" {
+				result["complete"] = false
+				result[key] = []map[string]any{}
+				coverage[key] = map[string]any{"complete": false, "scanned": 0, "reason": "IPv6 central SNAT is not evaluated."}
+				continue
+			}
+			resource += "6"
+		}
 		matches := []map[string]any{}
 		scanned, unresolved := 0, 0
 		failed := false
 		for scanned < scanLimit {
-			page, err := s.ListObjects(ctx, ObjectListInput{Profile: manager.Name(), ADOM: adom, ObjectType: "firewall/" + table, Limit: pageSize, Offset: scanned})
+			request := ObjectListInput{Profile: manager.Name(), ADOM: adom, ObjectType: resource, Limit: pageSize, Offset: scanned}
+			page, err := s.ListObjects(ctx, request)
+			// Keep ordinary object pages cacheable. Only pages with stripped
+			// mappings need a second, uncached read for scope resolution.
+			if err == nil && found {
+				for _, row := range recordsOf(page.(map[string]any)["objects"]) {
+					if row["dynamic_mapping_omitted"] == true {
+						request.IncludeDynamicMappings = true
+						page, err = s.ListObjects(ctx, request)
+						break
+					}
+				}
+			}
 			if err != nil {
-				errors = append(errors, map[string]any{"object_type": "firewall/" + table, "offset": scanned, "error": err.Error()})
+				errors = append(errors, map[string]any{"object_type": resource, "offset": scanned, "error": err.Error()})
 				failed = true
 				break
 			}
@@ -87,7 +114,8 @@ func (s *Service) GetNATMapping(ctx context.Context, input NATQuery) (any, error
 						continue
 					}
 				}
-				if row["dynamic_mapping_omitted"] == true {
+				row, ok := scopedNATRow(row, target, vdom, found)
+				if !ok || row["dynamic_mapping_omitted"] == true {
 					unresolved++
 					continue
 				}
@@ -112,7 +140,7 @@ func (s *Service) GetNATMapping(ctx context.Context, input NATQuery) (any, error
 			}
 		}
 		complete := !failed && unresolved == 0 && scanned < scanLimit
-		coverage[key] = map[string]any{"scanned": scanned, "matched": len(matches), "unresolved": unresolved, "truncated": scanned >= scanLimit, "complete": complete}
+		coverage[key] = map[string]any{"scanned": scanned, "matched": len(matches), "object_type": resource, "unresolved": unresolved, "truncated": scanned >= scanLimit, "complete": complete}
 		if !complete {
 			result["complete"] = false
 		}
@@ -120,6 +148,43 @@ func (s *Service) GetNATMapping(ctx context.Context, input NATQuery) (any, error
 	}
 	result["errors"] = errors
 	return result, nil
+}
+
+// Merge just the selected override. Never expose the other devices' mappings.
+func scopedNATRow(row map[string]any, d fortinet.Device, vdom string, found bool) (map[string]any, bool) {
+	raw, exists := fieldValue(row, "dynamic_mapping", "dynamic-mapping")
+	if !exists {
+		return row, true
+	}
+	mappings, ok := raw.([]any)
+	if !ok || !found && len(mappings) > 0 {
+		return nil, false
+	}
+	result := maps.Clone(row)
+	var selected map[string]any
+	for _, item := range mappings {
+		override, ok := item.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		scope := fortinet.ObjectScope(firstField(override, "_scope", "scope"))
+		if len(scope) == 0 {
+			return nil, false
+		}
+		if policyScopeIncludes(scope, d, vdom) {
+			if selected != nil {
+				return nil, false
+			}
+			selected = override
+		}
+	}
+	maps.Copy(result, selected)
+	for key := range result {
+		if strings.EqualFold(key, "dynamic_mapping") || strings.EqualFold(key, "dynamic-mapping") {
+			delete(result, key)
+		}
+	}
+	return result, true
 }
 
 // A known mismatch rules out a row even if another field is unresolved.
@@ -161,7 +226,7 @@ func matchNATRow(table string, row map[string]any, src, dst net.IP, port int, po
 		if dst == nil {
 			return port != 0 || src == nil, true
 		}
-		return natLiteral(dst, monitorText(row, "extip", "ext-ip"))
+		return natLiteral(dst, monitorText(row, "extip", "ext-ip", "extip6"))
 	}
 	return false, false
 }

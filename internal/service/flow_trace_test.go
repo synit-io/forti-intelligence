@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,10 +13,11 @@ import (
 type traceManager struct {
 	*multiRouteManager
 	sessions map[string][]any
+	raw      any
 }
 
 func (m *traceManager) ProxyGet(_ context.Context, adom, device, vdom, resource string) (fortinet.ProxyResult, error) {
-	return fortinet.ProxyResult{ADOM: adom, Device: device, VDOM: vdom, Resource: resource, Data: m.sessions[device]}, nil
+	return fortinet.ProxyResult{ADOM: adom, Device: device, VDOM: vdom, Resource: resource, Data: m.sessions[device], Raw: m.raw}, nil
 }
 
 func traceFixture(t *testing.T) (*Service, *traceManager, InvestigateInput) {
@@ -124,6 +126,9 @@ func TestTraceVRFIsolation(t *testing.T) {
 	// deskFixture simulates a failed route read. Model a successful empty
 	// static table here to isolate connected routes in each VRF.
 	snapshot.Errors = nil
+	snapshot.Devices = slices.Clone(snapshot.Devices)
+	snapshot.Devices[0].DataError = ""
+	snapshot.Devices[0].FailedRouteVDOMs = nil
 	both, err := app.resolveRouteAddress(t.Context(), q, snapshot)
 	if err != nil || !both.Ambiguous || len(both.Decisions) != 0 || both.Comparison.Status != "inconclusive" {
 		t.Fatalf("mixed=%+v %v", both, err)
@@ -149,6 +154,9 @@ func TestTraceRouteComparison(t *testing.T) {
 	}
 	snapshot := app.store.Snapshot()
 	snapshot.Errors = nil
+	snapshot.Devices = slices.Clone(snapshot.Devices)
+	snapshot.Devices[0].DataError = ""
+	snapshot.Devices[0].FailedRouteVDOMs = nil
 	out, err := app.resolveRouteAddress(t.Context(), q, snapshot)
 	c := out.Comparison
 	if err != nil || c == nil || c.Status != "different" || c.Profile != "fmg" || c.ADOM != "test-adom-branch" || c.ConfiguredAt.IsZero() || c.InstalledAt.IsZero() || strings.Join(c.Differences, ",") != "prefix,next_hops" {
@@ -228,5 +236,45 @@ func TestTraceReplyMissesTranslation(t *testing.T) {
 	out, err := app.Investigate(t.Context(), in)
 	if err != nil || out.ReturnPath == nil || !strings.Contains(strings.Join(out.ReturnPath.Warnings, " "), "did not undo") {
 		t.Fatalf("reply=%+v err=%v", out.ReturnPath, err)
+	}
+}
+
+func TestTraceLogRowsMustMatchEachHop(t *testing.T) {
+	app, _, in := traceFixture(t)
+	analyzer := &focusAnalyzer{devices: []map[string]any{{"sn": "serial-branch", "devname": "logged-branch"}, {"sn": "serial-hub", "devname": "logged-hub"}}}
+	app.cfg.Profiles = append(app.cfg.Profiles, config.ProfileConfig{Name: "faz", Product: config.ProductFortiAnalyzer, ADOMs: []string{"test-adom-logs"}})
+	app.analyzers = map[string]fortinet.Analyzer{"faz": analyzer}
+	analyzer.search = func(q fortinet.LogSearchRequest) (fortinet.LogSearchResult, error) {
+		source, destination, port, dport := in.SourceIP, in.DestinationIP, in.SourcePort, in.DestinationPort
+		if q.Device == "logged-hub" {
+			source, destination, port, dport = "172.16.0.1", "198.51.100.55", 45000, 8443
+		}
+		var rows []any
+		for k, v := range map[string]any{"devname": "another-device", "vd": "other", "vdom": "other", "srcip": "192.0.2.31", "dstip": "192.0.2.45", "srcport": 45001, "dstport": 8080, "proto": 17, "devid": "other-serial", "adom": "test-adom-foreign", "ok": true} {
+			r := map[string]any{"srcip": source, "dstip": destination, "srcport": port, "dstport": dport, "proto": 6, "devname": q.Device, "vd": "root"}
+			r[k] = v
+			rows = append(rows, r)
+		}
+		return fortinet.LogSearchResult{ADOM: q.ADOM, Device: q.Device, TaskID: "9", Complete: true, PageReadable: true, Count: len(rows), Records: rows, NextAction: &fortinet.LogNextAction{Kind: "next_page"}}, nil
+	}
+	in.IncludeLogs = true
+	for _, perHop := range []bool{false, true} {
+		in.TraceNAT, in.PerHopLogs = perHop, perHop
+		out, err := app.Investigate(t.Context(), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		results := []*fortinet.LogSearchResult{out.Logs}
+		if perHop {
+			if len(out.Hops) != 2 {
+				t.Fatalf("expected two hops, errors %v", out.Errors)
+			}
+			results = []*fortinet.LogSearchResult{out.Hops[0].Logs, out.Hops[1].Logs}
+		}
+		for _, r := range results {
+			if r == nil || r.Complete || r.Count != 1 || len(recordsOf(r.Records)) != 1 || recordsOf(r.Records)[0]["ok"] != true || r.NextAction == nil || len(r.Warnings) == 0 {
+				t.Fatalf("unverified rows attached to investigation: %+v", r)
+			}
+		}
 	}
 }

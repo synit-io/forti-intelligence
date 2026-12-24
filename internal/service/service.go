@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,7 +39,8 @@ type Service struct {
 	managerCache map[string]readCacheEntry
 	// monitorCache holds short-lived FortiGate monitor GETs that stay
 	// meaningful for the length of a ticket. The session table is not here.
-	monitorCache map[string]readCacheEntry
+	monitorCache     map[string]readCacheEntry
+	interfaceSamples map[DeviceScope]counterSample
 	// liveLookupCache holds one live policy-lookup tuple for a few seconds.
 	liveLookupCache map[string]liveLookupEntry
 	// objectListCache holds stripped list_policy_objects pages.
@@ -362,6 +364,9 @@ func (s *Service) evictDNSLocked() {
 }
 
 func (s *Service) InventoryStatus(ctx context.Context) (inventory.Snapshot, error) {
+	if s.store == nil {
+		return inventory.Snapshot{}, fmt.Errorf("inventory store is not configured")
+	}
 	return s.store.Snapshot(), nil
 }
 
@@ -426,10 +431,11 @@ func (s *Service) Shutdown() {
 // backgroundContext is the parent of detached background work: it ignores the
 // caller's deadline but is cancelled at shutdown.
 func (s *Service) backgroundContext() context.Context {
-	if s == nil || s.bgCtx == nil {
-		return context.Background()
+	ctx := context.Background()
+	if s != nil && s.bgCtx != nil {
+		ctx = s.bgCtx
 	}
-	return s.bgCtx
+	return fortinet.WithBackgroundPriority(ctx)
 }
 
 func (s *Service) goBackground(fn func()) {
@@ -450,6 +456,7 @@ func (s *Service) clearCaches() {
 	s.policyCache = make(map[string]policyCacheEntry)
 	s.managerCache = make(map[string]readCacheEntry)
 	s.monitorCache = make(map[string]readCacheEntry)
+	s.interfaceSamples = nil
 	s.liveLookupCache = make(map[string]liveLookupEntry)
 	s.objectListCache = make(map[string]readCacheEntry)
 	s.cacheMu.Unlock()
@@ -463,14 +470,31 @@ func (s *Service) cacheWriteAllowed(epoch uint64) bool {
 }
 
 func (s *Service) ListFortiGates(ctx context.Context, profile, adom string, includeInterfaces, includeRoutes, includeRaw bool) (inventory.Snapshot, error) {
-	if s.store == nil {
-		return inventory.Snapshot{}, fmt.Errorf("inventory store is not configured")
+	snapshot, err := s.InventoryStatus(ctx)
+	if err != nil {
+		return inventory.Snapshot{}, err
 	}
-	snapshot := s.store.Snapshot()
+	return s.filterInventory(snapshot, InventoryQuery{Profile: profile, ADOM: adom, IncludeInterfaces: includeInterfaces, IncludeRoutes: includeRoutes, IncludeRaw: includeRaw})
+}
+
+func (s *Service) filterInventory(snapshot inventory.Snapshot, q InventoryQuery) (inventory.Snapshot, error) {
+	profile, adom := q.Profile, q.ADOM
+	includeInterfaces, includeRoutes, includeRaw := q.IncludeInterfaces, q.IncludeRoutes, q.IncludeRaw
 	stored := snapshot
 	{
 		filtered := snapshot
 		matchingProfiles := make(map[string]struct{})
+		type domain struct{ profile, adom string }
+		selected := make(map[domain]bool)
+		for _, device := range snapshot.Devices {
+			if (profile == "" || device.Profile == profile) && (adom == "" || device.ADOM == adom) && (q.Device == "" || device.Name == q.Device) && s.profileAllowsADOM(device.Profile, device.ADOM) {
+				matchingProfiles[device.Profile] = struct{}{}
+				selected[domain{device.Profile, device.ADOM}] = true
+			}
+		}
+		if q.Device != "" && len(selected) == 0 {
+			return inventory.Snapshot{}, fmt.Errorf("device %q is not inventoried in the selected scope", q.Device)
+		}
 		filtered.ADOMs = make([]inventory.ADOMRecord, 0, len(snapshot.ADOMs))
 		for _, record := range snapshot.ADOMs {
 			if profile != "" && record.Profile != profile {
@@ -482,20 +506,24 @@ func (s *Service) ListFortiGates(ctx context.Context, profile, adom string, incl
 			if !s.profileAllowsADOM(record.Profile, record.ADOM.Name) {
 				continue
 			}
+			if q.Device != "" {
+				if !selected[domain{record.Profile, record.ADOM.Name}] {
+					continue
+				}
+				// Keep the device's effective targets, not other members of
+				// every package in the ADOM.
+				record.Packages = nil
+				record.PackagesKnown = false
+			}
 			filtered.ADOMs = append(filtered.ADOMs, record)
 			matchingProfiles[record.Profile] = struct{}{}
-		}
-		for _, device := range snapshot.Devices {
-			if (profile == "" || device.Profile == profile) && (adom == "" || device.ADOM == adom) && s.profileAllowsADOM(device.Profile, device.ADOM) {
-				matchingProfiles[device.Profile] = struct{}{}
-			}
 		}
 		filtered.Profiles = make([]inventory.ProfileState, 0, len(snapshot.Profiles))
 		for _, state := range snapshot.Profiles {
 			if profile != "" && state.Profile != profile {
 				continue
 			}
-			if profile == "" && adom != "" {
+			if profile == "" && (adom != "" || q.Device != "") {
 				if _, ok := matchingProfiles[state.Profile]; !ok {
 					continue
 				}
@@ -513,7 +541,10 @@ func (s *Service) ListFortiGates(ctx context.Context, profile, adom string, incl
 			if refreshError.ADOM != "" && !s.profileAllowsADOM(refreshError.Profile, refreshError.ADOM) {
 				continue
 			}
-			if profile == "" && adom != "" && refreshError.ADOM == "" {
+			if q.Device != "" && (refreshError.Device != "" && refreshError.Device != q.Device || refreshError.ADOM != "" && !selected[domain{refreshError.Profile, refreshError.ADOM}]) {
+				continue
+			}
+			if profile == "" && (adom != "" || q.Device != "") && refreshError.ADOM == "" {
 				if _, ok := matchingProfiles[refreshError.Profile]; !ok {
 					continue
 				}
@@ -522,7 +553,7 @@ func (s *Service) ListFortiGates(ctx context.Context, profile, adom string, incl
 		}
 		filtered.UnavailableDevices = make([]inventory.DeviceNotice, 0, len(snapshot.UnavailableDevices))
 		for _, notice := range snapshot.UnavailableDevices {
-			if (profile == "" || notice.Profile == profile) && (adom == "" || notice.ADOM == adom) && s.profileAllowsADOM(notice.Profile, notice.ADOM) {
+			if (q.Device == "" || q.Device == notice.Device) && (profile == "" || notice.Profile == profile) && (adom == "" || notice.ADOM == adom) && s.profileAllowsADOM(notice.Profile, notice.ADOM) {
 				filtered.UnavailableDevices = append(filtered.UnavailableDevices, notice)
 			}
 		}
@@ -530,13 +561,7 @@ func (s *Service) ListFortiGates(ctx context.Context, profile, adom string, incl
 	}
 	filteredDevices := make([]fortinet.Device, 0, len(snapshot.Devices))
 	for _, device := range snapshot.Devices {
-		if profile != "" && device.Profile != profile {
-			continue
-		}
-		if adom != "" && device.ADOM != adom {
-			continue
-		}
-		if !s.profileAllowsADOM(device.Profile, device.ADOM) {
+		if q.Device != "" && device.Name != q.Device || profile != "" && device.Profile != profile || adom != "" && device.ADOM != adom || !s.profileAllowsADOM(device.Profile, device.ADOM) {
 			continue
 		}
 		if !includeInterfaces {
@@ -707,8 +732,8 @@ func (s *Service) GetInterfaces(ctx context.Context, profile, adom, device strin
 		interfaces []fortinet.Interface
 		err        error
 	}
-	shared, ferr := s.sharedRead(ctx, "ifaces\x00"+manager.Name()+"\x00"+adom+"\x00"+device, func() (any, error) {
-		interfaces, readErr := manager.ListInterfaces(ctx, adom, device)
+	shared, ferr := s.sharedRead(ctx, "ifaces\x00"+s.deviceCachePrefix()+manager.Name()+"\x00"+adom+"\x00"+device, func() (any, error) {
+		interfaces, readErr := fortinet.ReadScopedInterfaces(ctx, manager, adom, device)
 		return interfaceRead{interfaces: interfaces, err: readErr}, nil
 	})
 	if ferr != nil {
@@ -796,10 +821,22 @@ func (s *Service) GetFortiManagerSettings(ctx context.Context, profile, adom, de
 	if err := s.validateManagerADOM(manager, adom); err != nil {
 		return fortinet.ProxyResult{}, err
 	}
+	return s.readProxy(ctx, manager, DeviceScope{Profile: manager.Name(), ADOM: adom, Device: device, VDOM: vdom}, resource, nil)
+}
+
+func (s *Service) readProxy(ctx context.Context, manager fortinet.Manager, scope DeviceScope, resource string, monitor *monitorReads) (fortinet.ProxyResult, error) {
 	ctx, cancel := s.withTimeout(ctx)
 	defer cancel()
+	adom, device, vdom := scope.ADOM, scope.Device, scope.VDOM
 	ttl, cacheable := cacheableProxyResource(resource)
-	key := strings.Join([]string{manager.Name(), adom, device, vdom, resource}, "\x00")
+	prefix := s.deviceCachePrefix()
+	if monitor != nil {
+		if prefix != monitor.generation {
+			return fortinet.ProxyResult{}, fmt.Errorf("inventory identity changed during monitor read")
+		}
+		prefix += "focused\x00"
+	}
+	key := prefix + strings.Join([]string{manager.Name(), adom, device, vdom, resource}, "\x00")
 	epoch := s.cacheEpoch.Load()
 	if cacheable {
 		if value, ok := s.loadCached("monitor", key, ttl); ok {
@@ -824,7 +861,14 @@ func (s *Service) GetFortiManagerSettings(ctx context.Context, profile, adom, de
 		if readErr != nil {
 			return nil, readErr
 		}
-		result.ReadAt = time.Now()
+		if monitor != nil {
+			if err := monitor.validate(resource, result); err != nil {
+				return nil, err
+			}
+		}
+		if result.ReadAt.IsZero() {
+			result.ReadAt = time.Now()
+		}
 		if cacheable {
 			s.storeCacheValue(&s.monitorCache, key, result, ttl, epoch)
 		}
@@ -887,7 +931,7 @@ type PolicyListInput struct {
 	Package    string
 	Device     string
 	IPVersion  string
-	PolicyID   int
+	PolicyID   *int
 	Limit      int
 	Offset     int
 	IncludeRaw bool
@@ -900,11 +944,21 @@ const (
 	maxObjectListLimit     = 1000
 )
 
+func validatePolicyID(id *int) error {
+	if id != nil && *id <= 0 {
+		return fmt.Errorf("policy_id must be positive. Omit it for all policies. For implicit deny (ID 0), check traffic logs with search_fortianalyzer_logs")
+	}
+	return nil
+}
+
 // ListPolicies lists firewall policies through the shared policy cache, so
 // lookups and listings of the same package read it once. With device the
 // packages come from the inventory's package targets; FortiManager is asked
 // for the package list only when those are unknown or unverified.
 func (s *Service) ListPolicies(ctx context.Context, input PolicyListInput) (any, error) {
+	if err := validatePolicyID(input.PolicyID); err != nil {
+		return nil, err
+	}
 	packageName, device := strings.TrimSpace(input.Package), strings.TrimSpace(input.Device)
 	adom, err := s.scopeADOM(input.Profile, input.ADOM, device)
 	if err != nil {
@@ -1032,7 +1086,7 @@ func (s *Service) ListPolicies(ctx context.Context, input PolicyListInput) (any,
 			packageResults[pkg] = structuredServiceError(fmt.Errorf("policy package %q was not found in ADOM %q", pkg, adom))
 			continue
 		}
-		policies, policyErr := s.familyPolicies(ctx, manager, adom, pkg, ipv6, snapshot.GeneratedAt)
+		policies, legacyStart, policyErr := s.familyPolicies(ctx, manager, adom, pkg, ipv6, snapshot.GeneratedAt)
 		if policyErr != nil {
 			scopeErrors = append(scopeErrors, serviceRefreshError(manager.Name(), adom, device, pkg, "list_policies", policyErr))
 			if len(policies) == 0 {
@@ -1041,8 +1095,8 @@ func (s *Service) ListPolicies(ctx context.Context, input PolicyListInput) (any,
 			}
 		}
 		selected := make([]fortinet.FirewallPolicy, 0, len(policies))
-		for _, policy := range policies {
-			if input.PolicyID > 0 && policy.PolicyID != input.PolicyID {
+		for index, policy := range policies {
+			if input.PolicyID != nil && policy.PolicyID != *input.PolicyID {
 				continue
 			}
 			if !policyHasFamily(policy, ipv6) {
@@ -1058,6 +1112,10 @@ func (s *Service) ListPolicies(ctx context.Context, input PolicyListInput) (any,
 			}
 			returned++
 			// Copy: the cached policies are shared with other calls.
+			policy.Table = "policy"
+			if index >= legacyStart {
+				policy.Table = "policy6"
+			}
 			if device != "" && scopeVerified && policy.Device == "" {
 				policy.Device = device
 			}
@@ -1196,16 +1254,16 @@ func (s *Service) ListObjects(ctx context.Context, input ObjectListInput) (any, 
 // which can be many times larger than the object itself.
 func withoutDynamicMappings(value any) any {
 	strip := func(record map[string]any) map[string]any {
-		if _, ok := record["dynamic_mapping"]; !ok {
+		mapping, ok := fieldValue(record, "dynamic_mapping", "dynamic-mapping")
+		if !ok {
 			return record
 		}
 		copied := make(map[string]any, len(record))
 		for key, field := range record {
-			if key != "dynamic_mapping" {
+			if !strings.EqualFold(key, "dynamic_mapping") && !strings.EqualFold(key, "dynamic-mapping") {
 				copied[key] = field
 			}
 		}
-		mapping := record["dynamic_mapping"]
 		if rows, ok := mapping.([]any); mapping != nil && (!ok || len(rows) > 0) {
 			copied["dynamic_mapping_omitted"] = true
 		}
@@ -1241,6 +1299,7 @@ func serviceRefreshError(profile, adom, device, packageName, stage string, err e
 		Package:    packageName,
 		Stage:      stage,
 		Kind:       info.Kind,
+		Operation:  info.Operation,
 		Code:       info.Code,
 		HTTPStatus: info.HTTPStatus,
 		Resource:   info.Resource,
@@ -1268,7 +1327,7 @@ func (s *Service) FortiAnalyzerStatus(ctx context.Context, profile string) (any,
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"profile": analyzer.Name(), "status": status}, nil
+	return map[string]any{"profile": analyzer.Name(), "status": status.value}, nil
 }
 
 func (s *Service) SearchLogs(ctx context.Context, profile string, request fortinet.LogSearchRequest) (fortinet.LogSearchResult, error) {
@@ -1289,6 +1348,11 @@ func (s *Service) SearchLogs(ctx context.Context, profile string, request fortin
 	ctx, cancel := s.withTimeout(ctx)
 	defer cancel()
 	result, err := analyzer.SearchLogs(ctx, request)
+	if result.Profile != "" && result.Profile != analyzer.Name() ||
+		result.ADOM != "" && request.ADOM != "" && result.ADOM != request.ADOM ||
+		result.Device != "" && request.Device != "" && result.Device != request.Device {
+		return fortinet.LogSearchResult{}, fmt.Errorf("log search response conflicts with requested analyzer scope")
+	}
 	if err != nil {
 		if logResultUsable(result) {
 			details := fortinet.DescribeError(err)
@@ -1314,8 +1378,9 @@ func (s *Service) SearchLogs(ctx context.Context, profile string, request fortin
 		}
 		return result, err
 	}
-	if result.Complete && !result.TimedOut && result.Count == 0 && result.Offset == 0 && result.ADOM != "" {
-		stats, statsErr := s.FortiAnalyzerRead(ctx, analyzer.Name(), "/logview/adom/"+url.PathEscape(result.ADOM)+"/logstats", nil)
+	knownScope := result.NextAction == nil || result.NextAction.Kind != "recover_scope"
+	if knownScope && !result.HasMore && result.Complete && result.PageReadable && !result.TimedOut && result.Count == 0 && result.Offset == 0 && result.ADOM != "" {
+		stats, statsErr := s.logReceipt(ctx, LogReceiptQuery{Profile: analyzer.Name(), ADOM: result.ADOM, Device: result.Device}, true)
 		if statsErr != nil {
 			result.Warnings = append(result.Warnings, "Log receipt could not be read: "+statsErr.Error())
 		} else {
@@ -1326,23 +1391,41 @@ func (s *Service) SearchLogs(ctx context.Context, profile string, request fortin
 }
 
 func (s *Service) FortiAnalyzerRead(ctx context.Context, profile, resource string, data map[string]any) (any, error) {
+	entry, err := s.analyzerRead(ctx, profile, resource, data)
+	return entry.value, err
+}
+
+func (s *Service) analyzerRead(ctx context.Context, profile, resource string, data map[string]any) (readCacheEntry, error) {
 	resource, err := validateFortiAnalyzerReadResource(resource)
 	if err != nil {
-		return nil, err
+		return readCacheEntry{}, err
 	}
 	analyzer, err := s.analyzer(profile)
 	if err != nil {
-		return nil, err
+		return readCacheEntry{}, err
 	}
 	configured, _ := s.cfg.Profile(analyzer.Name(), config.ProductFortiAnalyzer)
+	var selectedADOM string
 	if err := fortinet.ValidateReadScope(resource, len(configured.ADOMs) > 0, func(adom string) error {
+		selectedADOM = adom
 		return s.validateAnalyzerADOM(analyzer, adom)
 	}); err != nil {
-		return nil, err
+		return readCacheEntry{}, err
 	}
 	ctx, cancel := s.withTimeout(ctx)
 	defer cancel()
-	return s.cachedAnalyzerRead(ctx, analyzer.Name(), resource, data, func() (any, error) { return analyzer.Read(ctx, resource, data) })
+	return s.cachedAnalyzerRead(ctx, analyzer.Name(), resource, data, func() (any, error) {
+		value, err := analyzer.Read(ctx, resource, data)
+		path, _, _ := strings.Cut(strings.ToLower(resource), "?")
+		if err == nil && selectedADOM != "" && (strings.HasSuffix(path, "/logstats") || strings.HasSuffix(path, "/device")) {
+			for _, row := range recordsOf(value) {
+				if !analyzerADOMMatches(row, selectedADOM) {
+					return nil, fmt.Errorf("unverified FortiAnalyzer ADOM on device or log receipt data")
+				}
+			}
+		}
+		return value, err
+	})
 }
 
 const (
@@ -1378,27 +1461,38 @@ func cacheableAnalyzerRead(resource string) bool {
 	return len(parts) == 4 && parts[0] == "dvmdb" && parts[1] == "adom" && parts[3] == "device"
 }
 
-func (s *Service) cachedAnalyzerRead(ctx context.Context, profile, resource string, data map[string]any, read func() (any, error)) (any, error) {
+// Preserve the original read timestamp across cache hits and concurrent callers.
+func (s *Service) cachedAnalyzerRead(ctx context.Context, profile, resource string, data map[string]any, read func() (any, error)) (readCacheEntry, error) {
 	if !cacheableAnalyzerRead(resource) {
-		return read()
+		v, err := read()
+		return readCacheEntry{created: time.Now(), value: v}, err
 	}
 	encoded, _ := json.Marshal(data)
 	key := profile + "\x00" + resource + "\x00" + string(encoded)
 	epoch := s.cacheEpoch.Load()
-	if value, ok := s.loadCached("read", key, analyzerCacheTTL); ok {
-		return value, nil
+	cached := func() (readCacheEntry, bool) {
+		s.cacheMu.Lock()
+		defer s.cacheMu.Unlock()
+		entry, ok := s.readCache[key]
+		return entry, ok && time.Since(entry.created) < analyzerCacheTTL
+	}
+	if entry, ok := cached(); ok {
+		return entry, nil
 	}
 	value, err := s.sharedRead(ctx, "faz\x00"+key, func() (any, error) {
-		if cached, ok := s.loadCached("read", key, analyzerCacheTTL); ok {
-			return cached, nil
+		if entry, ok := cached(); ok {
+			return entry, nil
 		}
-		return read()
+		v, err := read()
+		if err != nil {
+			return nil, err
+		}
+		return s.storeCacheValue(&s.readCache, key, v, analyzerCacheTTL, epoch), nil
 	})
 	if err != nil {
-		return nil, err
+		return readCacheEntry{}, err
 	}
-	s.storeCacheValue(&s.readCache, key, value, analyzerCacheTTL, epoch)
-	return value, nil
+	return value.(readCacheEntry), nil
 }
 
 func (s *Service) loadCached(which, key string, ttl time.Duration) (any, bool) {
@@ -1406,8 +1500,6 @@ func (s *Service) loadCached(which, key string, ttl time.Duration) (any, bool) {
 	defer s.cacheMu.Unlock()
 	var cache map[string]readCacheEntry
 	switch which {
-	case "read":
-		cache = s.readCache
 	case "manager":
 		cache = s.managerCache
 	case "monitor":
@@ -1424,17 +1516,19 @@ func (s *Service) loadCached(which, key string, ttl time.Duration) (any, bool) {
 	return entry.value, true
 }
 
-func (s *Service) storeCacheValue(cache *map[string]readCacheEntry, key string, value any, ttl time.Duration, epoch uint64) {
+func (s *Service) storeCacheValue(cache *map[string]readCacheEntry, key string, value any, ttl time.Duration, epoch uint64) readCacheEntry {
+	entry := readCacheEntry{created: time.Now(), value: value}
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
 	if !s.cacheWriteAllowed(epoch) || cache == nil {
-		return
+		return entry
 	}
 	if *cache == nil {
 		*cache = make(map[string]readCacheEntry)
 	}
 	evictOlderThan(*cache, ttl, func(entry readCacheEntry) time.Time { return entry.created })
-	(*cache)[key] = readCacheEntry{created: time.Now(), value: value}
+	(*cache)[key] = entry
+	return entry
 }
 
 // snapshotPackages returns the package list inventory already read for this
@@ -1477,6 +1571,13 @@ func cacheableManagerRead(resource string) bool {
 	return pathPart == "/sys/status" || pathPart == "/dvmdb/adom"
 }
 
+func (s *Service) deviceCachePrefix() string {
+	if s.store == nil {
+		return ""
+	}
+	return strconv.FormatUint(s.store.IdentityGeneration(), 10) + "\x00"
+}
+
 func cacheableProxyResource(resource string) (time.Duration, bool) {
 	pathPart, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(resource)), "?")
 	switch pathPart {
@@ -1491,6 +1592,9 @@ func cacheableProxyResource(resource string) (time.Duration, bool) {
 		"/api/v2/monitor/system/fortiguard/server-info",
 		"/api/v2/monitor/virtual-wan/sla-log",
 		"/api/v2/monitor/router/bgp/neighbors",
+		"/api/v2/monitor/router/bgp/neighbors6",
+		"/api/v2/monitor/router/bgp/paths",
+		"/api/v2/monitor/router/bgp/paths6",
 		"/api/v2/monitor/router/ospf/neighbors",
 		"/api/v2/cmdb/system/ha":
 		return monitorCacheTTL, true
@@ -1743,44 +1847,28 @@ func (s *Service) warmCachedPolicies(ctx context.Context, snapshot inventory.Sna
 		return
 	}
 	type packageKey struct{ manager, adom, pkg string }
-	seen := make(map[packageKey]struct{})
+	// Reuse the foreground cache check per table. Even a matching OID
+	// cannot establish the age of another table from the same package.
+	cached := make(map[packageKey][]string)
 	s.cacheMu.Lock()
 	for key := range s.policyCache {
 		parts := strings.Split(key, "\x00")
-		if len(parts) != 4 {
-			continue
+		if len(parts) == 4 {
+			k := packageKey{parts[0], parts[1], parts[2]}
+			cached[k] = append(cached[k], parts[3])
 		}
-		seen[packageKey{parts[0], parts[1], parts[2]}] = struct{}{}
-	}
-	cachedOID := make(map[packageKey]int64, len(seen))
-	for key := range seen {
-		var oid int64
-		for _, table := range policyTableNames {
-			entry, ok := s.policyCache[policyTableKey(key.manager, key.adom, key.pkg, table)]
-			if ok {
-				oid = entry.packageOID
-				break
-			}
-		}
-		cachedOID[key] = oid
 	}
 	s.cacheMu.Unlock()
-	for key := range seen {
+	for key, tables := range cached {
 		if ctx.Err() != nil {
 			return
-		}
-		current := s.packageOID(key.manager, key.adom, key.pkg)
-		// A known oid that did not change is still inside the five-minute
-		// TTL. An unknown oid cannot be compared, so those packages are
-		// warmed the way they were before revision tracking.
-		if current != 0 && current == cachedOID[key] {
-			continue
 		}
 		manager, err := s.manager(key.manager)
 		if err != nil {
 			continue
 		}
-		_, _ = s.packagePolicies(ctx, manager, key.adom, key.pkg, policyTableNames, snapshot.GeneratedAt)
+		slices.Sort(tables)
+		_, _ = s.packagePolicies(ctx, manager, key.adom, key.pkg, tables, snapshot.GeneratedAt)
 	}
 }
 
@@ -1812,7 +1900,7 @@ func normalizeReadResource(resource string) (string, error) {
 		return "", fmt.Errorf("resource is required")
 	}
 	if strings.Contains(resource, "..") || strings.ContainsAny(resource, "\r\n") {
-		return "", fmt.Errorf("invalid resource %q: traversal and control characters are not allowed", resource)
+		return "", fmt.Errorf("invalid resource: traversal and control characters are not allowed")
 	}
 	pathPart, query, hasQuery := strings.Cut(resource, "?")
 	if !strings.HasPrefix(pathPart, "/") {
@@ -1835,7 +1923,7 @@ func validateReadResource(product, resource string, prefixes []string, example s
 			return normalized, nil
 		}
 	}
-	return "", fmt.Errorf("%s read resource %q is not a permitted read-only path; use a path under %s (for example %s)", product, resource, strings.Join(prefixes, ", "), example)
+	return "", fmt.Errorf("%s read resource is not a permitted read-only path; use a path under %s (for example %s)", product, strings.Join(prefixes, ", "), example)
 }
 
 func validateFortiManagerReadResource(resource string) (string, error) {

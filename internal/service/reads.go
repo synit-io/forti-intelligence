@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -108,7 +109,7 @@ func policyEntryFresh(entry policyCacheEntry, oid int64, snapshotAt time.Time) b
 	if oid != 0 && entry.packageOID == oid {
 		return true
 	}
-	return oid == 0 && entry.inventoryAt.Equal(snapshotAt)
+	return oid == 0 && entry.packageOID == 0 && entry.inventoryAt.Equal(snapshotAt)
 }
 
 // packageOID is the FortiManager package object id from the inventory
@@ -132,13 +133,13 @@ func (s *Service) packageOID(profile, adom, pkg string) int64 {
 
 // cachedPolicyTables copies the cached tables into found and returns the
 // tables that must be read.
-func (s *Service) cachedPolicyTables(managerName, adom, pkg string, tables []string, snapshotAt time.Time, found map[string][]fortinet.FirewallPolicy) []string {
+func (s *Service) cachedPolicyTables(managerName, adom, pkg string, oid int64, tables []string, snapshotAt time.Time, found map[string][]fortinet.FirewallPolicy) []string {
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
 	var missing []string
 	for _, table := range tables {
 		entry, ok := s.policyCache[policyTableKey(managerName, adom, pkg, table)]
-		if ok && policyEntryFresh(entry, s.packageOID(managerName, adom, pkg), snapshotAt) {
+		if ok && policyEntryFresh(entry, oid, snapshotAt) {
 			found[table] = entry.policies
 			continue
 		}
@@ -156,14 +157,22 @@ func (s *Service) cachedPolicyTables(managerName, adom, pkg string, tables []str
 func (s *Service) packagePolicies(ctx context.Context, manager fortinet.Manager, adom, pkg string, tables []string, snapshotAt time.Time) (map[string][]fortinet.FirewallPolicy, map[string]error) {
 	policies := make(map[string][]fortinet.FirewallPolicy, len(tables))
 	errs := make(map[string]error)
-	missing := s.cachedPolicyTables(manager.Name(), adom, pkg, tables, snapshotAt, policies)
+	// Pin identity before cacheMu. A scheduled refresh can replace a
+	// same-named package without resetting the manual refresh epoch.
+	oid := s.packageOID(manager.Name(), adom, pkg)
+	missing := s.cachedPolicyTables(manager.Name(), adom, pkg, oid, tables, snapshotAt, policies)
 	if len(missing) == 0 {
 		return policies, errs
 	}
 	read := func() (any, error) {
-		return s.readPolicyTables(ctx, manager, adom, pkg, missing, snapshotAt), ctx.Err()
+		return s.readPolicyTables(ctx, manager, adom, pkg, oid, missing, snapshotAt), ctx.Err()
 	}
-	value, _ := s.sharedRead(ctx, "policies\x00"+policyTableKey(manager.Name(), adom, pkg, strings.Join(missing, ",")), read)
+	identity := strconv.FormatInt(oid, 10)
+	if oid == 0 {
+		identity += "@" + strconv.FormatInt(snapshotAt.UnixNano(), 10)
+	}
+	key := policyTableKey(manager.Name(), adom, pkg, strings.Join(missing, ","))
+	value, _ := s.sharedRead(ctx, "policies\x00"+identity+"\x00"+key, read)
 	reads, _ := value.(map[string]fortinet.PolicyTableRead)
 	for _, table := range missing {
 		result, ok := reads[table]
@@ -179,7 +188,7 @@ func (s *Service) packagePolicies(ctx context.Context, manager fortinet.Manager,
 	return policies, errs
 }
 
-func (s *Service) readPolicyTables(ctx context.Context, manager fortinet.Manager, adom, pkg string, tables []string, snapshotAt time.Time) map[string]fortinet.PolicyTableRead {
+func (s *Service) readPolicyTables(ctx context.Context, manager fortinet.Manager, adom, pkg string, packageOID int64, tables []string, snapshotAt time.Time) map[string]fortinet.PolicyTableRead {
 	epoch := s.cacheEpoch.Load()
 	var reads map[string]fortinet.PolicyTableRead
 	if reader, ok := manager.(fortinet.PackagePolicyReader); ok {
@@ -205,9 +214,13 @@ func (s *Service) readPolicyTables(ctx context.Context, manager fortinet.Manager
 			reads[table] = read
 		}
 	}
-	// The package oid comes from the inventory snapshot, which takes the
-	// store's lock; read it before cacheMu so the two locks are never nested.
-	packageOID := s.packageOID(manager.Name(), adom, pkg)
+	if packageOID != s.packageOID(manager.Name(), adom, pkg) {
+		reads = make(map[string]fortinet.PolicyTableRead, len(tables))
+		for _, table := range tables {
+			reads[table] = fortinet.PolicyTableRead{Err: fmt.Errorf("package identity changed during read. Repeat the request")}
+		}
+		return reads
+	}
 	now := time.Now()
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
@@ -245,20 +258,22 @@ func (s *Service) cachedPolicies(ctx context.Context, manager fortinet.Manager, 
 
 // familyPolicies returns the policies that can match a flow of one IP
 // family: firewall/policy (IPv4 and, since FortiOS 6.4, IPv6) and for IPv6
-// also the legacy policy6 table of older ADOMs. Both are read together.
-func (s *Service) familyPolicies(ctx context.Context, manager fortinet.Manager, adom, packageName string, ipv6 bool, snapshotAt time.Time) ([]fortinet.FirewallPolicy, error) {
+// also the legacy policy6 table of older ADOMs. The second return value
+// is the boundary between the two tables in evaluation order.
+func (s *Service) familyPolicies(ctx context.Context, manager fortinet.Manager, adom, packageName string, ipv6 bool, snapshotAt time.Time) ([]fortinet.FirewallPolicy, int, error) {
 	if !ipv6 {
-		return s.cachedPolicies(ctx, manager, adom, packageName, false, snapshotAt)
+		policies, err := s.cachedPolicies(ctx, manager, adom, packageName, false, snapshotAt)
+		return policies, len(policies), err
 	}
 	tables, errs := s.packagePolicies(ctx, manager, adom, packageName, []string{"policy", "policy6"}, snapshotAt)
 	if err := errs["policy"]; err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	policies := append(append([]fortinet.FirewallPolicy(nil), tables["policy"]...), tables["policy6"]...)
 	if err := errs["policy6"]; err != nil {
-		return policies, fmt.Errorf("legacy IPv6 policy table (partial result): %w", err)
+		return policies, len(tables["policy"]), fmt.Errorf("legacy IPv6 policy table (partial result): %w", err)
 	}
-	return policies, nil
+	return policies, len(tables["policy"]), nil
 }
 
 // objectRead is an ADOM's address objects of one IP family and, when
@@ -372,8 +387,10 @@ func (s *Service) readPolicyObjects(ctx context.Context, manager fortinet.Manage
 	}
 	// The parsed fields carry what evaluation needs; the appliance records
 	// would only keep large per-device mappings in memory.
+	read.addresses = slices.Clone(read.addresses)
+	read.services = slices.Clone(read.services)
 	for index := range read.addresses {
-		read.addresses[index].Raw = nil
+		read.addresses[index] = read.addresses[index].ForEvaluation()
 	}
 	for index := range read.services {
 		read.services[index].Raw = nil

@@ -72,7 +72,7 @@ func (m *deskManager) ProxyGet(_ context.Context, adom, device, vdom, resource s
 			map[string]any{"serial_no": "FGT124", "hostname": "fgt-2", "role": "secondary"},
 		}
 	case strings.Contains(resource, "ha-checksums"):
-		result.Data = []any{map[string]any{"checksum": "abc"}, map[string]any{"checksum": "abc"}}
+		result.Data = []any{map[string]any{"serial_no": "FGT123", "checksum": "abc"}, map[string]any{"serial_no": "FGT124", "checksum": "abc"}}
 	case strings.Contains(resource, "/cmdb/system/ha"):
 		result.Data = map[string]any{"mode": "a-p"}
 	case strings.Contains(resource, "bgp/neighbors"):
@@ -210,7 +210,7 @@ func TestSessionMonitorRequestsDeclaredFiltersAndChecksTheBoundedSample(t *testi
 	}
 	value, err := app.GetFirewallSessions(context.Background(), SessionQuery{
 		Device: "fgt", SourceIP: "2001:db8::1", DestinationIP: "2001:db8::2",
-		SourcePort: 52000, DestinationPort: 443, Protocol: "6", PolicyID: 7, Count: 2,
+		SourcePort: 52000, DestinationPort: 443, Protocol: "6", PolicyID: new(7), Count: 2,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -220,7 +220,7 @@ func TestSessionMonitorRequestsDeclaredFiltersAndChecksTheBoundedSample(t *testi
 		t.Fatalf("sample = %#v", result)
 	}
 	manager.proxyOverride = func(string) (any, error) { return []any{}, nil }
-	empty, err := app.GetFirewallSessions(context.Background(), SessionQuery{Device: "fgt", PolicyID: 7})
+	empty, err := app.GetFirewallSessions(context.Background(), SessionQuery{Device: "fgt", PolicyID: new(7)})
 	if err != nil || empty.(map[string]any)["inspected"] != 0 || empty.(map[string]any)["appliance_filter_status"] != "unverified" {
 		t.Fatalf("empty sample = %#v, %v", empty, err)
 	}
@@ -364,7 +364,7 @@ func TestNATPolicyHistoryAndSSLUseCachedReads(t *testing.T) {
 	if manager.objectReads.Load() != reads {
 		t.Fatalf("object reads = %d, want %d from the object cache", manager.objectReads.Load(), reads)
 	}
-	usage, err := app.GetPolicyUsage(context.Background(), PolicyUsageQuery{Device: "fgt", PolicyID: 4, Name: "LAN-users"})
+	usage, err := app.GetPolicyUsage(context.Background(), PolicyUsageQuery{Device: "fgt", PolicyID: new(4), Name: "LAN-users"})
 	if err != nil {
 		t.Fatal(err)
 	}

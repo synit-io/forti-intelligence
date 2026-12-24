@@ -89,7 +89,7 @@ func TestInvestigateChecksEveryWebsiteHopAndAddress(t *testing.T) {
 					hop.Policy.Query.DestinationIP != hop.DestinationIP || hop.Policy.Query.SourceInterface != expectedIngress {
 					t.Fatalf("carrying policy/ingress lost at hop %d: %+v", i, hop.Policy)
 				}
-				if hop.WebFilter == nil || hop.WebFilter.Query.PolicyID != 5 || hop.WebFilter.Query.Profile != expectedProfile ||
+				if hop.WebFilter == nil || hop.WebFilter.Query.PolicyID != 5 || hop.WebFilter.Query.Package != "pkg" || hop.WebFilter.Query.Table != "policy" || hop.WebFilter.Query.Profile != expectedProfile ||
 					hop.WebFilter.Query.ADOM != expectedADOM || hop.WebFilter.Query.Device != expectedDevice || hop.WebFilter.Query.VDOM != "root" {
 					t.Fatalf("web-filter scope lost at hop %d: %+v", i, hop.WebFilter)
 				}

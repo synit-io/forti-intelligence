@@ -67,12 +67,12 @@ func TestLookupPoliciesDerivesDestinationInterfaceFromConfiguredRoutes(t *testin
 		t.Fatalf("connected candidate = %#v", c)
 	}
 
-	// Route evidence never creates a candidate on its own.
+	// A fallback stays labelled as such, with its own configured route.
 	fallback, err := app.LookupPolicies(context.Background(), PolicyLookupInput{SourceIP: "192.0.2.10", DestinationIP: "8.8.8.8", DestinationPort: 53, Protocol: "udp"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c := fallback.CandidateDevices[0]; c.Resolution != "fallback-all-inventory-devices" || len(c.Routing) != 0 {
+	if c := fallback.CandidateDevices[0]; c.Resolution != "fallback-all-inventory-devices" || len(c.Routing) != 1 || strings.Join(c.DestinationInterfaces, ",") != "wan1" || len(fallback.Matches) != 1 || fallback.Matches[0].Policy.PolicyID != 1 {
 		t.Fatalf("fallback candidate = %#v", c)
 	}
 

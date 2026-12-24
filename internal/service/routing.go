@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,7 +26,7 @@ type RouteLookupInput struct {
 	IP              string `json:"ip" jsonschema:"Destination IPv4 or IPv6 address, or a hostname resolved with the MCP host's DNS (up to 4 addresses of the source's family are evaluated), for example 8.8.8.8 or www.example.com"`
 	SourceIP        string `json:"source_ip,omitempty" jsonschema:"Source address of the flow; needed to evaluate policy routes and SD-WAN rules with source conditions"`
 	SourceInterface string `json:"source_interface,omitempty" jsonschema:"Ingress interface or zone; derived from source_ip ownership when omitted"`
-	Protocol        string `json:"protocol,omitempty" jsonschema:"tcp, udp, sctp, icmp, icmpv6 or an IP protocol number; rules with a protocol condition stay tentative when omitted"`
+	Protocol        string `json:"protocol,omitempty" jsonschema:"tcp, udp, sctp, icmp, icmpv6, gre, esp or an IP protocol number; rules with a protocol condition stay tentative when omitted"`
 	DestinationPort int    `json:"destination_port,omitempty" jsonschema:"Destination port for rules with a port range"`
 	SourcePort      int    `json:"source_port,omitempty" jsonschema:"Source port for policy-route source-port conditions; matching restricted rules remain tentative when omitted"`
 	Profile         string `json:"profile,omitempty" jsonschema:"Limit to one FortiManager profile name"`
@@ -54,6 +55,7 @@ type RouteLookupOutput struct {
 type RoutePath struct {
 	Hops []RouteHop `json:"hops"`
 	// End says why the walk stopped: leaves_managed_network, scope_boundary, local_gateway,
+	// local_in, local_out, ambiguous_vrf, vrf_boundary, not_resolved,
 	// destination_connected, no_route, blackhole, ambiguous_next_hop,
 	// tentative_decision, loop or max_hops.
 	End string `json:"end"`
@@ -63,7 +65,16 @@ type RoutePath struct {
 	Note              string `json:"note"`
 }
 
+// RouteEgress preserves a gatewayless alternative alongside named next hops.
+type RouteEgress struct {
+	Interface string `json:"interface,omitempty"`
+	Gateway   string `json:"gateway,omitempty"`
+	Family    string `json:"family"`
+	VRF       int    `json:"vrf"`
+}
+
 type RouteHop struct {
+	Egress           []RouteEgress            `json:"egress,omitempty"`
 	VRF              int                      `json:"vrf"`
 	Flow             *WireFlow                `json:"flow,omitempty"`
 	Translation      *Translation             `json:"translation,omitempty"`
@@ -90,6 +101,8 @@ const (
 // RouteDecision is the configured forwarding decision of one device VDOM in
 // FortiOS order: policy routes, then SD-WAN rules, then the routing table.
 type RouteDecision struct {
+	Egress           []RouteEgress              `json:"egress,omitempty"`
+	Family           string                     `json:"family"`
 	VRF              int                        `json:"vrf"`
 	Protocol         string                     `json:"protocol,omitempty"`
 	Profile          string                     `json:"profile"`
@@ -242,7 +255,7 @@ func (s *Service) resolveRouteAddress(ctx context.Context, input RouteLookupInpu
 			return output, protocolErr
 		}
 		tuple.protocol, _ = protocolToNumber(protocol)
-		if isICMP(protocol) {
+		if portlessProtocol(protocol) {
 			tuple.srcPort, tuple.dstPort = 0, 0
 		}
 	}
@@ -264,6 +277,39 @@ func (s *Service) resolveRouteAddress(ctx context.Context, input RouteLookupInpu
 		decision, _ := s.routeDecision(ctx, snapshot, device, candidate.VDOM, deviceTuple, &output.RouteResult)
 		output.Decisions = append(output.Decisions, decision)
 	}
+	// A policy route can supply the only route to a destination. An
+	// interface address can also be present without a connected prefix.
+	for _, d := range snapshot.Devices {
+		q := base.Scope
+		if q.Profile != "" && d.Profile != q.Profile || q.ADOM != "" && d.ADOM != q.ADOM || q.Device != "" && d.Name != q.Device {
+			continue
+		}
+		consider := func(vdom string) {
+			vdom = routeVDOM(vdom)
+			key := scopeKey{d.Profile, d.ADOM, d.Name, vdom}
+			if _, ok := seen[key]; ok || q.VDOM != "" && q.VDOM != vdom {
+				return
+			}
+			seen[key] = struct{}{}
+			flow := tuple
+			flow.ingress = ingressSelectors(d, vdom, input.SourceInterface, tuple.src)
+			decision, _ := s.routeDecision(ctx, snapshot, d, vdom, flow, &output.RouteResult)
+			if decision.Stage != "no_route" || decision.Confidence == "tentative" {
+				output.Decisions = append(output.Decisions, decision)
+			}
+		}
+		for _, route := range d.PolicyRoutes {
+			if route.Status != "disable" && route.Action != "deny" {
+				consider(route.VDOM)
+			}
+		}
+		for _, iface := range d.Interfaces {
+			if inventory.InterfaceHasAddress(iface, tuple.dst) || tuple.src.IsValid() && inventory.InterfaceHasAddress(iface, tuple.src) {
+				consider(iface.VDOM)
+			}
+		}
+	}
+	output.Ambiguous = output.Ambiguous || len(output.Decisions) > 1
 	if input.Follow {
 		output.Path = s.followRoute(ctx, snapshot, original, input, tuple, &output.RouteResult)
 	}
@@ -287,6 +333,17 @@ func (s *Service) routeDecision(ctx context.Context, snapshot inventory.Snapshot
 	resolver, notes := s.routeResolver(ctx, device, vdom, tuple.dst.Is6(), snapshot.GeneratedAt, result)
 	decision := evaluateRouting(device, vdom, tuple, resolver)
 	decision.Notes = append(decision.Notes, notes...)
+	if gap := forwardingEvidenceGap(device, vdom); gap != "" {
+		decision.Confidence = "tentative"
+		decision.Notes = append(decision.Notes, gap)
+		// The initial route query may be scoped to a different device.
+		for _, failure := range snapshot.Errors {
+			if failure.Profile == device.Profile && failure.ADOM == device.ADOM && failure.Device == device.Name &&
+				(failure.Stage == "list_routes" || failure.Stage == "list_interfaces" || failure.Stage == "list_interface_zones") {
+				result.Errors = append(result.Errors, failure)
+			}
+		}
+	}
 	for _, gateway := range decision.Gateways {
 		address, err := netip.ParseAddr(gateway)
 		if err != nil {
@@ -456,7 +513,7 @@ func (s *Service) followRoute(ctx context.Context, snapshot, original inventory.
 		if input.traceNAT || input.recordFlow || input.inverse != nil {
 			incoming = &flow
 		}
-		path.Hops = append(path.Hops, RouteHop{VRF: decision.VRF, Flow: incoming, Translation: translation,
+		path.Hops = append(path.Hops, RouteHop{Egress: decision.Egress, VRF: decision.VRF, Flow: incoming, Translation: translation,
 			Hop: hop, Profile: device.Profile, ADOM: device.ADOM, Device: device.Name, VDOM: vdom, Ingress: ingress,
 			Stage: decision.Stage, Confidence: decision.Confidence, EgressInterfaces: decision.EgressInterfaces,
 			EgressZones: decision.EgressZones, Gateways: decision.Gateways, NextHops: decision.NextHops,
@@ -464,6 +521,9 @@ func (s *Service) followRoute(ctx context.Context, snapshot, original inventory.
 		})
 		path.LastManagedDevice = device.Name
 		switch {
+		case decision.Stage == "local_in" || decision.Stage == "local_out":
+			path.End, path.Note = decision.Stage, decision.Notes[0]
+			return path
 		case decision.Confidence == "tentative":
 			path.End = "tentative_decision"
 			path.Note = fmt.Sprintf("Routing on %s/%s is tentative; the path stops here. Read this hop's notes before choosing a continuation.", device.Name, vdom)
@@ -471,6 +531,9 @@ func (s *Service) followRoute(ctx context.Context, snapshot, original inventory.
 		case decision.Stage == "no_route" || decision.Stage == "blackhole":
 			path.End = decision.Stage
 			path.Note = fmt.Sprintf("%s/%s has no usable configured route to %s (%s).", device.Name, vdom, tuple.dst, decision.Stage)
+			return path
+		case len(decision.Egress) > 1 || len(decision.NextHops) > 1 || outsideScope && len(decision.NextHops) > 0:
+			path.End, path.Note = "ambiguous_next_hop", "Multiple egress attachments or gateway owners remain. Check the installed route and ingress before following a branch."
 			return path
 		case len(decision.Gateways) == 0 && !direct:
 			if decision.Stage != "routing_table" || len(decision.Routes) == 0 || decision.Routes[0].Kind != "connected" {
@@ -480,7 +543,7 @@ func (s *Service) followRoute(ctx context.Context, snapshot, original inventory.
 			path.End = "destination_connected"
 			path.Note = fmt.Sprintf("%s/%s reaches %s on a connected network (%s).", device.Name, vdom, tuple.dst, strings.Join(decision.EgressInterfaces, ", "))
 			return path
-		case len(decision.NextHops) == 0 && localGateways(device, decision.Gateways):
+		case len(decision.NextHops) == 0 && localGateways(device, vdom, decision.Gateways):
 			path.End = "local_gateway"
 			path.Note = fmt.Sprintf("%s/%s routes %s to a gateway that is one of its own interface addresses (%s): the next hop is local (a tunnel endpoint, a loopback or the device itself), so the configured path stops here and the downstream filtering of that path stays unverified.", device.Name, vdom, tuple.dst, strings.Join(decision.Gateways, ", "))
 			return path
@@ -500,12 +563,6 @@ func (s *Service) followRoute(ctx context.Context, snapshot, original inventory.
 			return path
 		case hop >= maxRouteHops:
 			path.End, path.Note = "max_hops", fmt.Sprintf("Stopped after %d hops.", maxRouteHops)
-			return path
-		}
-		owners := uniqueOwnerDevices(decision.NextHops)
-		if len(owners) != 1 || !direct && len(decision.Gateways) != 1 {
-			path.End = "ambiguous_next_hop"
-			path.Note = fmt.Sprintf("%s/%s has several next hops (%s); follow each candidate with resolve_route and device.", device.Name, vdom, strings.Join(decision.Gateways, ", "))
 			return path
 		}
 		owner := decision.NextHops[0]
@@ -538,14 +595,6 @@ func bestConnected(device fortinet.Device, ip netip.Addr) []inventory.RouteCandi
 	return connected
 }
 
-func uniqueOwnerDevices(owners []inventory.NextHopOwner) []string {
-	var devices []string
-	for _, owner := range owners {
-		devices = append(devices, owner.Profile+"/"+owner.ADOM+"/"+owner.Device+"/"+owner.VDOM)
-	}
-	return uniqueStrings(devices)
-}
-
 func findDevice(snapshot inventory.Snapshot, profile, adom, name string) (fortinet.Device, bool) {
 	for _, device := range snapshot.Devices {
 		if device.Profile == profile && device.ADOM == adom && device.Name == name {
@@ -559,29 +608,42 @@ func findDevice(snapshot inventory.Snapshot, profile, adom, name string) (fortin
 // enters on, or the explicit interface when given.
 func ingressSelectors(device fortinet.Device, vdom, explicit string, src netip.Addr) []string {
 	if explicit = strings.TrimSpace(explicit); explicit != "" {
-		selectors := []string{explicit}
+		var members []string
 		for _, iface := range device.Interfaces {
-			if routeVDOM(iface.VDOM) == routeVDOM(vdom) && iface.Name == explicit && iface.Zone != "" {
-				selectors = append(selectors, iface.Zone)
+			if routeVDOM(iface.VDOM) != routeVDOM(vdom) {
+				continue
+			}
+			if iface.Name == explicit {
+				if iface.Zone != "" {
+					return []string{explicit, iface.Zone}
+				}
+				return []string{explicit}
+			}
+			if iface.Zone == explicit {
+				members = append(members, iface.Name)
 			}
 		}
-		return selectors
+		if src.IsValid() && len(members) > 0 {
+			members = interfacesContaining(device.Interfaces, members, net.IP(src.AsSlice()))
+		}
+		return append(uniqueStrings(members), explicit)
 	}
 	if !src.IsValid() {
 		return nil
 	}
 	best, _ := inventory.BestRoutes(device, src, vdom)
-	var selectors []string
+	var selectors, zones []string
 	for _, route := range best {
 		if route.Kind != "connected" {
 			continue
 		}
 		selectors = append(selectors, route.Interface)
 		if route.Zone != "" {
-			selectors = append(selectors, route.Zone)
+			zones = append(zones, route.Zone)
 		}
 	}
-	return uniqueStrings(selectors)
+	// The per-hop lookup expects a physical ingress before any zone labels.
+	return append(uniqueStrings(selectors), uniqueStrings(zones)...)
 }
 
 // routeResolver loads ADOM address objects only when a policy route or
@@ -616,7 +678,7 @@ func (s *Service) routeResolver(ctx context.Context, device fortinet.Device, vdo
 	// The same ADOM read serves every device of the ADOM, so its error would
 	// otherwise be reported once per device.
 	result.Errors = dedupeRefreshErrors(append(result.Errors, objects.errors...))
-	notes := []string{"Rule address objects were resolved with their ADOM values; per-device dynamic mappings were not evaluated."}
+	notes := []string{"Rule address objects use scoped device mappings when verified and ADOM values otherwise. Unresolved mappings remain tentative."}
 	if len(objects.errors) > 0 {
 		notes = append(notes, "Rule address objects could not be read completely, so policy-route and SD-WAN rules that name address objects stay undecided.")
 	}
@@ -624,7 +686,7 @@ func (s *Service) routeResolver(ctx context.Context, device fortinet.Device, vdo
 	if len(objects.addresses) == 0 {
 		return nil, notes
 	}
-	return newAddressResolver(objects.addresses), notes
+	return scopedAddressResolver(objects.addresses, device, vdom), notes
 }
 
 // dedupeRefreshErrors drops repeated structured errors. One ADOM-level read
@@ -647,7 +709,7 @@ func dedupeRefreshErrors(errors []inventory.RefreshError) []inventory.RefreshErr
 // localGateways reports whether every gateway of the decision is an address of
 // the device itself. Such a next hop is local (tunnel endpoint, loopback or the
 // device itself), not a step beyond the managed network.
-func localGateways(device fortinet.Device, gateways []string) bool {
+func localGateways(device fortinet.Device, vdom string, gateways []string) bool {
 	if len(gateways) == 0 {
 		return false
 	}
@@ -656,16 +718,7 @@ func localGateways(device fortinet.Device, gateways []string) bool {
 		if err != nil {
 			return false
 		}
-		local := false
-		for _, iface := range device.Interfaces {
-			// Only the device's own address is a local next hop. An address
-			// inside one of its subnets is the normal peering gateway.
-			if configured := net.ParseIP(strings.TrimSpace(iface.IP)); configured != nil && configured.Equal(net.IP(address.AsSlice())) {
-				local = true
-				break
-			}
-		}
-		if !local {
+		if !inventory.DeviceHasAddress(device, vdom, address) {
 			return false
 		}
 	}
@@ -694,12 +747,39 @@ func hasObjectNames(names []string) bool {
 func evaluateRouting(device fortinet.Device, vdom string, tuple routeTuple, resolver *addressResolver) RouteDecision {
 	vdom = routeVDOM(vdom)
 	decision := RouteDecision{VRF: deviceVRF(device, vdom), Profile: device.Profile, ADOM: device.ADOM, Device: device.Name, VDOM: vdom, Confidence: "configured"}
-	table, _ := inventory.BestRoutes(device, tuple.dst, vdom)
-	decision.Routes = table
 	family := "ipv4"
 	if tuple.dst.Is6() {
 		family = "ipv6"
 	}
+
+	decision.Family = family
+	switch {
+	case inventory.DeviceHasAddress(device, vdom, tuple.dst):
+		decision.Stage, decision.Confidence = "local_in", "tentative"
+		decision.Notes = []string{"Destination equals a firewall interface address. Check local-in policy, service access and possible VIP overlap before assuming transit."}
+		return decision
+	case inventory.DeviceHasAddress(device, vdom, tuple.src):
+		decision.Stage, decision.Confidence = "local_out", "tentative"
+		decision.Notes = []string{"Source equals a firewall interface address. Check locally originated traffic and possible NAT overlap before assuming transit."}
+		return decision
+	}
+	// A zone can identify several possible physical ingress interfaces.
+	// Matching any single member as certain would change rule precedence.
+	var ingress string
+	for _, iface := range device.Interfaces {
+		if routeVDOM(iface.VDOM) != vdom || !slices.Contains(tuple.ingress, iface.Name) {
+			continue
+		}
+		if ingress != "" && ingress != iface.Name {
+			decision.Confidence = "tentative"
+			decision.Notes = append(decision.Notes, "Multiple ingress interfaces remain. Supply the physical source interface to resolve forwarding.")
+			tuple.ingress = nil
+			break
+		}
+		ingress = iface.Name
+	}
+	table, _ := inventory.BestRoutes(device, tuple.dst, vdom)
+	decision.Routes = table
 
 	// 1. Policy routes, in configured order.
 	skipSDWAN := false
@@ -747,7 +827,7 @@ policyLoop:
 				}
 			}
 			for _, rule := range config.Rules {
-				if rule.Status == "disable" {
+				if rule.Status == "disable" || rule.Family != "" && rule.Family != family {
 					continue
 				}
 				state, reason := matchSDWANRule(rule, tuple, resolver)
@@ -809,6 +889,24 @@ policyLoop:
 }
 
 func addEgress(decision *RouteDecision, device fortinet.Device, vdom, iface, gateway string) {
+	if gateway != "" {
+		ip, err := netip.ParseAddr(gateway)
+		if err != nil || ip.Zone() != "" || ip.Unmap().Is6() != (decision.Family == "ipv6") {
+			decision.Confidence = "tentative"
+			decision.Notes = append(decision.Notes, "Unusable or wrong-family next hop. Verify the installed gateway.")
+			gateway = ""
+		} else if ip.IsUnspecified() {
+			gateway = ""
+		}
+	}
+	if iface == "" {
+		decision.Confidence = "tentative"
+		decision.Notes = append(decision.Notes, "The configured route does not identify an egress interface. Verify the installed attachment.")
+	}
+	pair := RouteEgress{Interface: iface, Gateway: gateway, Family: decision.Family, VRF: decision.VRF}
+	if !slices.Contains(decision.Egress, pair) {
+		decision.Egress = append(decision.Egress, pair)
+	}
 	if iface != "" {
 		decision.EgressInterfaces = uniqueStrings(append(decision.EgressInterfaces, iface))
 		for _, candidate := range device.Interfaces {
@@ -868,7 +966,7 @@ func sdwanRuleMembers(config fortinet.SDWANConfig, rule fortinet.SDWANRule, rout
 			continue
 		}
 		seen[member.SeqNum] = true
-		result = append(result, member)
+		result = append(result, routed[member.SeqNum])
 	}
 	return result
 }
@@ -976,6 +1074,9 @@ func matchIngress(devices []string, negate bool, ingress []string) (matchState, 
 // Empty conditions and "all" match every address.
 func matchRouteAddress(subnets, objects []string, negate bool, address netip.Addr, resolver *addressResolver, label string) (matchState, string) {
 	if len(subnets) == 0 && !hasObjectNames(objects) {
+		if negate && len(objects) > 0 {
+			return noMatch, ""
+		}
 		return fullMatch, ""
 	}
 	if !address.IsValid() {
@@ -983,8 +1084,10 @@ func matchRouteAddress(subnets, objects []string, negate bool, address netip.Add
 	}
 	matched, known := false, true
 	for _, subnet := range subnets {
-		if prefix, err := netip.ParsePrefix(subnet); err == nil && prefix.Contains(address) {
-			matched = true
+		if prefix, err := netip.ParsePrefix(subnet); err != nil {
+			known = false
+		} else if prefix.Contains(address) {
+			return matchNegated(true, negate)
 		}
 	}
 	if !matched && hasObjectNames(objects) {
@@ -994,12 +1097,16 @@ func matchRouteAddress(subnets, objects []string, negate bool, address netip.Add
 			ip := net.IP(address.AsSlice())
 			objectMatched, objectKnown, _ := resolver.matches(objects, ip, false)
 			matched = objectMatched
-			known = objectKnown || objectMatched
+			known = objectKnown && (known || objectMatched)
 		}
 	}
-	if !matched && !known {
+	if !known {
 		return unresolvedMatch, label + " address object not resolvable"
 	}
+	return matchNegated(matched, negate)
+}
+
+func matchNegated(matched, negate bool) (matchState, string) {
 	if matched != negate {
 		return fullMatch, ""
 	}

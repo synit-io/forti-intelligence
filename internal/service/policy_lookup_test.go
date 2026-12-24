@@ -210,7 +210,7 @@ func TestLookupPoliciesResolvesFQDNAndEvaluatesEachAddress(t *testing.T) {
 	app.resolver = resolver
 
 	output, err := app.LookupPolicies(context.Background(), PolicyLookupInput{
-		SourceIP: "10.0.0.1", DestinationIP: "dns.example.test", DestinationPort: 53, Protocol: "udp",
+		SourceIP: "10.0.0.42", DestinationIP: "dns.example.test", DestinationPort: 53, Protocol: "udp",
 	})
 	if err != nil {
 		t.Fatalf("LookupPolicies() error = %v", err)
@@ -535,7 +535,7 @@ func TestLookupPoliciesUsesIPv6PolicyFamily(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LookupPolicies() error = %v", err)
 	}
-	if len(output.Matches) != 1 || output.Matches[0].Policy.PolicyID != 60 || manager.ipv6PolicyCalls != 1 {
+	if len(output.Matches) != 1 || output.Matches[0].Policy.PolicyID != 60 || output.Matches[0].Table != "policy6" || manager.ipv6PolicyCalls != 1 {
 		t.Fatalf("matches = %#v, ipv6 policy calls = %d", output.Matches, manager.ipv6PolicyCalls)
 	}
 }

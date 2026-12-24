@@ -153,6 +153,12 @@ func TestInvestigateUsesResolvedWebsiteScope(t *testing.T) {
 	}
 }
 
+// Only the policy table fails in this fixture. A missing monitor payload
+// would represent a second independent failure.
+func (m *failingPolicyListManager) ProxyGet(context.Context, string, string, string, string) (fortinet.ProxyResult, error) {
+	return fortinet.ProxyResult{Data: []any{}}, nil
+}
+
 func TestPolicyUsageReportsTableErrors(t *testing.T) {
 	app, manager := lookupFixture(t, []fortinet.FirewallPolicy{lanToWAN(1, "accept", "ALL")}, nil, nil)
 	app.managers["fmg"] = &failingPolicyListManager{fakeManager: manager}
@@ -195,5 +201,67 @@ func TestLiveLookupCacheEvictsExpiredEntries(t *testing.T) {
 	}
 	if len(app.liveLookupCache) != 1 {
 		t.Fatalf("live cache retains expired entry after new insert: entries=%d", len(app.liveLookupCache))
+	}
+}
+
+func TestLiveLookupRejectsConflictingScopeBeforeCache(t *testing.T) {
+	app, manager := lookupFixture(t, []fortinet.FirewallPolicy{lanToWAN(7, "accept", "ALL")}, nil, nil)
+	const key = "test-adom-primary/fgt/root/lan/tcp"
+	for _, raw := range []any{
+		map[string]any{"device": "other"},
+		[]any{map[string]any{"response": map[string]any{"vd": "blue"}}},
+		map[string]any{"results": []any{}, "has_more": 1},
+	} {
+		manager.live[key] = fortinet.ProxyResult{Raw: raw, Data: map[string]any{"policyid": float64(7)}}
+		got := lookup(t, app, PolicyLookupInput{}).LiveLookups
+		if len(got) != 1 || got[0].Error == "" || got[0].Result != nil || got[0].Agreement != "" {
+			t.Fatalf("invalid live evidence accepted: %+v", got)
+		}
+	}
+	manager.live[key] = fortinet.ProxyResult{Data: map[string]any{"policyid": float64(7)}}
+	if got := lookup(t, app, PolicyLookupInput{}).LiveLookups; len(got) != 1 || got[0].PolicyID == nil || *got[0].PolicyID != 7 || manager.policyLookupCalls != 4 {
+		t.Fatalf("failed lookup cached: %+v", got)
+	}
+}
+
+func TestAmbiguousLivePolicyID(t *testing.T) {
+	for _, data := range []any{
+		[]any{map[string]any{"policyid": float64(7)}, map[string]any{"policyid": float64(8)}},
+		map[string]any{"policyid": float64(7.5)},
+		map[string]any{"policy_id": float64(7), "policyid": nil},
+	} {
+		if id := livePolicyID(data); id != nil {
+			t.Fatalf("reported policy %d for ambiguous answer", *id)
+		}
+	}
+}
+
+func TestLiveRouteRejectsConflictingScopeBeforeCache(t *testing.T) {
+	app, m, _ := deskFixture(t)
+	row := map[string]any{"vrf": 0, "interface": "wan", "ip_mask": "0.0.0.0/0", "device": "other"}
+	m.proxyOverride = func(string) (any, error) { return map[string]any{"has_more": "1", "results": []any{row}}, nil }
+	q := RouteLookupInput{Device: "fgt", VDOM: "root", IP: "10.1.1.2", Live: true}
+	got, err := app.ResolveRoute(t.Context(), q)
+	if err != nil || got.LiveRoute.Status != "unavailable" || len(got.LiveRoute.Matches) != 0 {
+		t.Fatalf("cross-device route: %+v %v", got.LiveRoute, err)
+	}
+	row["device"] = "fgt"
+	got, err = app.ResolveRoute(t.Context(), q)
+	if err != nil || got.LiveRoute.Status != "partial" || len(got.LiveRoute.Matches) != 1 || m.proxyCalls.Load() != 2 {
+		t.Fatalf("partial route: %+v %v", got.LiveRoute, err)
+	}
+}
+
+func TestListPoliciesPreservesTableAcrossPages(t *testing.T) {
+	app, m := lookupFixture(t, []fortinet.FirewallPolicy{{PolicyID: 7, SourceAddresses6: []string{"all"}}}, nil, nil)
+	for offset, table := range []string{"policy", "policy6"} {
+		value, err := app.ListPolicies(t.Context(), PolicyListInput{Device: "fgt", Package: "pkg", IPVersion: "ipv6", PolicyID: new(7), Offset: offset, Limit: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		matches := value.(map[string]any)["packages"].(map[string]any)["pkg"].([]fortinet.FirewallPolicy)
+		if len(matches) != 1 || matches[0].Table != table || m.policies["test-adom-primary/pkg"][0].Table != "" {
+			t.Fatalf("page %d: %+v", offset, matches)
+		}
 	}
 }

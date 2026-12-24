@@ -66,13 +66,26 @@ func (s *Service) liveRoute(ctx context.Context, snapshot inventory.Snapshot, sc
 		evidence.Error = fmt.Sprintf("VDOM %q is not inventoried on this device", scope.VDOM)
 		return evidence
 	}
-	proxy, err := s.GetFortiManagerSettings(ctx, device.Profile, device.ADOM, device.Name, scope.VDOM, resource)
+	monitor, err := s.deviceMonitor(device, scope.VDOM)
 	if err != nil {
 		evidence.Error = err.Error()
 		return evidence
 	}
+	proxy, err := s.readProxy(ctx, monitor.manager, monitor.DeviceScope, resource, monitor)
+	if err != nil {
+		evidence.Error = err.Error()
+		return evidence
+	}
+	if monitor.generation != s.deviceCachePrefix() {
+		evidence.Error = "Inventory identity changed during route lookup."
+		return evidence
+	}
 	evidence.ReadAt = proxy.ReadAt
 	readLiveRoute(proxy.Data, dest, evidence)
+	if _, meta, _ := monitorRecords(proxy.Raw); meta.truncated && evidence.Status == "available" {
+		evidence.Status = "partial"
+		evidence.Warnings = append(evidence.Warnings, "The appliance indicated that more routing rows were available.")
+	}
 	return evidence
 }
 
@@ -131,10 +144,7 @@ func readLiveRoute(data any, dest netip.Addr, evidence *LiveRouteEvidence) {
 			group = bestPrefix{bits: prefix.Bits(), match: LiveRouteMatch{Prefix: prefix.Masked().String(), VRF: vrf}}
 		}
 		if prefix.Bits() == group.bits {
-			group.match.NextHops = append(group.match.NextHops, LiveRouteNextHop{
-				Gateway: monitorText(row, "gateway"), Interface: monitorText(row, "interface"), Type: monitorText(row, "type", "protocol"),
-				Distance: monitorNumber(row, "distance"), Metric: monitorNumber(row, "metric"), Priority: monitorNumber(row, "priority"),
-			})
+			group.match.NextHops = append(group.match.NextHops, liveNextHop(row))
 			best[vrfKey] = group
 		}
 	}
@@ -184,6 +194,13 @@ func readLiveRoute(data any, dest netip.Addr, evidence *LiveRouteEvidence) {
 	}
 	if unknownCost {
 		partial("Some matching rows omit route type or costs needed to compare next hops.")
+	}
+}
+
+func liveNextHop(row map[string]any) LiveRouteNextHop {
+	return LiveRouteNextHop{
+		Gateway: monitorText(row, "gateway"), Interface: monitorText(row, "interface"), Type: monitorText(row, "type", "protocol"),
+		Distance: monitorNumber(row, "distance"), Metric: monitorNumber(row, "metric"), Priority: monitorNumber(row, "priority"),
 	}
 }
 

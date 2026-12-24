@@ -48,7 +48,7 @@ func CompactInvestigate(input InvestigateInput, full InvestigateOutput) CompactI
 		EvidenceSources: []string{"FortiManager inventory and configured routing", "FortiManager configured policy and scoped FortiGate live lookup when available"},
 		Coverage:        InvestigationCoverage{Policy: "inspect per-hop complete, errors and warnings", WebFilter: "not requested", Logs: "not requested", NAT: "Upstream NAT is not resolved; downstream lookups use the original tuple.", ReturnPath: "not checked"},
 		Omitted:         make(map[string]int), OmissionNotice: "Duplicate first-hop policy/web-filter and route-hop copies, plus raw live-lookup payloads, are omitted. Counts describe representation only, not evidence completeness. Scoped identifiers remain usable with focused tools or detail=full."}
-	if input.DestinationPort == 0 && !isICMP(normalizeProtocol(input.Protocol)) {
+	if input.DestinationPort == 0 && !portlessProtocol(normalizeProtocol(input.Protocol)) {
 		out.Coverage.Policy = "skipped: destination_port omitted"
 	}
 	if input.URL != "" {
@@ -67,15 +67,27 @@ func CompactInvestigate(input InvestigateInput, full InvestigateOutput) CompactI
 		reply := CompactInvestigate(InvestigateInput{}, *full.ReturnPath)
 		out.ReturnPath = &reply.InvestigateOutput
 		out.Coverage.ReturnPath = "inferred, inspect return_path"
+		out.EvidenceSources = append(out.EvidenceSources, "Inferred return path from the last managed egress")
 	}
 	if input.PerHopLogs {
 		out.Coverage.Logs = "inspect each hop's logs, errors and next_action"
 	} else if input.IncludeLogs {
 		out.Coverage.Logs = "not completed; inspect errors"
 		if full.Logs != nil {
-			out.Coverage.Logs = "inspect logs.complete, error_details and next_action"
-			out.EvidenceSources = append(out.EvidenceSources, "FortiAnalyzer observed logs")
+			out.Coverage.Logs = "inspect logs.complete, task_complete, page_readable, error_details and next_action"
 		}
+	}
+	// A per-hop search has no top-level Logs field. Include its source
+	// exactly once, even when only partial task evidence was returned.
+	hasLogs := false
+	for direction := &full; direction != nil && !hasLogs; direction = direction.ReturnPath {
+		hasLogs = direction.Logs != nil
+		for _, hop := range direction.Hops {
+			hasLogs = hasLogs || hop.Logs != nil
+		}
+	}
+	if hasLogs {
+		out.EvidenceSources = append(out.EvidenceSources, "FortiAnalyzer observed logs")
 	}
 	out.Route = compactRoute(full.Route, out.Omitted)
 	out.Hops = append([]InvestigateHop(nil), full.Hops...)

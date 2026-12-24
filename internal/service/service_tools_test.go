@@ -123,7 +123,7 @@ func TestListPoliciesPagesFiltersAndSharesTheCache(t *testing.T) {
 	if manager.packageReads.Load() != 0 || manager.policyReads.Load() != 1 {
 		t.Fatalf("package reads = %d policy reads = %d", manager.packageReads.Load(), manager.policyReads.Load())
 	}
-	value, err = app.ListPolicies(context.Background(), PolicyListInput{ADOM: "test-adom-branch", Device: "fgt", PolicyID: 5, IPVersion: "ipv6"})
+	value, err = app.ListPolicies(context.Background(), PolicyListInput{ADOM: "test-adom-branch", Device: "fgt", PolicyID: new(5), IPVersion: "ipv6"})
 	if err != nil {
 		t.Fatal(err)
 	}

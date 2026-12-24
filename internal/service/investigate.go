@@ -94,7 +94,7 @@ func (s *Service) Investigate(ctx context.Context, input InvestigateInput) (Inve
 	if err := validateICMP(protocol, input.ICMPType, input.ICMPCode); err != nil {
 		return InvestigateOutput{}, err
 	}
-	if isICMP(protocol) {
+	if portlessProtocol(protocol) {
 		input.Protocol = protocol
 		input.SourcePort, input.DestinationPort = 0, 0
 	}
@@ -146,7 +146,7 @@ func (s *Service) Investigate(ctx context.Context, input InvestigateInput) (Inve
 		}
 	}
 
-	if input.DestinationPort == 0 && !isICMP(protocol) {
+	if input.DestinationPort == 0 && !portlessProtocol(protocol) {
 		output.Warnings = append(output.Warnings, "destination_port was omitted, so the firewall policy lookup was skipped")
 	} else if ctx.Err() == nil {
 		policyInput := PolicyLookupInput{VRF: input.VRF,
@@ -246,14 +246,21 @@ func (s *Service) Investigate(ctx context.Context, input InvestigateInput) (Inve
 				hop.Errors = append(hop.Errors, "web_filter: request deadline ended before this hop was evaluated")
 				continue
 			}
+			if hop.Route.Stage == "local_in" || hop.Route.Stage == "local_out" {
+				hop.Warnings = append(hop.Warnings, "Transit web filtering skipped for possible local traffic.")
+				continue
+			}
 			decision := sharedPolicyDecision(hop.Policy, hop.Route.Device)
+			if hop.Policy != nil && !hop.Policy.Complete {
+				decision = nil
+			}
 			if decision != nil && (decision.Action == "deny" || decision.Action == "implicit_deny") {
 				hop.Warnings = append(hop.Warnings, "Web filtering is skipped for this configured denial. Read the verdict's confidence and unresolved conditions before treating it as an effective block.")
 				continue
 			}
-			id := 0
-			if decision != nil && hop.Policy.Complete {
-				id = decision.PolicyID
+			id, pkg, table := 0, "", ""
+			if decision != nil && decision.PolicyID > 0 {
+				id, pkg, table = decision.PolicyID, decision.Package, decision.Table
 			}
 			if id == 0 {
 				hop.Warnings = append(hop.Warnings, "No unique carrying policy is proven; web-filter results list candidate profiles on this scoped hop.")
@@ -262,7 +269,7 @@ func (s *Service) Investigate(ctx context.Context, input InvestigateInput) (Inve
 			}
 			check, checkErr := s.CheckWebFilter(ctx, CheckWebFilterInput{
 				Category: category, URL: input.URL, Profile: hop.Route.Profile, ADOM: hop.Route.ADOM,
-				Device: hop.Route.Device, VDOM: hop.Route.VDOM, PolicyID: id,
+				Device: hop.Route.Device, VDOM: hop.Route.VDOM, PolicyID: id, Package: pkg, Table: table,
 			})
 			if checkErr == nil || len(check.Profiles) > 0 || len(check.Errors) > 0 {
 				hop.WebFilter = &check
@@ -338,7 +345,7 @@ func sharedPolicyDecision(policy *PolicyLookupOutput, device string) *PolicyDeci
 		// Different protocols can identify the same carrying policy.
 		if decision.Profile != selected.Profile || decision.ADOM != selected.ADOM ||
 			decision.Device != selected.Device || decision.VDOM != selected.VDOM ||
-			decision.Package != selected.Package || decision.DestinationIP != selected.DestinationIP ||
+			decision.Package != selected.Package || decision.Table != selected.Table || decision.DestinationIP != selected.DestinationIP ||
 			decision.PolicyID != selected.PolicyID || decision.Action != selected.Action ||
 			decision.Confidence != selected.Confidence {
 			return nil
@@ -358,7 +365,7 @@ func LogResultUsable(result fortinet.LogSearchResult) bool { return logResultUsa
 // logResultUsable reports whether a log search returned something worth
 // attaching. TaskID and Records are untyped appliance values.
 func logResultUsable(result fortinet.LogSearchResult) bool {
-	if result.Complete || result.TimedOut || result.Resumed || result.Count > 0 || result.TotalCount > 0 || result.Progress > 0 {
+	if result.Complete || result.PageReadable || result.TimedOut || result.Resumed || result.Count > 0 || result.TotalCount > 0 || result.Progress > 0 {
 		return true
 	}
 	return !emptyAny(result.TaskID) || !emptyAny(result.Records)

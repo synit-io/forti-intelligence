@@ -282,17 +282,11 @@ func TestVIPExternalPortGatesTranslation(t *testing.T) {
 	if matched, known, _ := resolver.side([]string{"vip-web"}, false, net.ParseIP("203.0.113.10"), false, &flow); !matched || !known {
 		t.Fatalf("VIP destination on forwarded port: matched=%v known=%v", matched, known)
 	}
-	if mapped := resolver.mappedIPs([]string{"vip-web"}, net.ParseIP("203.0.113.10"), 8443, "tcp"); len(mapped) != 1 {
-		t.Fatalf("mappedIPs on the VIP port = %v, want the mapped address", mapped)
-	}
-	if mapped := resolver.mappedIPs([]string{"vip-web"}, net.ParseIP("203.0.113.10"), 443, "tcp"); len(mapped) != 0 {
-		t.Fatalf("mappedIPs on another port = %v, want no translation", mapped)
-	}
-	if evidence := resolver.translations([]string{"vip-web"}, net.ParseIP("203.0.113.10"), 443, "tcp"); len(evidence) != 0 {
-		t.Fatalf("translations on another port = %v, want no translation", evidence)
-	}
-	if evidence := resolver.translations([]string{"vip-web"}, net.ParseIP("203.0.113.10"), 8443, "tcp"); len(evidence) != 1 {
-		t.Fatalf("translations on the VIP port = %v, want one entry", evidence)
+	for _, tc := range []struct{ port, want int }{{8443, 1}, {443, 0}} {
+		targets, uncertain := resolver.vipTargets([]string{"vip-web"}, net.ParseIP("203.0.113.10"), tc.port, "tcp")
+		if uncertain || len(targets) != tc.want || len(vipEvidence(targets)) != tc.want || tc.want == 1 && targets[0].MappedIP != "10.0.0.10" {
+			t.Fatalf("VIP targets for port %d: %+v, uncertain=%v", tc.port, targets, uncertain)
+		}
 	}
 }
 

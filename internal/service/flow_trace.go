@@ -23,10 +23,12 @@ func (f WireFlow) reverse() WireFlow {
 }
 
 type Translation struct {
-	Before WireFlow  `json:"before"`
-	After  WireFlow  `json:"after"`
-	Source string    `json:"source"`
-	ReadAt time.Time `json:"read_at"`
+	ReportedFields   []string  `json:"reported_fields,omitempty"`
+	AssumedUnchanged []string  `json:"assumed_unchanged,omitempty"`
+	Before           WireFlow  `json:"before"`
+	After            WireFlow  `json:"after"`
+	Source           string    `json:"source"`
+	ReadAt           time.Time `json:"read_at"`
 }
 
 // Only the locally verified five-tuple qualifies. A configured pool or VIP
@@ -41,7 +43,7 @@ func (s *Service) sessionTranslation(ctx context.Context, scope DeviceScope, f W
 	}
 	sample := result.(map[string]any)
 	rows := sample["sessions"].([]map[string]any)
-	if len(rows) != 1 || sample["unreadable_rows"] != 0 || sample["limit_reached"] == true {
+	if len(rows) != 1 || sample["unreadable_rows"] != 0 || sample["indeterminate_rows"] != 0 || sample["limit_reached"] == true {
 		return nil, "No unique exact session in a readable, untruncated sample. Translation remains unknown."
 	}
 	row := rows[0]
@@ -50,12 +52,21 @@ func (s *Service) sessionTranslation(ctx context.Context, scope DeviceScope, f W
 			return nil, "Session VRF is missing or conflicts with the selected routing instance. Translation remains unknown."
 		}
 	}
+	readAt, _ := sample["read_at"].(time.Time)
+	tr := &Translation{Before: f, Source: "fortigate_session", ReadAt: readAt}
 	after := f
 	for _, side := range []struct {
 		field string
 		ip    *string
 		port  *int
 	}{{"snat", &after.SourceIP, &after.SourcePort}, {"dnat", &after.DestinationIP, &after.DestinationPort}} {
+		for _, key := range []string{side.field, side.field + "_port"} {
+			if row[key] == nil {
+				tr.AssumedUnchanged = append(tr.AssumedUnchanged, key)
+			} else {
+				tr.ReportedFields = append(tr.ReportedFields, key)
+			}
+		}
 		if raw := row[side.field]; raw != nil {
 			ip, err := netip.ParseAddr(fmt.Sprint(raw))
 			if err != nil || ip.Zone() != "" || ip.IsUnspecified() || ip.Is4() != netip.MustParseAddr(*side.ip).Is4() {
@@ -74,7 +85,8 @@ func (s *Service) sessionTranslation(ctx context.Context, scope DeviceScope, f W
 	if after == f {
 		return nil, "The sampled session reports no changed NAT fields. Unreported translations remain unverified."
 	}
-	return &Translation{Before: f, After: after, Source: "fortigate_session", ReadAt: time.Now()}, "Only reported changes are applied. Unreported fields are assumed unchanged."
+	tr.After = after
+	return tr, "Only reported changes are applied. Unreported fields are assumed unchanged."
 }
 
 func (s *Service) correlateHop(ctx context.Context, input InvestigateInput, hop *InvestigateHop) (*fortinet.LogSearchResult, error) {
@@ -94,18 +106,23 @@ func (s *Service) correlateHop(ctx context.Context, input InvestigateInput, hop 
 	if err != nil {
 		return nil, err
 	}
-	name := investigationLoggedName(rows, d.Serial)
+	name, reason := investigationLoggedName(rows, d.Serial)
 	if name == "" {
-		return nil, fmt.Errorf("no unique serial and logged device name, search skipped")
+		return nil, fmt.Errorf("no unique serial and logged device name, search skipped. %s", reason)
 	}
 	f := h.Flow
+	if f == nil {
+		return nil, fmt.Errorf("no concrete hop flow, search skipped")
+	}
+	input.Protocol = f.Protocol
 	input.SourceIP, input.DestinationIP = f.SourceIP, f.DestinationIP
 	input.SourcePort, input.DestinationPort = f.SourcePort, f.DestinationPort
 	filter := investigationLogFilter(input, RouteLookupOutput{})
 	if filter == "" {
 		return nil, fmt.Errorf("no concrete hop flow, search skipped")
 	}
-	logs, err := s.SearchLogs(ctx, input.LogProfile, fortinet.LogSearchRequest{ADOM: adom, Device: name, LogType: "traffic", Filter: andFilter(filter, "vd="+strconv.Quote(h.VDOM)), Limit: 25, StartTime: input.LogStart, EndTime: input.LogEnd})
+	request := fortinet.LogSearchRequest{ADOM: adom, Device: name, LogType: "traffic", Filter: andFilter(filter, "vd="+strconv.Quote(h.VDOM)), Limit: 25, StartTime: input.LogStart, EndTime: input.LogEnd}
+	logs, err := s.investigationSearch(ctx, input, RouteLookupOutput{}, request, d.Serial, h.VDOM)
 	if err != nil && !logResultUsable(logs) {
 		return nil, err
 	}

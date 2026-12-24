@@ -57,7 +57,9 @@ type CheckWebFilterInput struct {
 	ADOM     string `json:"adom,omitempty" jsonschema:"Limit evaluation to one ADOM. All inventoried ADOMs of the profile are evaluated when omitted and no device is given."`
 	Device   string `json:"device,omitempty" jsonschema:"One inventoried FortiGate. Specify profile and adom for duplicate names. Only assigned packages are read."`
 	VDOM     string `json:"vdom,omitempty" jsonschema:"Limit results to this VDOM of the device."`
-	PolicyID int    `json:"policy_id,omitempty" jsonschema:"Firewall policy that carries the user's traffic on device (for example from lookup_firewall_policy): only the web filter profile it applies is evaluated. Requires device."`
+	PolicyID int    `json:"policy_id,omitempty" jsonschema:"Policy number on device. Supply package and table from lookup_firewall_policy to disambiguate repeated IDs."`
+	Package  string `json:"package,omitempty" jsonschema:"Exact assigned package path, including any folders. Requires policy_id and device."`
+	Table    string `json:"table,omitempty" jsonschema:"Policy table from the carrying rule. Requires policy_id and device."`
 }
 
 // ratingScope names the device a rating is requested for.
@@ -128,16 +130,18 @@ type LocalRatingEvidence struct {
 }
 
 type WebFilterPolicyUsage struct {
-	Package       string                   `json:"package"`
-	Table         string                   `json:"table"`
-	PolicyID      int                      `json:"policy_id"`
-	Name          string                   `json:"name,omitempty"`
-	Action        string                   `json:"action,omitempty"`
-	Via           string                   `json:"via"`
-	SSLSSHProfile string                   `json:"ssl_ssh_profile,omitempty"`
-	InstallOn     []fortinet.PackageMember `json:"install_on,omitempty"`
-	Devices       []string                 `json:"devices,omitempty"`
-	devices       []WebFilterDevice
+	WebFilterProfile string `json:"webfilter_profile,omitempty"`
+	groupMissing     bool
+	Package          string                   `json:"package"`
+	Table            string                   `json:"table"`
+	PolicyID         int                      `json:"policy_id"`
+	Name             string                   `json:"name,omitempty"`
+	Action           string                   `json:"action,omitempty"`
+	Via              string                   `json:"via"`
+	SSLSSHProfile    string                   `json:"ssl_ssh_profile,omitempty"`
+	InstallOn        []fortinet.PackageMember `json:"install_on,omitempty"`
+	Devices          []string                 `json:"devices,omitempty"`
+	devices          []WebFilterDevice
 }
 
 // WebFilterDevice is one device VDOM that receives a profile through a
@@ -152,23 +156,24 @@ type WebFilterDevice struct {
 }
 
 type WebFilterProfileResult struct {
-	Profile             string                   `json:"profile"`
-	ADOM                string                   `json:"adom"`
-	Source              string                   `json:"source"`
-	Manager             string                   `json:"fortimanager_profile"`
-	Decision            string                   `json:"decision"`
-	Reason              string                   `json:"reason"`
-	CategorySource      string                   `json:"category_source,omitempty"`
-	EffectiveCategories []CategoryRef            `json:"effective_categories,omitempty"`
-	FortiGuardFiltering string                   `json:"fortiguard_filtering"`
-	CategoryFilters     []CategoryFilterEvidence `json:"category_filters,omitempty"`
-	URLFilter           *URLFilterEvidence       `json:"url_filter,omitempty"`
-	URLFilterTable      string                   `json:"url_filter_table,omitempty"`
-	LocalRating         *LocalRatingEvidence     `json:"local_rating,omitempty"`
-	InspectionMode      string                   `json:"inspection_mode,omitempty"`
-	Policies            []WebFilterPolicyUsage   `json:"policies,omitempty"`
-	Devices             []WebFilterDevice        `json:"devices,omitempty"`
-	Warnings            []string                 `json:"warnings,omitempty"`
+	urlUnknown, categoryUnknown bool
+	Profile                     string                   `json:"profile"`
+	ADOM                        string                   `json:"adom"`
+	Source                      string                   `json:"source"`
+	Manager                     string                   `json:"fortimanager_profile"`
+	Decision                    string                   `json:"decision"`
+	Reason                      string                   `json:"reason"`
+	CategorySource              string                   `json:"category_source,omitempty"`
+	EffectiveCategories         []CategoryRef            `json:"effective_categories,omitempty"`
+	FortiGuardFiltering         string                   `json:"fortiguard_filtering"`
+	CategoryFilters             []CategoryFilterEvidence `json:"category_filters,omitempty"`
+	URLFilter                   *URLFilterEvidence       `json:"url_filter,omitempty"`
+	URLFilterTable              string                   `json:"url_filter_table,omitempty"`
+	LocalRating                 *LocalRatingEvidence     `json:"local_rating,omitempty"`
+	InspectionMode              string                   `json:"inspection_mode,omitempty"`
+	Policies                    []WebFilterPolicyUsage   `json:"policies,omitempty"`
+	Devices                     []WebFilterDevice        `json:"devices,omitempty"`
+	Warnings                    []string                 `json:"warnings,omitempty"`
 }
 
 type WebFilterSummary struct {
@@ -183,7 +188,18 @@ type WebFilterSummary struct {
 	PoliciesEvaluated int      `json:"policies_evaluated"`
 }
 
+// Coverage separates the dependencies of a profile decision from evidence
+// that the profile is actually referenced by a policy in scope.
+type WebFilterCoverage struct {
+	Profiles        string `json:"profiles"`
+	URLRules        string `json:"url_rules"`
+	CategoryActions string `json:"category_actions"`
+	PolicyUsage     string `json:"policy_usage"`
+}
+
 type WebFilterCheckOutput struct {
+	Coverage    WebFilterCoverage        `json:"coverage"`
+	Candidates  []WebFilterPolicyUsage   `json:"policy_candidates,omitempty"`
 	Query       CheckWebFilterInput      `json:"query"`
 	Host        string                   `json:"host,omitempty"`
 	Path        string                   `json:"path,omitempty"`
@@ -194,9 +210,7 @@ type WebFilterCheckOutput struct {
 	Errors      []inventory.RefreshError `json:"errors,omitempty"`
 	Warnings    []string                 `json:"warnings,omitempty"`
 	Limitations []string                 `json:"limitations"`
-	// Complete is false when the response budget ended before every ADOM's
-	// configuration was read; repeating the check shortly returns the rest,
-	// because the reads continue into the cache.
+	// Complete also requires a resolved rule identity when one was requested.
 	Complete bool `json:"complete"`
 }
 
@@ -408,11 +422,19 @@ func (s *Service) CheckWebFilter(ctx context.Context, input CheckWebFilterInput)
 	input.ADOM = strings.TrimSpace(input.ADOM)
 	input.Device = strings.TrimSpace(input.Device)
 	input.VDOM = strings.TrimSpace(input.VDOM)
+	input.Package = strings.TrimSpace(input.Package)
+	input.Table = strings.TrimSpace(input.Table)
+	if input.Table != "" && !slices.Contains(policyTableNames, input.Table) {
+		return WebFilterCheckOutput{}, fmt.Errorf("table must be one of %s", strings.Join(policyTableNames, ", "))
+	}
+	if input.PolicyID == 0 && (input.Package != "" || input.Table != "") {
+		return WebFilterCheckOutput{}, fmt.Errorf("package and table require policy_id and device")
+	}
 	if input.Category == "" && input.URL == "" {
 		return WebFilterCheckOutput{}, fmt.Errorf("category or url is required: get the category with rate_url and pass it, together with the url for URL-specific rules")
 	}
 	if input.PolicyID < 0 || input.PolicyID > 0 && input.Device == "" {
-		return WebFilterCheckOutput{}, fmt.Errorf("policy_id needs device: policy IDs are unique only within the packages of one FortiGate")
+		return WebFilterCheckOutput{}, fmt.Errorf("a positive policy_id needs device, and may need package and table")
 	}
 	var target webTarget
 	if input.URL != "" {
@@ -476,14 +498,23 @@ func (s *Service) CheckWebFilter(ctx context.Context, input CheckWebFilterInput)
 			}
 			return output, fmt.Errorf("device %q is not inventoried in the selected profile and ADOM; verify profile, adom and device", input.Device)
 		}
+		if input.VDOM != "" && len(selected.VDOMs) > 0 && !slices.Contains(selected.VDOMs, input.VDOM) {
+			return output, fmt.Errorf("vdom %q is not inventoried on device %q", input.VDOM, input.Device)
+		}
 		adoms = []string{selected.ADOM}
 		packageScope = append([]string{}, packageNamesForCandidate(*selected, input.VDOM)...)
+		if input.Package != "" {
+			if !slices.Contains(packageScope, input.Package) {
+				return output, fmt.Errorf("package is not assigned in the selected device and VDOM scope")
+			}
+			packageScope = []string{input.Package}
+		}
 		sort.Strings(packageScope)
 	}
 
 	names := staticCategoryNames()
 	if input.Device != "" {
-		key := ratingChoice{profile: manager.Name(), adom: adoms[0], device: input.Device, vdom: routeVDOM(input.VDOM)}.key()
+		key := s.deviceCachePrefix() + ratingChoice{profile: manager.Name(), adom: adoms[0], device: input.Device, vdom: routeVDOM(input.VDOM)}.key()
 		s.webFilter.mu.Lock()
 		entry, ok := s.webFilter.categories[key]
 		s.webFilter.mu.Unlock()
@@ -511,7 +542,7 @@ func (s *Service) CheckWebFilter(ctx context.Context, input CheckWebFilterInput)
 
 	loads := make([]*webFilterLoad, len(adoms))
 	for index, adom := range adoms {
-		loads[index] = s.webFilterLoadFor(reader, manager, adom, packageScope, snapshot.GeneratedAt)
+		loads[index] = s.webFilterLoadFor(reader, manager, adom, packageScope, input.Table, snapshot.GeneratedAt)
 	}
 	for _, load := range loads {
 		select {
@@ -519,8 +550,15 @@ func (s *Service) CheckWebFilter(ctx context.Context, input CheckWebFilterInput)
 		case <-ctx.Done():
 		}
 	}
-	output.Complete = true
-
+	coverage := &output.Coverage
+	*coverage = WebFilterCoverage{Profiles: "complete", URLRules: "complete", CategoryActions: "complete", PolicyUsage: "complete"}
+	if input.URL == "" {
+		coverage.URLRules = "not_requested"
+	}
+	if snapshot.GeneratedAt.IsZero() {
+		coverage.PolicyUsage = "unknown"
+	}
+	output.Summary.Unknown = []string{}
 	var global *webFilterConfig
 	loadGlobal := func() *webFilterConfig {
 		if global == nil {
@@ -534,23 +572,26 @@ func (s *Service) CheckWebFilter(ctx context.Context, input CheckWebFilterInput)
 	for index, adom := range adoms {
 		config, ready := loads[index].view()
 		if !ready {
-			output.Complete = false
+			coverage.Profiles, coverage.PolicyUsage, coverage.CategoryActions = "unknown", "unknown", "unknown"
+			if input.URL != "" {
+				coverage.URLRules = "unknown"
+			}
 			output.Warnings = append(output.Warnings, fmt.Sprintf("Web filter configuration of ADOM %s is still being read from FortiManager; repeat the lookup shortly, the reads continue in the background.", adom))
 			continue
 		}
 		output.Errors = append(output.Errors, config.errors...)
 		appendUniqueStrings(&output.Warnings, config.warnings...)
-		if packageScope != nil && (packageScopeUnavailable(snapshot, manager.Name(), adom) || !config.usagePending && len(config.packages) < len(packageScope)) {
+		if packageScopeUnavailable(snapshot, manager.Name(), adom) || packageScope != nil && !config.usagePending && len(config.packages) < len(packageScope) {
 			config.packagesFailed = true
 			output.Warnings = append(output.Warnings, "Device package assignments could not be verified against the current ADOM inventory. Refresh inventory before drawing conclusions.")
 		}
 		output.Summary.PackagesEvaluated += len(config.packages)
 		switch {
 		case config.usagePending:
-			output.Complete = false
-			output.Warnings = append(output.Warnings, fmt.Sprintf("Policy usage in ADOM %s is still being read; profile decisions are complete, but policies and devices are missing. Repeat the lookup shortly for them.", adom))
+			coverage.PolicyUsage = "unknown"
+			output.Warnings = append(output.Warnings, fmt.Sprintf("Policy usage in ADOM %s is still being read; profile evidence may be available, but policies and devices are missing. Repeat the lookup shortly for them.", adom))
 		case config.packagesFailed:
-			output.Complete = false
+			coverage.PolicyUsage = "unknown"
 			output.Warnings = append(output.Warnings, fmt.Sprintf("Policy usage in ADOM %s could not be verified completely because package or policy reads failed; see errors.", adom))
 		}
 		output.Summary.PoliciesEvaluated += config.policyCount()
@@ -573,83 +614,82 @@ func (s *Service) CheckWebFilter(ctx context.Context, input CheckWebFilterInput)
 			profiles = append(profiles, profile)
 			sources[profile.Name] = "adom"
 		}
-		usage := webFilterPolicyUsage(config, groups, snapshot, manager.Name(), adom)
-		missingProfiles := make([]string, 0)
-		for name := range usage {
-			if _, known := sources[name]; !known {
+		usage := webFilterPolicyUsage(config, groups, snapshot, manager.Name(), adom, input)
+		if missingProfileGroup(usage) && !config.failedStage("list_profile_groups") {
+			groups = append(slices.Clone(groups), loadGlobal().groups...)
+			usage = webFilterPolicyUsage(config, groups, snapshot, manager.Name(), adom, input)
+		}
+		if config.failedStage("list_webfilter_profiles") {
+			coverage.Profiles = "unknown"
+		}
+		if missingProfileGroup(usage) {
+			coverage.Profiles, coverage.PolicyUsage = "unknown", "unknown"
+			output.Warnings = append(output.Warnings, fmt.Sprintf("A referenced profile group in %s could not be resolved. Its web filtering is unknown.", adom))
+		}
+		var missingProfiles []string
+		for name, refs := range usage {
+			if name != "" && sources[name] == "" {
 				missingProfiles = append(missingProfiles, name)
 			}
-		}
-		if hasUnresolvedGroups(config) {
-			globalConfig := loadGlobal()
-			groups = append(append([]fortinet.ProfileGroup(nil), config.groups...), globalConfig.groups...)
-			usage = webFilterPolicyUsage(config, groups, snapshot, manager.Name(), adom)
-			missingProfiles = missingProfiles[:0]
-			for name := range usage {
-				if _, known := sources[name]; !known {
-					missingProfiles = append(missingProfiles, name)
+			for _, ref := range refs {
+				if input.PolicyID != 0 {
+					output.Candidates = append(output.Candidates, ref)
+				}
+				if len(ref.devices) == 0 && input.Device != "" {
+					coverage.PolicyUsage = "unknown"
 				}
 			}
 		}
 		sort.Strings(missingProfiles)
-		tables := config.tables
-		if len(missingProfiles) > 0 || profilesNeedGlobalTables(profiles, config.tables) {
-			globalConfig := loadGlobal()
-			for _, name := range missingProfiles {
-				for _, profile := range globalConfig.profiles {
-					if profile.Name == name {
-						profiles = append(profiles, profile)
-						sources[name] = "global"
-					}
-				}
-				if sources[name] == "" {
-					output.Warnings = append(output.Warnings, fmt.Sprintf("Web filter profile %q is referenced by policies in ADOM %s but was found neither in the ADOM nor in the global ADOM.", name, adom))
+		var globalProfiles []fortinet.WebFilterProfile
+		if len(missingProfiles) > 0 && !config.failedStage("list_webfilter_profiles") {
+			globalProfiles = loadGlobal().profiles
+		}
+		for _, name := range missingProfiles {
+			for _, profile := range globalProfiles {
+				if profile.Name == name {
+					profiles = append(profiles, profile)
+					sources[name] = "global"
+					break
 				}
 			}
-			tables = append(append([]fortinet.URLFilterTable(nil), config.tables...), globalConfig.tables...)
+			if sources[name] == "" {
+				coverage.Profiles = "unknown"
+				output.Summary.Unknown = append(output.Summary.Unknown, name+" ("+adom+")")
+				output.Warnings = append(output.Warnings, fmt.Sprintf("Web filter profile %q referenced in ADOM %s could not be resolved. Filtering is unknown.", name, adom))
+			}
 		}
 
+		tables := config.tables
+		canReadGlobalTables := input.URL != "" && !config.failedStage("list_urlfilter_tables")
 		for _, profile := range profiles {
+			label := profile.Name + " (" + adom + ")"
+			policies := usage[profile.Name]
+			if input.Device != "" && !config.usagePending && len(policies) == 0 {
+				if input.PolicyID == 0 && !config.packagesFailed {
+					output.Summary.NotOnDevice = append(output.Summary.NotOnDevice, label)
+				}
+				continue
+			}
+			if input.PolicyID > 0 && config.usagePending {
+				continue
+			}
+			if canReadGlobalTables && profile.URLFilterTable != "" && findURLFilterTable(tables, profile.URLFilterTable) == nil {
+				tables = append(slices.Clone(tables), loadGlobal().tables...)
+				canReadGlobalTables = false
+			}
 			result := evaluateWebFilterProfile(profile, tables, config, target, ratingIDs, ratingSource, adomNames)
 			result.ADOM = adom
 			result.Manager = manager.Name()
 			result.Source = sources[profile.Name]
-			label := profile.Name + " (" + adom + ")"
-			policies := usage[profile.Name]
-			if input.Device != "" && !config.usagePending {
-				scoped, unknownScope := scopeUsageToDevice(policies, input.Device, input.VDOM)
-				if len(scoped) == 0 {
-					// Only the device's packages were read, so a profile without
-					// a policy there is "not on this device"; whether other
-					// devices use it is not known from this lookup.
-					if !config.packagesFailed {
-						output.Summary.NotOnDevice = append(output.Summary.NotOnDevice, label)
-					}
-					continue
-				}
-				if unknownScope {
-					result.Warnings = append(result.Warnings, "Some policies have no resolved device assignment in inventory; they are kept although they may not be installed on the requested device.")
-				}
-				policies = scoped
+			if result.urlUnknown {
+				coverage.URLRules = "unknown"
 			}
-			if input.PolicyID > 0 {
-				// Only the profile the named policy applies is relevant.
-				if config.usagePending {
-					continue
-				}
-				var kept []WebFilterPolicyUsage
-				for _, usage := range policies {
-					if usage.PolicyID == input.PolicyID {
-						kept = append(kept, usage)
-					}
-				}
-				if len(kept) == 0 {
-					continue
-				}
-				policies = kept
+			if result.categoryUnknown {
+				coverage.CategoryActions = "unknown"
 			}
 			result.Policies = policies
-			result.Devices = usageDeviceUnion(policies, input.Device, input.VDOM)
+			result.Devices = usageDeviceUnion(policies)
 			// Unused profiles are listed once in the summary rather than with a
 			// warning on each profile.
 			if len(policies) == 0 && !config.packagesFailed && !config.usagePending {
@@ -663,7 +703,36 @@ func (s *Service) CheckWebFilter(ctx context.Context, input CheckWebFilterInput)
 	}
 
 	output.Summary.ProfilesEvaluated = len(output.Profiles)
-	output.Summary.Blocked, output.Summary.Allowed, output.Summary.Conditional, output.Summary.Unknown = []string{}, []string{}, []string{}, []string{}
+	if input.PolicyID > 0 && coverage.PolicyUsage == "complete" {
+		switch len(output.Candidates) {
+		case 0:
+			coverage.PolicyUsage = "unknown"
+			output.Warnings = append(output.Warnings, fmt.Sprintf("Policy %d was not found in the selected assignment. Verify package, table and installation.", input.PolicyID))
+		case 1:
+			output.Candidates = nil
+		default:
+			coverage.PolicyUsage = "unknown"
+			sort.SliceStable(output.Candidates, func(i, j int) bool {
+				a, b := output.Candidates[i], output.Candidates[j]
+				if a.Package != b.Package {
+					return a.Package < b.Package
+				}
+				return a.Table < b.Table
+			})
+			output.Warnings = append(output.Warnings, "The policy ID identifies several rules. Profiles are candidates. Specify the exact package and table before attributing filtering.")
+		}
+	}
+	if coverage.Profiles == "unknown" || input.PolicyID > 0 && coverage.PolicyUsage == "unknown" && len(output.Profiles) == 0 {
+		coverage.CategoryActions = "unknown"
+		if input.URL != "" {
+			coverage.URLRules = "unknown"
+		}
+	}
+	if coverage.Profiles != "complete" || coverage.PolicyUsage != "complete" {
+		output.Summary.UnusedProfiles, output.Summary.NotOnDevice = nil, nil
+	}
+	output.Complete = coverage.Profiles == "complete" && coverage.PolicyUsage == "complete" && coverage.URLRules != "unknown" && coverage.CategoryActions == "complete"
+	output.Summary.Blocked, output.Summary.Allowed, output.Summary.Conditional = []string{}, []string{}, []string{}
 	for _, result := range output.Profiles {
 		label := result.Profile + " (" + result.ADOM + ")"
 		switch result.Decision {
@@ -678,14 +747,14 @@ func (s *Service) CheckWebFilter(ctx context.Context, input CheckWebFilterInput)
 		}
 	}
 	if len(output.Profiles) == 0 && input.PolicyID > 0 && output.Complete {
-		output.Warnings = append(output.Warnings, fmt.Sprintf("Policy %d on %s applies no web filter profile in the packages read (no web filter profile, UTM or the policy disabled, or the policy is not in this device's packages); web filtering does not act on traffic of this policy unless live configuration differs.", input.PolicyID, input.Device))
+		output.Warnings = append(output.Warnings, fmt.Sprintf("Policy %d on %s has no enabled web filter profile in the selected configuration. Check installation and running state separately.", input.PolicyID, input.Device))
 	} else if len(output.Profiles) == 0 {
 		if !output.Complete {
 			// Reads failed, so "no profile" is not a finding about the
 			// configuration.
-			output.Warnings = append(output.Warnings, "No web filter profile could be evaluated because part of the configuration could not be read; the absence of a web filter profile is not established. See errors and warnings, then repeat the lookup.")
+			output.Warnings = append(output.Warnings, "Filtering remains unknown. Review unresolved dependencies and scope before concluding that no profile applies.")
 		} else if input.Device != "" {
-			output.Warnings = append(output.Warnings, fmt.Sprintf("No web filter profile is applied by an enabled policy on %s; web filtering does not act on this traffic there unless live configuration differs.", input.Device))
+			output.Warnings = append(output.Warnings, fmt.Sprintf("No enabled policy in the selected packages applies a web filter profile on %s. Verify running configuration separately.", input.Device))
 		} else {
 			output.Warnings = append(output.Warnings, "No web filter profiles were read in the selected scope; check errors and the ADOM selection.")
 		}
@@ -708,61 +777,29 @@ func scopedWebDevice(snapshot inventory.Snapshot, profile, adom, name string) (*
 	return selected, nil
 }
 
-func hasUnresolvedGroups(config *webFilterConfig) bool {
-	known := make(map[string]bool, len(config.groups))
-	for _, group := range config.groups {
-		known[group.Name] = true
-	}
-	for _, packages := range config.policies {
-		for _, policies := range packages {
-			for _, policy := range policies {
-				if strings.EqualFold(policy.ProfileType, "group") && policy.ProfileGroup != "" && !known[policy.ProfileGroup] {
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
-
-func profilesNeedGlobalTables(profiles []fortinet.WebFilterProfile, tables []fortinet.URLFilterTable) bool {
-	for _, profile := range profiles {
-		if profile.URLFilterTable != "" && findURLFilterTable(tables, profile.URLFilterTable) == nil {
+func (c *webFilterConfig) failedStage(stage string) bool {
+	for _, err := range c.errors {
+		if err.Stage == stage {
 			return true
 		}
 	}
 	return false
 }
 
-// scopeUsageToDevice keeps policies installed on device (and vdom when set).
-// Policies without any resolved device are kept and reported as unknown.
-func scopeUsageToDevice(policies []WebFilterPolicyUsage, device, vdom string) ([]WebFilterPolicyUsage, bool) {
-	var scoped []WebFilterPolicyUsage
-	unknown := false
-	for _, policy := range policies {
-		if len(policy.devices) == 0 {
-			scoped = append(scoped, policy)
-			unknown = true
-			continue
-		}
-		for _, target := range policy.devices {
-			if target.Device == device && (vdom == "" || target.VDOM == "" || target.VDOM == vdom) {
-				scoped = append(scoped, policy)
-				break
-			}
+func missingProfileGroup(usage map[string][]WebFilterPolicyUsage) bool {
+	for _, p := range usage[""] {
+		if p.groupMissing {
+			return true
 		}
 	}
-	return scoped, unknown
+	return false
 }
 
-func usageDeviceUnion(policies []WebFilterPolicyUsage, device, vdom string) []WebFilterDevice {
+func usageDeviceUnion(policies []WebFilterPolicyUsage) []WebFilterDevice {
 	seen := make(map[string]bool)
 	var result []WebFilterDevice
 	for _, policy := range policies {
 		for _, target := range policy.devices {
-			if device != "" && (target.Device != device || (vdom != "" && target.VDOM != "" && target.VDOM != vdom)) {
-				continue
-			}
 			key := target.Device + "/" + target.VDOM + "/" + target.Package
 			if seen[key] {
 				continue
@@ -802,7 +839,7 @@ func (s *Service) attachPackageStatus(ctx context.Context, manager fortinet.Mana
 		return
 	}
 	epoch := s.cacheEpoch.Load()
-	prefix := manager.Name() + "\x00" + adom + "\x00"
+	prefix := s.deviceCachePrefix() + manager.Name() + "\x00" + adom + "\x00"
 	statuses := make(map[string]fortinet.PackageStatus, len(wanted))
 	missing := make([]fortinet.PackageMember, 0, len(wanted))
 	keys := make([]string, 0, len(wanted))
@@ -873,11 +910,11 @@ func (s *Service) attachPackageStatus(ctx context.Context, manager fortinet.Mana
 			if !found {
 				continue
 			}
-			if status.Package == "" || status.Package == device.Package || strings.HasSuffix(device.Package, "/"+status.Package) {
-				device.PackageStatus = status.Status
-			} else {
-				device.PackageStatus = fmt.Sprintf("%s (installed package %s)", status.Status, status.Package)
+			if status.Package == "" || status.Package != device.Package || status.Device != device.Device || routeVDOM(status.VDOM) != routeVDOM(device.VDOM) {
+				appendUniqueStrings(warnings, fmt.Sprintf("Stored status for %s/%s in ADOM %s names package %q. Installation of %q is unverified.", device.Device, device.VDOM, adom, status.Package, device.Package))
+				continue
 			}
+			device.PackageStatus = status.Status
 		}
 	}
 }
@@ -940,7 +977,8 @@ func (s *Service) liveRating(ctx context.Context, profile string, choices []rati
 	evidence := RatingEvidence{Source: "none", Profile: profile}
 	epoch := s.cacheEpoch.Load()
 	// Resolve scope before cache lookup, including the fallback path.
-	cacheKey := profile + "\x00" + rateTarget
+	generation := s.deviceCachePrefix()
+	cacheKey := generation + profile + "\x00" + rateTarget
 	for _, choice := range choices {
 		cacheKey += "\x00" + choice.key()
 	}
@@ -992,7 +1030,7 @@ func (s *Service) liveRating(ctx context.Context, profile string, choices []rati
 		}
 		evidence.Source, evidence.Selection, evidence.Account = "live_fortigate", choice.selection, account
 		evidence.Profile, evidence.ADOM, evidence.Device, evidence.VDOM, evidence.Resource = choice.profile, choice.adom, choice.device, choice.vdom, rating.Resource
-		key := choice.key()
+		key := generation + choice.key()
 		adom, device, vdom := choice.adom, choice.device, choice.vdom
 		namesCtx, cancelNames := context.WithTimeout(ctx, ratingAttemptTimeout)
 		s.applyRating(&evidence, rating, s.cachedCategoryNames(namesCtx, key, func(ctx context.Context) (map[int]string, error) {
@@ -1128,7 +1166,7 @@ func shortRatingReason(err error) string {
 	case info.HTTPStatus != 0:
 		reason = fmt.Sprintf("HTTP %d (%s)", info.HTTPStatus, info.Kind)
 	case info.Kind == fortinet.ErrorKindResponse:
-		reason = "FortiGate answered without a recognised category (invalid_response); the response is quoted in error"
+		reason = "FortiGate answered without a recognised category (invalid_response)"
 	}
 	if reason == "" {
 		reason = err.Error()
@@ -1140,8 +1178,8 @@ func shortRatingReason(err error) string {
 // web filter configuration and the policies of packageScope (all packages
 // when nil). The load is bounded by the refresh timeout, independent of
 // the caller, and serves concurrent lookups of the same scope.
-func (s *Service) webFilterLoadFor(reader fortinet.WebFilterReader, manager fortinet.Manager, adom string, packageScope []string, snapshotAt time.Time) *webFilterLoad {
-	key := manager.Name() + "\x00" + adom
+func (s *Service) webFilterLoadFor(reader fortinet.WebFilterReader, manager fortinet.Manager, adom string, packageScope []string, table string, snapshotAt time.Time) *webFilterLoad {
+	key := strings.Join([]string{manager.Name(), adom, table, strconv.FormatInt(snapshotAt.UnixNano(), 10)}, "\x00")
 	if packageScope != nil {
 		key += "\x00" + strings.Join(packageScope, "\x01")
 	}
@@ -1185,7 +1223,12 @@ func (s *Service) webFilterLoadFor(reader fortinet.WebFilterReader, manager fort
 		objectsDone := time.Since(started)
 		close(load.configReady)
 		configClosed = true
-		load.policies = s.loadPolicySet(ctx, manager, adom, scopePackages(load.config.packages, packageScope), snapshotAt)
+		// Cached web-filter objects can outlive a change in package assignments.
+		packages, known := s.snapshotPackages(manager.Name(), adom)
+		if !known {
+			packages = load.config.packages
+		}
+		load.policies = s.loadPolicySet(ctx, manager, adom, scopePackages(packages, packageScope), table, snapshotAt)
 		requests := stats.Snapshot()
 		policies := 0
 		for _, packages := range load.policies.tables {
@@ -1195,7 +1238,7 @@ func (s *Service) webFilterLoadFor(reader fortinet.WebFilterReader, manager fort
 		}
 		slog.Info("web filter configuration loaded", "profile", manager.Name(), "adom", adom, "packages", len(load.policies.packages), "policies", policies,
 			"errors", len(load.config.errors)+len(load.policies.errors), "duration", time.Since(started).Round(time.Millisecond), "objects_duration", objectsDone.Round(time.Millisecond),
-			"fortinet_requests", requests.Requests, "lane_wait", requests.LaneWait.Round(time.Millisecond), "slowest_resource", requests.SlowestResource)
+			"fortinet_requests", requests.Requests, "lane_wait", requests.LaneWait.Round(time.Millisecond), "lane_wait_failures", requests.LaneFailures, "wire_time", requests.Wire.Round(time.Millisecond), "slowest_resource", requests.SlowestResource)
 	})
 	return load
 }
@@ -1267,7 +1310,7 @@ func (s *Service) webFilterConfigFor(ctx context.Context, reader fortinet.WebFil
 	if config, ok := value.(*webFilterConfig); ok && config != nil {
 		return config
 	}
-	return &webFilterConfig{warnings: []string{fmt.Sprintf("%s/%s web filter configuration was not read", manager.Name(), adom)}}
+	return &webFilterConfig{packagesFailed: true, errors: []inventory.RefreshError{serviceRefreshError(manager.Name(), adom, "", "", "list_webfilter_profiles", errors.New("web filter configuration was not read"))}}
 }
 
 func (s *Service) readWebFilterConfig(ctx context.Context, reader fortinet.WebFilterReader, manager fortinet.Manager, adom string, epoch uint64, key string) *webFilterConfig {
@@ -1332,7 +1375,11 @@ func (s *Service) readWebFilterConfig(ctx context.Context, reader fortinet.WebFi
 // shared policy cache, one multiplexed request per package. Firewall
 // policies are required; the legacy IPv6, NGFW security and explicit proxy
 // tables are optional and often absent (cached as empty).
-func (s *Service) loadPolicySet(ctx context.Context, manager fortinet.Manager, adom string, packages []fortinet.PolicyPackage, snapshotAt time.Time) policySet {
+func (s *Service) loadPolicySet(ctx context.Context, manager fortinet.Manager, adom string, packages []fortinet.PolicyPackage, selectedTable string, snapshotAt time.Time) policySet {
+	requested := policyTableNames
+	if selectedTable != "" {
+		requested = []string{selectedTable}
+	}
 	set := policySet{tables: make(map[string]map[string][]fortinet.FirewallPolicy), packages: packages}
 	for _, pkg := range packages {
 		if ctx.Err() != nil {
@@ -1340,18 +1387,14 @@ func (s *Service) loadPolicySet(ctx context.Context, manager fortinet.Manager, a
 			set.errors = append(set.errors, serviceRefreshError(manager.Name(), adom, "", pkg.Name, "list_policies", ctx.Err()))
 			continue
 		}
-		tables, errs := s.packagePolicies(ctx, manager, adom, pkg.Name, policyTableNames, snapshotAt)
-		for _, table := range policyTableNames {
+		tables, errs := s.packagePolicies(ctx, manager, adom, pkg.Name, requested, snapshotAt)
+		for _, table := range requested {
 			if err := errs[table]; err != nil {
-				if table != "policy" {
-					// Optional tables that failed for another reason than
-					// absence warn without failing the ADOM.
-					set.warnings = append(set.warnings, fmt.Sprintf("%s/%s package %s %s table: %v", manager.Name(), adom, pkg.Name, table, err))
-					continue
-				}
+				// Schema-absent optional tables have already been normalized
+				// to empty. A denied or failed read leaves usage unresolved.
 				set.failed = true
 				set.errors = append(set.errors, serviceRefreshError(manager.Name(), adom, "", pkg.Name, "list_policies", err))
-				set.warnings = append(set.warnings, fmt.Sprintf("%s/%s package %s policies: %v", manager.Name(), adom, pkg.Name, err))
+				set.warnings = append(set.warnings, fmt.Sprintf("%s/%s package %s %s table: %v", manager.Name(), adom, pkg.Name, table, err))
 				continue
 			}
 			if set.tables[table] == nil {
@@ -1428,7 +1471,7 @@ func (s *Service) globalADOMAllowed(managerName string) bool {
 // webFilterPolicyUsage maps profile name to the enabled policies that apply
 // it directly or through a security profile group, with the device VDOMs
 // each policy reaches through package scope or its own install-on list.
-func webFilterPolicyUsage(config *webFilterConfig, groups []fortinet.ProfileGroup, snapshot inventory.Snapshot, managerName, adom string) map[string][]WebFilterPolicyUsage {
+func webFilterPolicyUsage(config *webFilterConfig, groups []fortinet.ProfileGroup, snapshot inventory.Snapshot, managerName, adom string, input CheckWebFilterInput) map[string][]WebFilterPolicyUsage {
 	groupProfile := make(map[string]string, len(groups))
 	for _, group := range groups {
 		if _, exists := groupProfile[group.Name]; !exists {
@@ -1445,29 +1488,44 @@ func webFilterPolicyUsage(config *webFilterConfig, groups []fortinet.ProfileGrou
 			continue
 		}
 		for _, target := range device.PackageTargets {
-			byPackage[target.Package] = append(byPackage[target.Package], packageDevice{device: device, vdom: target.VDOM})
+			vdoms := []string{target.VDOM}
+			if target.VDOM == "" {
+				vdoms = device.VDOMs
+				if len(vdoms) == 0 {
+					vdoms = []string{input.VDOM}
+				}
+			}
+			for _, vdom := range vdoms {
+				byPackage[target.Package] = append(byPackage[target.Package], packageDevice{device: device, vdom: vdom})
+			}
 		}
 	}
 	usage := make(map[string][]WebFilterPolicyUsage)
 	add := func(packageName, table string, policies []fortinet.FirewallPolicy) {
 		for _, policy := range policies {
-			if strings.EqualFold(policy.Status, "disable") || strings.EqualFold(policy.UTMStatus, "disable") {
+			if input.PolicyID != 0 && policy.PolicyID != input.PolicyID {
 				continue
 			}
-			if policy.UTMStatus == "" && policy.WebFilterProfile == "" && policy.ProfileGroup == "" {
-				continue
+			// Include an unfiltered rule in an ID collision. Dropping it would
+			// make the filtered rule appear to be a unique carrying policy.
+			profile, via := "", "none"
+			missing := false
+			if !strings.EqualFold(policy.Status, "disable") && !strings.EqualFold(policy.UTMStatus, "disable") {
+				if strings.EqualFold(policy.ProfileType, "group") {
+					var found bool
+					profile, found = groupProfile[policy.ProfileGroup]
+					missing = !found
+					via = "profile-group:" + policy.ProfileGroup
+				} else if policy.WebFilterProfile != "" {
+					profile, via = policy.WebFilterProfile, "webfilter-profile"
+				}
 			}
-			profile, via := "", ""
-			if strings.EqualFold(policy.ProfileType, "group") && policy.ProfileGroup != "" {
-				profile, via = groupProfile[policy.ProfileGroup], "profile-group:"+policy.ProfileGroup
-			} else if policy.WebFilterProfile != "" {
-				profile, via = policy.WebFilterProfile, "webfilter-profile"
-			}
-			if profile == "" {
+			if profile == "" && !missing && input.PolicyID == 0 {
 				continue
 			}
 			entry := WebFilterPolicyUsage{
 				Package: packageName, Table: table, PolicyID: policy.PolicyID, Name: policy.Name,
+				WebFilterProfile: profile, groupMissing: missing,
 				Action: policy.Action, Via: via, SSLSSHProfile: policy.SSLSSHProfile, InstallOn: policy.Scope,
 			}
 			for _, candidate := range byPackage[packageName] {
@@ -1489,6 +1547,13 @@ func webFilterPolicyUsage(config *webFilterConfig, groups []fortinet.ProfileGrou
 					}
 				}
 				for _, vdom := range vdoms {
+					vdom = routeVDOM(vdom)
+					if input.Device != "" && (candidate.device.Name != input.Device || input.VDOM != "" && vdom != input.VDOM) {
+						continue
+					}
+					if policy.Device != "" && policy.Device != candidate.device.Name || policy.VDOM != "" && policy.VDOM != vdom {
+						continue
+					}
 					entry.devices = append(entry.devices, WebFilterDevice{
 						Device: candidate.device.Name, VDOM: vdom, Package: packageName,
 						ConfigStatus: candidate.device.ConfigStatus, ConnectionStatus: candidate.device.ConnectionStatus,
@@ -1499,6 +1564,9 @@ func webFilterPolicyUsage(config *webFilterConfig, groups []fortinet.ProfileGrou
 					}
 					entry.Devices = append(entry.Devices, label)
 				}
+			}
+			if input.Device != "" && len(entry.devices) == 0 && len(byPackage[packageName]) > 0 {
+				continue // Install-on does not include this device/VDOM.
 			}
 			usage[profile] = append(usage[profile], entry)
 		}
@@ -1532,8 +1600,8 @@ func exemptsFortiGuard(exempt []string) bool {
 	return containsFold(exempt, "fortiguard") || containsFold(exempt, "all")
 }
 
-func evaluateWebFilterProfile(profile fortinet.WebFilterProfile, tables []fortinet.URLFilterTable, config *webFilterConfig, target webTarget, ratingIDs []int, ratingSource string, names map[int]CategoryRef) WebFilterProfileResult {
-	result := WebFilterProfileResult{
+func evaluateWebFilterProfile(profile fortinet.WebFilterProfile, tables []fortinet.URLFilterTable, config *webFilterConfig, target webTarget, ratingIDs []int, ratingSource string, names map[int]CategoryRef) (result WebFilterProfileResult) {
+	result = WebFilterProfileResult{
 		Profile:             profile.Name,
 		Decision:            "unknown",
 		FortiGuardFiltering: "enabled",
@@ -1544,11 +1612,21 @@ func evaluateWebFilterProfile(profile fortinet.WebFilterProfile, tables []fortin
 		result.FortiGuardFiltering = "disabled"
 	}
 
+	// Preserve readable evidence, even when an earlier uncertain stage
+	// prevents the combined decision from being conclusive.
+	defer func() {
+		if result.urlUnknown {
+			result.Decision, result.Reason = "unknown", "Static URL filtering could not be resolved. Later category evidence alone cannot determine the outcome."
+		} else if result.categoryUnknown && result.Decision != "unknown" {
+			result.Decision, result.Reason = "unknown", "Category actions or local rating overrides could not be resolved."
+		}
+	}()
 	hasURL := target.Host != ""
 	// 1. Static URL filter entries run before FortiGuard category filtering.
 	if profile.URLFilterTable != "" && hasURL {
 		table := findURLFilterTable(tables, profile.URLFilterTable)
 		if table == nil {
+			result.urlUnknown = true
 			result.Warnings = append(result.Warnings, fmt.Sprintf("URL filter table %q referenced by the profile was not found in the ADOM or the global ADOM; static URL entries could not be evaluated.", profile.URLFilterTable))
 		} else {
 			result.URLFilterTable = table.Name
@@ -1557,6 +1635,7 @@ func evaluateWebFilterProfile(profile fortinet.WebFilterProfile, tables []fortin
 			for _, entry := range entries {
 				match := matchURLFilterEntry(entry, target)
 				if match.Unresolved {
+					result.urlUnknown = true
 					result.Warnings = append(result.Warnings, "URL filter: "+match.Note)
 					continue
 				}
@@ -1582,6 +1661,7 @@ func evaluateWebFilterProfile(profile fortinet.WebFilterProfile, tables []fortin
 				case "monitor":
 					result.Warnings = append(result.Warnings, fmt.Sprintf("Static URL filter entry %d monitors (logs) the URL; FortiGuard category filtering still applies.", entry.ID))
 				default:
+					result.urlUnknown = true
 					result.Warnings = append(result.Warnings, fmt.Sprintf("Static URL filter entry %d has unrecognized action %q.", entry.ID, entry.Action))
 				}
 				break
@@ -1591,6 +1671,9 @@ func evaluateWebFilterProfile(profile fortinet.WebFilterProfile, tables []fortin
 
 	// 2. Effective category: a stored local rating override wins over the
 	// live FortiGuard rating.
+	if hasURL && !profile.FortiGuardDisabled && config.failedStage("list_local_ratings") {
+		result.categoryUnknown = true
+	}
 	effective := append([]int(nil), ratingIDs...)
 	result.CategorySource = ratingSource
 	if len(ratingIDs) == 0 {
@@ -1613,6 +1696,9 @@ func evaluateWebFilterProfile(profile fortinet.WebFilterProfile, tables []fortin
 				refs = append(refs, resolveCategory(id, names))
 				continue
 			}
+			if !profile.FortiGuardDisabled {
+				result.categoryUnknown = true
+			}
 			refs = append(refs, CategoryRef{Name: value, NameSource: "unresolved"})
 		}
 		result.LocalRating = &LocalRatingEvidence{URL: local.URL, Categories: refs}
@@ -1620,6 +1706,9 @@ func evaluateWebFilterProfile(profile fortinet.WebFilterProfile, tables []fortin
 			effective = ids
 			result.CategorySource = "local_rating_override"
 		} else {
+			if !profile.FortiGuardDisabled {
+				result.categoryUnknown = true
+			}
 			result.Warnings = append(result.Warnings, fmt.Sprintf("Local rating override %q matches but its category %v could not be resolved.", local.URL, local.Rating))
 		}
 		break
@@ -1634,6 +1723,7 @@ func evaluateWebFilterProfile(profile fortinet.WebFilterProfile, tables []fortin
 		return result
 	}
 	if len(effective) == 0 {
+		result.categoryUnknown = true
 		result.Decision = "unknown"
 		result.Reason = "No category is known (none given and no local rating override matched), so the category action cannot be determined; get it with rate_url."
 		return result
@@ -1655,6 +1745,7 @@ func evaluateWebFilterProfile(profile fortinet.WebFilterProfile, tables []fortin
 				}
 				viaGroup = token
 			} else if strings.HasPrefix(token, "g") && len(token) == 3 {
+				result.categoryUnknown = true
 				result.Warnings = append(result.Warnings, fmt.Sprintf("Category group %q in filter entry %d is unknown to this server; verify its members on the FortiGate.", filter.Category, filter.ID))
 				continue
 			} else if filterID, ok := fortinet.ParseCategoryReference(filter.Category); !ok || filterID != id {
@@ -1671,6 +1762,9 @@ func evaluateWebFilterProfile(profile fortinet.WebFilterProfile, tables []fortin
 			applied = &CategoryFilterEvidence{Category: categoryLabel(id, names), Action: "allow", Implicit: true}
 		}
 		result.CategoryFilters = append(result.CategoryFilters, *applied)
+		if _, known := rank[applied.Action]; !known {
+			result.categoryUnknown = true
+		}
 		if rank[applied.Action] > worst {
 			worst, worstAction = rank[applied.Action], applied.Action
 		}

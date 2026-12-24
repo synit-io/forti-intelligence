@@ -793,7 +793,7 @@ func TestRatingOmitsQueryButLocalFilterKeepsIt(t *testing.T) {
 
 func TestCategoryCatalogScope(t *testing.T) {
 	app, _ := newWebFilterService(t)
-	key := ratingChoice{profile: "fmg-a", adom: "test-adom-primary", device: "edge-1", vdom: "root"}.key()
+	key := app.deviceCachePrefix() + ratingChoice{profile: "fmg-a", adom: "test-adom-primary", device: "edge-1", vdom: "root"}.key()
 	entry := fortiGateCategoryEntry{created: time.Now(), names: map[int]string{201: "Synthetic local"}}
 	app.webFilter.categories[key] = entry
 	check := func(device, vdom string) error {
@@ -821,7 +821,7 @@ func TestCategoryCatalogScope(t *testing.T) {
 func TestWebFilterInstallOnNarrowsDeviceWidePackage(t *testing.T) {
 	d := fortinet.Device{Name: "edge-1", Profile: "fmg-a", ADOM: "test-adom-primary", PackageTargets: []fortinet.PackageTarget{{Package: "shared"}}, GroupScopes: []fortinet.PackageMember{{Device: "sites", VDOM: "blue"}}}
 	cfg := &webFilterConfig{policies: map[string]map[string][]fortinet.FirewallPolicy{"policy": {"shared": {{WebFilterProfile: "web", Scope: []fortinet.PackageMember{{Device: "sites"}}}}}}}
-	usage := webFilterPolicyUsage(cfg, nil, inventory.Snapshot{Devices: []fortinet.Device{d}}, d.Profile, d.ADOM)
+	usage := webFilterPolicyUsage(cfg, nil, inventory.Snapshot{Devices: []fortinet.Device{d}}, d.Profile, d.ADOM, CheckWebFilterInput{})
 	if len(usage["web"]) != 1 || strings.Join(usage["web"][0].Devices, ",") != "edge-1/blue" {
 		t.Fatalf("usage=%+v", usage)
 	}
