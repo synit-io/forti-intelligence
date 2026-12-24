@@ -32,9 +32,13 @@ The identifiers and values below are fictional. Replace them with your verified 
 
 Returns profile, ADOM, device, device configuration status, `install_status`, and `truncated`. An empty `vdom` reads every inventoried VDOM, capped at 48; unlike most device monitor tools, it does not restrict the read to `root`.
 
-This is stored installation state, not the FortiGate's running checksum. An assigned package does not establish that its current revision is installed.
+Rows naming a different device or VDOM, conflicting target labels and transport-only success messages cannot establish this target’s status. This is stored installation state, not the FortiGate's running checksum. An assigned package does not establish that its current revision is installed.
 
 Use this check when a configured policy and live lookup differ, several candidate packages remain, or a web-filter result reports a modified package. Keep configuration and live evidence separate while resolving that discrepancy.
+
+Use [device revision metadata](compare_configuration_revisions.md) to check two revision IDs separately from the package installation state.
+
+For a fleet summary, [maintenance exceptions](inventory_status.md#review-maintenance-exceptions) checks the first four inventoried VDOMs per device when `packages` is selected. Use this tool to investigate individual targets.
 
 ## Related tools
 

@@ -40,6 +40,8 @@ Supply the ADOM or a device whose inventory identifies it. `name` reads one exac
 
 Per-device `dynamic_mapping` records are omitted unless `include_dynamic_mapping` is true. Reads with dynamic mappings are not cached. Inspect mappings when they affect the device under investigation; an object definition alone does not prove where it is applied.
 
+Use [recursive policy usage](get_policy_usage.md#trace-a-dependency) to follow nested groups and exclusions to policies and install targets.
+
 ## Related tools
 
 [`list_firewall_policies`](list_firewall_policies.md), [`get_policy_usage`](get_policy_usage.md), [`get_nat_for_flow`](get_nat_for_flow.md).

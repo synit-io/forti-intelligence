@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/synit-io/forti-intelligence/internal/config"
+	"github.com/synit-io/forti-intelligence/internal/fortinet"
 	"github.com/synit-io/forti-intelligence/internal/inventory"
 	"github.com/synit-io/forti-intelligence/internal/service"
 )
@@ -240,5 +241,68 @@ func TestAuditUserRequiresTrustedProxy(t *testing.T) {
 	}
 	if got := trusted.auditUser([]string{"alice"}); got != "alice" {
 		t.Fatalf("trusted listener recorded user %q, want alice", got)
+	}
+}
+
+func TestApplianceFailureStaysOutOfDiagnosticsAndAudit(t *testing.T) {
+	appliance := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "synthetic-body-marker", http.StatusBadRequest)
+	}))
+	defer appliance.Close()
+	profile := config.ProfileConfig{Name: "manager", URL: appliance.URL, Product: config.ProductFortiManager, APIKey: "test", AllowInsecureHTTP: true, ADOMs: []string{"test-adom-one"}}
+	manager, err := fortinet.NewFortiManager(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	managers := map[string]fortinet.Manager{"manager": manager}
+	cfg := config.Default()
+	cfg.Profiles = []config.ProfileConfig{profile}
+	var local, diagnostics bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&diagnostics, nil))
+	store := inventory.NewStore(managers, 0, 1)
+	store.SetLogger(logger)
+	current := store.Refresh(t.Context())
+	snapshot, err := json.Marshal(current)
+	if err != nil || len(current.Errors) != 1 || current.Errors[0].HTTPStatus != 400 {
+		t.Fatalf("missing inventory HTTP error: %v", err)
+	}
+	collector, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer collector.Close()
+	if err = collector.SetDeadline(time.Now().Add(4 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	audit, err := NewAuditLog(&local, config.AuditSyslogConfig{Target: "tcp://" + collector.Addr().String()}, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer audit.Close()
+	handler := NewWithAudit(service.New(cfg, store, managers, nil), cfg.Server, logger, audit).StreamableHTTPHandler()
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_fortigate_settings","arguments":{"profile":"manager","adom":"test-adom-one","device":"edge","resource":"/api/v2/monitor/firewall/session?source=synthetic-query-marker"}}}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, req)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "HTTP 400") || !strings.Contains(diagnostics.String(), "http_status") {
+		t.Errorf("missing sanitized HTTP failure, status=%d", response.Code)
+	}
+	conn, err := collector.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err = conn.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	_, forwarded, err := readAuditMessage(bufio.NewReader(conn))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for label, value := range map[string]string{"MCP": response.Body.String(), "inventory": string(snapshot), "stderr": diagnostics.String(), "local audit": local.String(), "forwarded audit": forwarded} {
+		if value == "" || strings.Contains(value, "-marker") {
+			t.Errorf("%s was empty or leaked an untrusted marker", label)
+		}
 	}
 }

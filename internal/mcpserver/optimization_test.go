@@ -57,20 +57,20 @@ func TestMCPLogFailureRetainsTypedState(t *testing.T) {
 		wantFailure bool
 	}{
 		{"submit", fortinet.LogSearchResult{}, errors.New("submit failed"), "", false, true},
-		{"first_poll", fortinet.LogSearchResult{TaskID: "42", Profile: "faz", ADOM: "logs", Limit: 25}, errors.New("temporary timeout"), "timeout", true, true},
-		{"resumed", fortinet.LogSearchResult{TaskID: "42", Profile: "faz", ADOM: "logs", Resumed: true, Progress: 25, Count: 1, Records: []any{map[string]any{"srcip": "10.0.0.1"}}}, errors.New("temporary timeout"), "timeout", true, true},
-		{"budget", fortinet.LogSearchResult{TaskID: "42", Profile: "faz", ADOM: "logs", TimedOut: true, Progress: 25}, nil, "", true, false},
-		{"cancel", fortinet.LogSearchResult{TaskID: "42", Profile: "faz", ADOM: "logs", Progress: 25}, context.Canceled, "canceled", true, true},
-		{"permission", fortinet.LogSearchResult{TaskID: "42", Profile: "faz", ADOM: "logs", Complete: true, Progress: 100}, errors.New("No permission for the resource"), "permission_denied", true, true},
+		{"first_poll", fortinet.LogSearchResult{TaskID: "42", Profile: "faz", ADOM: "test-adom-logs", Limit: 25}, errors.New("temporary timeout"), "timeout", true, true},
+		{"resumed", fortinet.LogSearchResult{TaskID: "42", Profile: "faz", ADOM: "test-adom-logs", Resumed: true, Progress: 25, Count: 1, Records: []any{map[string]any{"srcip": "10.0.0.1"}}}, errors.New("temporary timeout"), "timeout", true, true},
+		{"budget", fortinet.LogSearchResult{TaskID: "42", Profile: "faz", ADOM: "test-adom-logs", TimedOut: true, Progress: 25}, nil, "", true, false},
+		{"cancel", fortinet.LogSearchResult{TaskID: "42", Profile: "faz", ADOM: "test-adom-logs", Progress: 25}, context.Canceled, "canceled", true, true},
+		{"permission", fortinet.LogSearchResult{TaskID: "42", Profile: "faz", ADOM: "test-adom-logs", Complete: true, Progress: 100}, errors.New("No permission for the resource"), "permission_denied", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := config.Default()
-			cfg.Profiles = []config.ProfileConfig{{Name: "faz", Product: config.ProductFortiAnalyzer, ADOMs: []string{"logs"}, Default: true}}
+			cfg.Profiles = []config.ProfileConfig{{Name: "faz", Product: config.ProductFortiAnalyzer, ADOMs: []string{"test-adom-logs"}, Default: true}}
 			analyzer := &recoveryAnalyzer{result: tc.result, err: tc.err}
 			app := service.New(cfg, inventory.NewStore(nil, 0, 1), nil, map[string]fortinet.Analyzer{"faz": analyzer})
 			server := New(app, cfg.Server, nil)
 			session := memorySession(t, server)
-			result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "search_fortianalyzer_logs", Arguments: map[string]any{"profile": "faz", "adom": "logs"}})
+			result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "search_fortianalyzer_logs", Arguments: map[string]any{"profile": "faz", "adom": "test-adom-logs"}})
 			if err != nil || result.IsError != tc.wantFailure {
 				t.Fatalf("result=%+v err=%v", result, err)
 			}
@@ -80,7 +80,7 @@ func TestMCPLogFailureRetainsTypedState(t *testing.T) {
 				if err := json.Unmarshal([]byte(text), &got); err != nil {
 					t.Fatalf("typed result lost: %s", text)
 				}
-				if got.TaskID != "42" || got.ADOM != "logs" || got.Count != tc.result.Count || got.Complete != tc.result.Complete {
+				if got.TaskID != "42" || got.ADOM != "test-adom-logs" || got.Count != tc.result.Count || got.Complete != tc.result.Complete {
 					t.Fatalf("state changed: %+v", got)
 				}
 				if tc.wantKind != "" && (got.ErrorDetails == nil || string(got.ErrorDetails.Kind) != tc.wantKind) {
@@ -111,8 +111,8 @@ func TestOverflowRetainsSameUnseenPage(t *testing.T) {
 	for _, task := range []string{"42", ""} {
 		t.Run("task="+task, func(t *testing.T) {
 			next := &fortinet.LogNextAction{Kind: "new_search", Tool: "search_fortianalyzer_logs", Arguments: &fortinet.LogSearchArguments{Offset: 125, Limit: 25}}
-			recover := &fortinet.LogNextAction{Kind: "smaller_page", Tool: "search_fortianalyzer_logs", Arguments: &fortinet.LogSearchArguments{Profile: "faz", ADOM: "logs", TaskID: task, Offset: 100, Limit: 25, Start: "2026-11-07T00:00:00Z", End: "2026-11-07T01:00:00Z"}}
-			value := fortinet.LogSearchResult{Profile: "faz", ADOM: "logs", TaskID: task, Offset: 100, Limit: 25, Count: 25, Complete: true, Records: logFixtureRecords(25, true), NextAction: next, RecoveryAction: recover}
+			recover := &fortinet.LogNextAction{Kind: "smaller_page", Tool: "search_fortianalyzer_logs", Arguments: &fortinet.LogSearchArguments{Profile: "faz", ADOM: "test-adom-logs", TaskID: task, Offset: 100, Limit: 25, Start: "2026-11-07T00:00:00Z", End: "2026-11-07T01:00:00Z"}}
+			value := fortinet.LogSearchResult{Profile: "faz", ADOM: "test-adom-logs", TaskID: task, Offset: 100, Limit: 25, Count: 25, Complete: true, Records: logFixtureRecords(25, true), NextAction: next, RecoveryAction: recover}
 			for _, hugeWarnings := range []bool{false, true} {
 				if hugeWarnings {
 					value.Warnings = []string{strings.Repeat("w", 80<<10)}
@@ -257,13 +257,13 @@ func TestInvestigationOverflowPreservesFlowAndCoverage(t *testing.T) {
 
 func TestExpiredTaskOverflowRestartsOriginalWindow(t *testing.T) {
 	cfg := config.Default()
-	cfg.Profiles = []config.ProfileConfig{{Name: "faz", Product: config.ProductFortiAnalyzer, ADOMs: []string{"logs"}, Default: true}}
-	args := &fortinet.LogSearchArguments{Profile: "faz", ADOM: "logs", TaskID: "42", Start: "2026-11-07T00:00:00Z", End: "2026-11-07T01:00:00Z", Limit: 25, Offset: 100}
-	analyzer := &recoveryAnalyzer{err: errors.New("code -3: Object does not exist"), result: fortinet.LogSearchResult{TaskID: "42", Profile: "faz", ADOM: "logs", Resumed: true, Offset: 100, Records: logFixtureRecords(25, true), RecoveryAction: &fortinet.LogNextAction{Kind: "smaller_page", Tool: "search_fortianalyzer_logs", Arguments: args}}}
+	cfg.Profiles = []config.ProfileConfig{{Name: "faz", Product: config.ProductFortiAnalyzer, ADOMs: []string{"test-adom-logs"}, Default: true}}
+	args := &fortinet.LogSearchArguments{Profile: "faz", ADOM: "test-adom-logs", TaskID: "42", Start: "2026-11-07T00:00:00Z", End: "2026-11-07T01:00:00Z", Limit: 25, Offset: 100}
+	analyzer := &recoveryAnalyzer{err: errors.New("code -3: Object does not exist"), result: fortinet.LogSearchResult{TaskID: "42", Profile: "faz", ADOM: "test-adom-logs", Resumed: true, Offset: 100, Records: logFixtureRecords(25, true), RecoveryAction: &fortinet.LogNextAction{Kind: "smaller_page", Tool: "search_fortianalyzer_logs", Arguments: args}}}
 	app := service.New(cfg, inventory.NewStore(nil, 0, 1), nil, map[string]fortinet.Analyzer{"faz": analyzer})
 	server := New(app, cfg.Server, nil)
 	server.config.MaxResultBytes = 64 << 10
-	response, err := memorySession(t, server).CallTool(context.Background(), &mcp.CallToolParams{Name: "search_fortianalyzer_logs", Arguments: map[string]any{"profile": "faz", "adom": "logs", "task_id": "42", "offset": 100}})
+	response, err := memorySession(t, server).CallTool(context.Background(), &mcp.CallToolParams{Name: "search_fortianalyzer_logs", Arguments: map[string]any{"profile": "faz", "adom": "test-adom-logs", "task_id": "42", "offset": 100}})
 	if err != nil || !response.IsError {
 		t.Fatalf("response=%+v err=%v", response, err)
 	}
@@ -279,7 +279,7 @@ func TestExpiredTaskOverflowRestartsOriginalWindow(t *testing.T) {
 
 func TestInvestigationOverflowShrinksNestedLogPage(t *testing.T) {
 	input := service.InvestigateInput{SourceIP: "10.0.0.1", DestinationIP: "203.0.113.1", DestinationPort: 443, IncludeLogs: true}
-	action := &fortinet.LogNextAction{Kind: "smaller_page", Tool: "search_fortianalyzer_logs", Arguments: &fortinet.LogSearchArguments{Profile: "faz", ADOM: "logs", TaskID: "42", Limit: 25, Offset: 100}}
+	action := &fortinet.LogNextAction{Kind: "smaller_page", Tool: "search_fortianalyzer_logs", Arguments: &fortinet.LogSearchArguments{Profile: "faz", ADOM: "test-adom-logs", TaskID: "42", Limit: 25, Offset: 100}}
 	full := service.InvestigateOutput{Input: &input, Logs: &fortinet.LogSearchResult{TaskID: "42", Offset: 100, Limit: 25, Count: 25, Records: logFixtureRecords(25, true), RecoveryAction: action}}
 	response, _, err := encodeResult("investigate_traffic", full, 64<<10)
 	if err != nil || !response.IsError {
@@ -309,10 +309,12 @@ func writeEvaluationArtifact(t *testing.T, name string, content []byte) {
 }
 
 func TestResultFixtureMeasurements(t *testing.T) {
-	args := &fortinet.LogSearchArguments{Profile: "faz", ADOM: "logs", LogType: "traffic", Start: "2026-11-07T00:00:00Z", End: "2026-11-07T01:00:00Z", TaskID: "42", Limit: 25, Offset: 100}
+	args := &fortinet.LogSearchArguments{Profile: "faz", ADOM: "test-adom-logs", LogType: "traffic", Start: "2026-11-07T00:00:00Z", End: "2026-11-07T01:00:00Z", TaskID: "42", Limit: 25, Offset: 100}
 	for _, scenario := range []string{"zero", "unfinished", "page", "overflow"} {
-		value := fortinet.LogSearchResult{Profile: "faz", ADOM: "logs", TaskID: "42", LogType: "traffic", Progress: 100, Complete: true, Offset: 100, Limit: 25, StartTime: time.Date(2026, 11, 7, 0, 0, 0, 0, time.UTC), EndTime: time.Date(2026, 11, 7, 1, 0, 0, 0, time.UTC), RecoveryAction: &fortinet.LogNextAction{Kind: "smaller_page", Tool: "search_fortianalyzer_logs", Arguments: args}}
-		if scenario != "zero" {
+		value := fortinet.LogSearchResult{Profile: "faz", ADOM: "test-adom-logs", TaskID: "42", LogType: "traffic", Progress: 100, Complete: true, TaskComplete: true, PageReadable: true, Offset: 100, Limit: 25, StartTime: time.Date(2026, 11, 7, 0, 0, 0, 0, time.UTC), EndTime: time.Date(2026, 11, 7, 1, 0, 0, 0, time.UTC), RecoveryAction: &fortinet.LogNextAction{Kind: "smaller_page", Tool: "search_fortianalyzer_logs", Arguments: args}}
+		if scenario == "zero" {
+			value.Records = []any{}
+		} else {
 			value.Count = 25
 			value.Records = logFixtureRecords(25, false)
 			nextArgs := *args
@@ -322,6 +324,7 @@ func TestResultFixtureMeasurements(t *testing.T) {
 		}
 		if scenario == "unfinished" {
 			value.Complete = false
+			value.TaskComplete = false
 			value.TimedOut = true
 			value.Progress = 25
 			value.NextAction = &fortinet.LogNextAction{Kind: "poll", Tool: "search_fortianalyzer_logs", Arguments: args}
@@ -376,7 +379,7 @@ func TestMCPInvestigationDetailDefaultRetainsFullContract(t *testing.T) {
 
 func TestOverflowEssentialMetadataStillReturnsBoundedRecoveryError(t *testing.T) {
 	query := strings.Repeat("filter", 20<<10)
-	value := fortinet.LogSearchResult{Profile: "faz", ADOM: "logs", TaskID: "42", Filter: query, Offset: 100, Limit: 1, Count: 1, Complete: true, Records: logFixtureRecords(1, true), ErrorDetails: &fortinet.ErrorInfo{Kind: fortinet.ErrorKindTimeout, Message: strings.Repeat("timeout", 20<<10)}, RecoveryAction: &fortinet.LogNextAction{Kind: "smaller_page", Tool: "search_fortianalyzer_logs", Arguments: &fortinet.LogSearchArguments{Profile: "faz", ADOM: "logs", Filter: query, TaskID: "42", Limit: 1, Offset: 100}}}
+	value := fortinet.LogSearchResult{Profile: "faz", ADOM: "test-adom-logs", TaskID: "42", Filter: query, Offset: 100, Limit: 1, Count: 1, Complete: true, Records: logFixtureRecords(1, true), ErrorDetails: &fortinet.ErrorInfo{Kind: fortinet.ErrorKindTimeout, Message: strings.Repeat("timeout", 20<<10)}, RecoveryAction: &fortinet.LogNextAction{Kind: "smaller_page", Tool: "search_fortianalyzer_logs", Arguments: &fortinet.LogSearchArguments{Profile: "faz", ADOM: "test-adom-logs", Filter: query, TaskID: "42", Limit: 1, Offset: 100}}}
 	response, _, err := encodeResult("search_fortianalyzer_logs", value, 64<<10)
 	if err != nil || !response.IsError {
 		t.Fatalf("overflow=%+v err=%v", response, err)
@@ -403,5 +406,25 @@ func TestTraceOverflowKeepsHopLogRecovery(t *testing.T) {
 	hop := result.Hops[0].Logs
 	if len(logs.Records.([]any)) != 2 || hop.Records != nil || result.Omitted["log_records"] != 2 || hop.NextAction.Arguments.Offset != 4 || hop.NextAction.Arguments.Limit != 1 {
 		t.Fatalf("hop=%+v", hop)
+	}
+}
+
+func TestLogReceiptOverflowIsNotAPageRetry(t *testing.T) {
+	start := time.Date(2026, 10, 25, 1, 0, 0, 0, time.UTC)
+	v := fortinet.LogSearchResult{ADOM: "test-adom-log", Profile: "faz", TaskID: "7", Device: "edge", Limit: 1, Complete: true, TaskComplete: true, PageReadable: true, StartTime: start, EndTime: start.Add(time.Hour), Warnings: []string{"timezone"}, LogReceipt: strings.Repeat("x", 70000), RecoveryAction: &fortinet.LogNextAction{Kind: "smaller_page", Arguments: &fortinet.LogSearchArguments{TaskID: "7", Limit: 1}}}
+	response, _, err := encodeResult("search_fortianalyzer_logs", v, 64<<10)
+	if err != nil || !response.IsError {
+		t.Fatalf("expected overflow: %v", err)
+	}
+	text := response.Content[0].(*mcp.TextContent).Text
+	if strings.Contains(text, "smaller_page") || !strings.Contains(text, "get_log_receipt") || !strings.Contains(text, "timezone") || !strings.Contains(text, start.Format(time.RFC3339)) || !strings.Contains(text, `"omitted_records":0`) {
+		t.Errorf("wrong recovery: %s", text)
+	}
+	if h := omitLogEvidence(v); h.NextAction != nil || h.LogReceipt != nil {
+		t.Errorf("unexpected retry for empty hop: %v", h.NextAction)
+	}
+	v.Count = 1
+	if h := omitLogEvidence(v); h.NextAction == nil || h.NextAction.Arguments != nil {
+		t.Error("one-row retry would repeat the same failure")
 	}
 }

@@ -36,7 +36,9 @@ The tool compares the FortiGate serial, hostname and name with all supported ide
 
 FortiManager and FortiAnalyzer profiles, ADOMs, and device names are separate scopes. `profile`/`adom` select FortiManager; `analyzer_profile`/`analyzer_adom` select FortiAnalyzer. If the analyzer profile has one permitted ADOM, it is used when omitted; an unrestricted profile falls back to `root`. A profile with several permitted ADOMs requires an explicit choice.
 
-Matches are candidates. `identity_conflict` flags a populated `sn`, `serial` or `devid` that differs from the known manager serial. Investigations skip automatic device filtering for conflicting identities. A false flag alone does not verify a match. Check that the selected `devname` is unique across the analyzer ADOM. A display name alone cannot resolve a conflicting device identifier. No match or several plausible matches leave a mapping gap. Do not silently copy the manager name or choose an arbitrary analyzer record; resolve serial/HA identity and VDOM where applicable.
+Check the returned `profile`, `adom`, `analyzer_profile` and `analyzer_adom`. Use `verified_devname` for a log search only when `verified` is true. Verification requires exactly one row for the manager serial, agreement among its populated `sn`, `serial`, `serial_no` and `devid` values, and one occurrence of the logged name in the whole analyzer ADOM. Name comparison ignores case.
+
+When `verified` is false, read `reason` and treat `matches` as candidates. `identity_conflict` marks conflicting identifiers. Its absence cannot establish uniqueness. Resolve display aliases, cluster and member identities and the logged VDOM independently. Incomplete device lists and contradictory ADOM labels cannot establish identity. With an unresolved identity, current-mode `include_logs` can return a broader ADOM search with a warning. Per-hop, historical, local and policy inspection searches skip unverified identities. The maintenance logging check reports unavailable evidence.
 
 ## Related tools
 

@@ -31,9 +31,11 @@ Accepted prefixes are `/sys`, `/dvmdb`, `/task`, `/logview`, `/fortiview`, `/rep
 
 `data` passes supported GET parameters such as `limit`, `offset`, `devtype`, `logtype`, `filter`, or `time-range`. Resource support and response fields depend on the analyzer release.
 
+For ADOM device lists and `logstats` without extra request parameters, the client checks the response envelope before extracting rows. A continuation flag or a different resource makes the read unusable for verifying a unique device or missing receipt. For a manual review use the appliance’s supported paging options and check all pages.
+
 Reads of `/logview/adom/<adom>/logsearch/count/<task_id>` return the count data directly. Search progress and record reads retain their JSON-RPC envelope so progress and records remain available together.
 
-Use `/logview/adom/<adom>/logfields` to discover filter fields, and `/logview/adom/<adom>/logsearch/<task_id>` to inspect an existing search's progress and records. Prefer `map_analyzer_device` for logged device identity and `get_log_receipt` for ingestion evidence. Use `search_fortianalyzer_logs` to submit and poll a new search.
+Use `/logview/adom/<adom>/logfields` to discover filter fields, and `/logview/adom/<adom>/logsearch/<task_id>` to inspect an existing search's progress and records. Prefer `map_analyzer_device` for logged device identity and `get_log_receipt` for ingestion evidence. Use `search_fortianalyzer_logs` to submit or resume a search and get separate `task_complete` and `page_readable` fields. A raw progress value of 100 cannot confirm an empty page.
 
 ## Related tools
 

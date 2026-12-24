@@ -44,6 +44,7 @@ func TestToolSchemasCarryFieldDescriptionsAndResultsAreCompact(t *testing.T) {
 		"search_fortianalyzer_logs": "task_id",
 		"inventory_status":          "include_raw",
 		"get_fortianalyzer_data":    "resource",
+		"get_firewall_sessions":     "profile",
 		"rate_url":                  "url",
 		"check_web_filter":          "category",
 		"lookup_firewall_policy":    "destination_ip",
@@ -62,6 +63,12 @@ func TestToolSchemasCarryFieldDescriptionsAndResultsAreCompact(t *testing.T) {
 		}
 		if err := json.Unmarshal(encoded, &schema); err != nil {
 			t.Fatalf("decode %s schema: %v", name, err)
+		}
+		switch name {
+		case "rate_url", "check_web_filter", "get_firewall_sessions":
+			if !strings.Contains(schema.Properties["profile"].Description, "one manager") {
+				t.Errorf("%s must explain how a scoped request selects one manager", name)
+			}
 		}
 		if schema.Properties[property].Description == "" {
 			t.Errorf("%s.%s has no description: %s", name, property, encoded)

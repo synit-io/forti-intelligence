@@ -43,7 +43,9 @@ Use this tool when a bounded count answers the question. It uses the normal sear
 
 `limit` is a match budget, default and maximum 500. FortiAnalyzer can stop collecting at that budget, so this is not an exhaustive count. `total_count` can count scanned lines rather than matching logs.
 
-The result preserves task ID, completion, progress, timeout, budget, warnings, and count data. `count_error` leaves the search metadata available if the count read fails; a missing task ID means no count resource was read. Do not treat incomplete or bounded counts as a complete incident answer. Retrieve rows with `search_fortianalyzer_logs` and follow its task and pagination rules.
+For a task, inspect `start_time`, `end_time`, `timezone`, `appliance_timezone` and `time_range_sent` alongside `match_budget` and `warnings`. The count endpoint’s `count` is separate from the retrieved `page_count`. A zero page count on an unreadable page proves nothing. Check `task_complete`, `page_readable`, `complete`, `progress`, `timed_out` and `next_action`. A completed empty page can include a bounded `log_receipt`.
+
+`count_error` leaves search metadata available if the count read fails. Check `search_error` separately. Without a task ID the server returns the row-free search under `search` and skips the count endpoint. Do not treat incomplete or bounded counts as a complete incident answer. Retrieve rows with `search_fortianalyzer_logs` and follow its task and pagination rules.
 
 Search task creation requires the same [Log View permissions](search_fortianalyzer_logs.md#behavior-and-limits) as a row search.
 

@@ -4,12 +4,14 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/synit-io/forti-intelligence/internal/fortinet"
 )
 
 func TestPrometheusRendersInventoryAndTools(t *testing.T) {
 	server := &Server{}
-	server.recordTool("resolve_route", "ok", time.Second, 10*time.Millisecond, 2)
-	server.recordTool("resolve_route", "error", time.Second, 0, 1)
+	server.recordTool("resolve_route", "ok", time.Second, 5*time.Millisecond, true, fortinet.RequestStatsSnapshot{Requests: 2, LaneWait: 10 * time.Millisecond, Wire: 30 * time.Millisecond})
+	server.recordTool("resolve_route", "error", time.Second, 0, true, fortinet.RequestStatsSnapshot{Requests: 1, LaneFailures: 1})
 	body := server.Prometheus(map[string]any{
 		"inventory_ready":               true,
 		"refresh_in_progress":           false,
@@ -23,6 +25,9 @@ func TestPrometheusRendersInventoryAndTools(t *testing.T) {
 	})
 	for _, want := range []string{
 		"forti_intelligence_up 1",
+		`forti_intelligence_tool_admission_wait_seconds_sum{tool="resolve_route"} 0.005`,
+		`forti_intelligence_tool_lane_wait_failures_total{tool="resolve_route"} 1`,
+		`forti_intelligence_tool_wire_seconds_sum{tool="resolve_route"} 0.03`,
 		"forti_intelligence_inventory_ready 1",
 		"forti_intelligence_devices 3",
 		"forti_intelligence_unavailable_devices 1",

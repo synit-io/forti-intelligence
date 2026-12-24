@@ -26,6 +26,6 @@ Prometheus fetches the whole `/metrics` response locally and retains only the fi
 | --- | --- |
 | FortiInventoryMissing | The job is absent, a scrape failed or a gauge is missing. Check the target, authentication and first inventory refresh. |
 | FortiInventoryStale | Inventory is unready, old, has refresh errors or contains stale profiles. A ready server can still serve retained data. Inspect [inventory freshness](../../docs/operations.md#inventory-freshness-and-scope). |
-| FortiDeviceUnavailable | FortiManager reports an offline device. Check its status before interpreting live reads. |
+| FortiDeviceUnavailable | The latest successful device list reported an offline device. Inspect `unavailable_devices[].stale` and `status_as_of` in `inventory_status`. The count includes earlier notices retained through failed or skipped discovery. Check the current device list before declaring recovery. |
 
 The refresh error gauge describes the latest refresh. A sustained alert can reflect one failed refresh. Run `promtool test rules test.yml` from this directory to check healthy, overdue, failed, offline and missing data.

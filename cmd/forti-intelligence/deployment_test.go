@@ -24,6 +24,10 @@ func TestDeploymentApplianceFormats(t *testing.T) {
 			Params []struct {
 				URL   string
 				Limit int
+				Data  struct {
+					Action, Resource string
+					Target           []string
+				}
 			}
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
@@ -45,7 +49,26 @@ func TestDeploymentApplianceFormats(t *testing.T) {
 			case strings.HasSuffix(p.URL, "/firewall/policy"):
 				data = `[{"policyid":42,"name":"test-allow","srcaddr":["all"],"dstaddr":["all"],"action":"accept","service":["HTTPS"]}]`
 			case p.URL == "/sys/proxy/json":
-				data = `[{"target":"test-edge","response":{"results":[{"name":"test-live-interface"}]}}]`
+				if p.Data.Action != "get" || len(p.Data.Target) != 1 || p.Data.Target[0] != "adom/test-adom-manager/device/test-edge" {
+					t.Error("expected a single-device proxy GET")
+				}
+				if p.Data.Resource == "/api/v2/monitor/system/interface" {
+					data = `[{"target":"test-edge","response":{"results":[{"name":"test-live-interface"}]}}]`
+					break
+				}
+				var rows string
+				switch p.Data.Resource {
+				case "/api/v2/monitor/router/bgp/neighbors6?vdom=root":
+					rows = `[{"neighbor_ip":"2001:db8::1","state":"Established"}]`
+				case "/api/v2/monitor/router/bgp/paths6?vdom=root&vrf=7":
+					rows = `[{"nlri_prefix":"2001:db8:30::","nlri_prefix_len":48,"learned_from":"2001:db8::1","next_hop":"fe80::2","is_best":true}]`
+				case "/api/v2/monitor/router/ipv6?ip_mask=2001%3Adb8%3A30%3A%3A%2F48&vdom=root":
+					rows = `[{"ip_mask":"2001:db8:30::/48","gateway":"fe80::2","type":"bgp","interface":"wan"}]`
+				default:
+					t.Errorf("unexpected proxy resource %q", p.Data.Resource)
+					rows = "[]"
+				}
+				data = fmt.Sprintf(`[{"target":"test-edge","response":{"vdom":"root","vrf":7,"results":%s}}]`, rows)
 			case p.URL == "/dvmdb/adom/test-adom-logs/device":
 				data = `[{"devname":"test-logged","sn":"TEST001"}]`
 			case p.URL == "/logview/adom/test-adom-logs/logsearch":
@@ -110,6 +133,17 @@ func TestDeploymentApplianceFormats(t *testing.T) {
 	} {
 		if result := call(tc.name, tc.args); !strings.Contains(result, tc.want) {
 			t.Errorf("%s missing %s: %.650s", tc.name, tc.want, result)
+		}
+	}
+
+	// Only the surrounding table reports VRF 7. The CLI must preserve that
+	// scope through JSON-RPC decoding and match the link-local gateway.
+	route := call("get_routing_neighbors", map[string]any{
+		"device": "test-edge", "prefix": "2001:db8:30::/48", "peer": "2001:db8::1", "vrf": 7,
+	})
+	for _, want := range []string{`"family":"ipv6"`, `"selection":"selected"`, `"peer_state":"Established"`, `"active_next_hop_match":true`, `"advertised":null`, `"partial":false`} {
+		if !strings.Contains(route, want) {
+			t.Errorf("missing %s from %s", want, route)
 		}
 	}
 

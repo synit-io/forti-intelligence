@@ -13,6 +13,6 @@ export FORTI_EVAL_DIR="$evaluation_dir"
   git diff --stat
 } > "$evaluation_dir/manifest.txt"
 go test -count=1 -v ./internal/mcpserver ./internal/service \
-  -run '^Test(CatalogMeasurements|CompactInvestigationPreservesDiagnosticEvidence|ResultFixtureMeasurements)$' \
+  -run '^Test(AdministratorPilots|CatalogMeasurements|CompactInvestigationPreservesDiagnosticEvidence|ResultFixtureMeasurements)$' \
   | tee "$evaluation_dir/measurements.txt"
 printf 'Synthetic evaluation artifacts: %s\n' "$evaluation_dir"

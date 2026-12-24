@@ -212,3 +212,60 @@ func TestParseTimeRequiresExplicitTimezone(t *testing.T) {
 		t.Fatalf("parseTime() = %v, %v; want RFC3339 timestamp", parsed, err)
 	}
 }
+
+func TestStreamableHTTPOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		origins          []string
+		proxy, forwarded bool
+		want             int
+	}{
+		{"native", nil, false, false, 401},
+		{"same", []string{"http://localhost:8080"}, false, false, 401},
+		{"foreign", []string{"http://other.invalid"}, false, false, 403},
+		{"empty", []string{""}, false, false, 403},
+		{"null", []string{"null"}, false, false, 403},
+		{"scheme", []string{"https://localhost:8080"}, false, false, 403},
+		{"path", []string{"http://localhost:8080/path"}, false, false, 403},
+		{"duplicate", []string{"http://localhost:8080", "http://other.invalid"}, false, false, 403},
+		{"proxy", []string{"https://mcp.invalid"}, true, true, 401},
+		{"untrusted forwarding", []string{"https://mcp.invalid"}, false, true, 403},
+		{"proxy mismatch", []string{"https://other.invalid"}, true, true, 403},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Default()
+			cfg.Server.HTTPBearerToken = "synthetic"
+			cfg.Server.HTTPTrustedProxy = tc.proxy
+			handler := New(service.New(cfg, inventory.NewStore(nil, 0, 1), nil, nil), cfg.Server, nil).StreamableHTTPHandler()
+			for _, method := range []string{"GET", "POST"} {
+				req := httptest.NewRequest(method, "http://localhost:8080/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`))
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Accept", "application/json, text/event-stream")
+				for _, origin := range tc.origins {
+					req.Header.Add("Origin", origin)
+				}
+				if tc.forwarded {
+					req.Header.Set("X-Forwarded-Proto", "https")
+					req.Header.Set("X-Forwarded-Host", "mcp.invalid")
+				}
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, req)
+				if w.Code != tc.want {
+					t.Errorf("%s status=%d want %d", method, w.Code, tc.want)
+				}
+				if method == "POST" {
+					req.Header.Set("Authorization", "Bearer synthetic")
+					w = httptest.NewRecorder()
+					handler.ServeHTTP(w, req)
+					want := tc.want
+					if want == http.StatusUnauthorized {
+						want = http.StatusOK
+					}
+					if w.Code != want {
+						t.Errorf("authenticated status=%d want %d", w.Code, want)
+					}
+				}
+			}
+		})
+	}
+}

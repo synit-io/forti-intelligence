@@ -90,6 +90,10 @@ func (s *Server) Prometheus(health map[string]any) string {
 	if len(names) > 0 {
 		fmt.Fprintf(&builder, "# HELP forti_intelligence_tool_calls_total Completed MCP tool calls\n# TYPE forti_intelligence_tool_calls_total counter\n")
 		fmt.Fprintf(&builder, "# HELP forti_intelligence_tool_duration_seconds_sum Total tool duration in seconds\n# TYPE forti_intelligence_tool_duration_seconds_sum counter\n")
+		fmt.Fprintln(&builder, "# HELP forti_intelligence_tool_admission_wait_seconds_sum Time waiting for tool admission, including failed waits\n# TYPE forti_intelligence_tool_admission_wait_seconds_sum counter")
+		fmt.Fprintln(&builder, "# HELP forti_intelligence_tool_admission_failures_total Tool calls that ended before admission\n# TYPE forti_intelligence_tool_admission_failures_total counter")
+		fmt.Fprintln(&builder, "# HELP forti_intelligence_tool_lane_wait_failures_total Appliance lane waits canceled or timed out before sending\n# TYPE forti_intelligence_tool_lane_wait_failures_total counter")
+		fmt.Fprintln(&builder, "# HELP forti_intelligence_tool_wire_seconds_sum Time spent on appliance requests after lane acquisition\n# TYPE forti_intelligence_tool_wire_seconds_sum counter")
 		fmt.Fprintf(&builder, "# HELP forti_intelligence_tool_lane_wait_seconds_sum Time spent waiting for the appliance request lane\n# TYPE forti_intelligence_tool_lane_wait_seconds_sum counter\n")
 		fmt.Fprintf(&builder, "# HELP forti_intelligence_tool_fortinet_requests_total Appliance requests made by tool calls\n# TYPE forti_intelligence_tool_fortinet_requests_total counter\n")
 		fmt.Fprintln(&builder, "# HELP forti_intelligence_tool_results_total Serialized results by bounded outcome and explicit evidence state\n# TYPE forti_intelligence_tool_results_total counter")
@@ -101,6 +105,10 @@ func (s *Server) Prometheus(health map[string]any) string {
 			fmt.Fprintf(&builder, "forti_intelligence_tool_calls_total{%s,outcome=\"ok\"} %d\n", label, stat.ok)
 			fmt.Fprintf(&builder, "forti_intelligence_tool_calls_total{%s,outcome=\"error\"} %d\n", label, stat.failed)
 			fmt.Fprintf(&builder, "forti_intelligence_tool_duration_seconds_sum{%s} %g\n", label, stat.duration.Seconds())
+			fmt.Fprintf(&builder, "forti_intelligence_tool_admission_wait_seconds_sum{%s} %v\n", label, stat.admission.Seconds())
+			fmt.Fprintf(&builder, "forti_intelligence_tool_admission_failures_total{%s} %v\n", label, stat.admissionFailures)
+			fmt.Fprintf(&builder, "forti_intelligence_tool_lane_wait_failures_total{%s} %v\n", label, stat.laneFailures)
+			fmt.Fprintf(&builder, "forti_intelligence_tool_wire_seconds_sum{%s} %v\n", label, stat.wire.Seconds())
 			fmt.Fprintf(&builder, "forti_intelligence_tool_lane_wait_seconds_sum{%s} %g\n", label, stat.lane.Seconds())
 			fmt.Fprintf(&builder, "forti_intelligence_tool_fortinet_requests_total{%s} %d\n", label, stat.fortinetRequests)
 			for _, outcome := range []string{"ok", "overflow", "serialization_error"} {

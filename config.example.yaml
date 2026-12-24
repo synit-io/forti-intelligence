@@ -31,8 +31,10 @@ server:
   # MCP tool exposure; omitted names stay enabled. Restart after changes.
   # tools:
   #   check_web_filter: true
+  #   compare_configuration_revisions: true
   #   count_fortianalyzer_logs: true
   #   fortianalyzer_status: true
+  #   get_device_health: true
   #   get_firewall_sessions: true
   #   get_fortianalyzer_data: true
   #   get_fortigate_interfaces: true
@@ -43,8 +45,10 @@ server:
   #   get_nat_for_flow: true
   #   get_package_history: true
   #   get_package_install_status: true
+  #   get_policy_inspection: true
   #   get_policy_usage: true
   #   get_routing_neighbors: true
+  #   get_sdwan_status: true
   #   get_ssl_ssh_profile: true
   #   get_vpn_status: true
   #   inventory_status: true
@@ -59,8 +63,8 @@ server:
   #   resolve_ip_ownership: true
   #   resolve_route: true
   #   search_fortianalyzer_logs: true
-  # After each background inventory refresh, re-read policy tables that a
-  # tool already cached so the next lookup matches the new snapshot.
+  # On scheduled refresh, reload expired or invalidated policy tables
+  # that a tool already cached. The five-minute age limit still applies.
   # prefetch_cached_policies: false
   # Inner JSON result cap (bytes, default 512 KiB), not a token budget.
   # Larger answers return an error; logs/investigations retain bounded
@@ -73,6 +77,8 @@ profiles:
     url: "https://fmg.example.invalid"
     username: "${FMG_USERNAME}"
     password: "${FMG_PASSWORD}"
+    # Optional private CA bundle for either product. --check-config reads it.
+    # ca_file: "/etc/forti-intelligence/profile-ca.pem"
     # API keys are also supported by FortiManager and FortiAnalyzer. The key
     # is sufficient by itself; username/password are not used when set and
     # the client sends Authorization: Bearer <api_key>.

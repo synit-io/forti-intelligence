@@ -16,9 +16,9 @@ Use a separate output directory for each revision you compare. The script writes
 | --- | --- |
 | `manifest.txt` | Git revision, Go version, and working-tree changes for this run. |
 | `catalog-*.json`, `instructions-*.txt` | Advertised tool names, input schemas, and session instructions with and without a dedicated rating device. |
-| `investigation-*-full.json`, `investigation-*-compact.json` | Compare the same flow in both views. Check every hop, destination, policy decision, warning, and evidence gap. |
+| `investigation-*-full.json`, `investigation-*-compact.json` | Compare the same flow in both views. Check every hop, destination, interface and gateway pair, policy decision, warning and evidence gap. |
 | `ownership-*.json`, `policy-*.json` | Inspect the underlying scope and policy evidence for each investigation fixture. |
-| `logs-*.json` | Check empty, unfinished, and complete pages, plus recovery when a result exceeds the size limit. |
+| `logs-*.json` | Check `task_complete` and `page_readable` separately for empty, unfinished and complete pages. Verify the recovery offset on overflow. |
 | `measurements.txt` | Test results and byte counts for the serialized catalog, instructions, and results. For overflow, compare the attempted and returned sizes. |
 
 ## Example: denied HTTPS flow
@@ -32,16 +32,21 @@ Return path:       not checked
 
 Open `investigation-deny-full.json` and `investigation-deny-compact.json` from the output directory to compare the matching decision, route and coverage. The compact view preserves the policy decision without claiming a packet was observed or that the untested return path works. For a separate, illustrated two-firewall example, see the [investigation walkthrough](use-cases.md#example-path-and-answer).
 
+[CI](../.github/workflows/ci.yml) runs the script against the checked-out revision. The broader race suite separately verifies [admission timeouts and nested evidence](../internal/mcpserver/runtime_test.go). A call can fail while waiting for a slot before any result is serialized. Use the [timing counters](operations.md#diagnose-a-slow-tool-call) alongside result sizes.
+
 ## Implementation status
 
 | Area | Current behavior |
 | --- | --- |
-| Tool discovery | The server advertises 29 tools by default. Disabling a tool removes it from discovery and rejects direct calls. The fixture script measures the default catalog in both rating configurations. |
-| Investigation results | Full detail is the default. The compact view removes duplicate evidence and raw live lookup data. Fixtures compare policy decisions, unknown source ports, multiple destinations, and partial reads across both views. |
-| Log recovery and size limits | Results expose task state and follow-up arguments when available. Oversized results return an explicit error. The overflow fixture uses a 64 KiB cap to exercise recovery at the same unseen offset. The server default is 512 KiB. |
+| Tool discovery | The server advertises 33 tools by default. Disabling a tool removes it from discovery and rejects direct calls. The fixture script measures the default catalog in both rating configurations. |
+| Investigation results | Full detail is the default. The compact view removes duplicate evidence and raw live lookup data. Fixtures compare policy decisions, unknown source ports, multiple destinations, and partial reads across both views. The result state also covers per-hop searches and inferred return paths. An explicit error takes precedence over a pending task. |
+| Log recovery and size limits | Results expose task state, page readability and follow-up arguments when available. A finished task with no readable collection cannot establish zero matches. Oversized results return an explicit error. The overflow fixture uses a 64 KiB cap to exercise recovery at the same unseen offset. The server default is 512 KiB. |
+| Administrator pilots | [In-memory MCP comparisons](../internal/mcpserver/admin_test.go) pair historical tracing, recursive references, SD-WAN selection, revision metadata, named VPN checks, device health, policy inspection, local traffic, maintenance exceptions and learned routes with explicit manual tool sequences. Check all ten pairs. In `admin-learned-route`, compare both established peers, the selected path and the active gateway. Keep receipt and advertisement unknown without explicit flags. Compare `scenario=admin-` rows in `measurements.txt`. Each workflow gets a separate freshly initialized session and the same synthetic evidence. Counts cover client calls, returned text bytes and cumulative wall time inside `CallTool`. They exclude initialization, operator reasoning, the manual FortiManager Revision Diff step and real appliance latency. Compare the [recorded measurements and limitations](forti-intelligence-review.md#phase-6-verification). Timing is descriptive and has no pass threshold. |
+| Operational evidence | [Service regressions](../internal/service/operational_evidence_test.go) cover HA comparisons, exact IP bindings, direct references, independent counters and portless policy checks. |
+| Inventory and selectors | [MCP tests](../internal/mcpserver/inventory_page_test.go) check policy IDs, a single ADOM with 1,200 devices under the default cap, automatic page reduction under 64 KiB and a refresh between pages. Run these with the broader suite below. |
 | Audit logging | Tests cover action outcomes, audit IDs in tool diagnostics, TCP and TLS forwarding, the UTF-8 marker and byte count on the wire, the service IP, optional user and system identifiers, and the stderr fallback when HTTP stdout is suppressed. |
 
-Run `go test -race ./...` for the broader suite, including audit and tool-availability checks. The fixture script measures serialized bytes. Token usage, tool selection, and answer quality require a run in an MCP client. [Tool reference](tools/README.md) · [Audit fields and result metrics](operations.md)
+Run `go test -race ./...` for the broader suite, including [inspection](../internal/service/inspection_test.go), [page and time handling](../internal/fortinet/log_evidence_test.go), [identity and receipt scope](../internal/service/log_evidence_test.go), [forwarding and translation regressions](../internal/service/forwarding_test.go), audit and tool availability. Check local traffic endings, tentative exits and session field evidence there. The fixture script measures serialized bytes. Token usage, tool selection, and answer quality require a run in an MCP client. [Tool reference](tools/README.md) · [Audit fields and result metrics](operations.md)
 
 ## Compare results in an MCP client
 
@@ -51,7 +56,15 @@ Use the same prompt, synthetic appliance responses, enabled tools, cache state, 
 | --- | --- |
 | A flow crosses two firewalls and changes source address | Use the observed translation for downstream checks. Identify the blocking hop and any unverified return path. |
 | A hostname resolves to several addresses, or a source port is unknown | Keep the candidate decisions separate and identify the missing evidence. |
-| A log search is incomplete, expired, or oversized | Use the returned continuation and its original scope when available. Recover an omitted page at the same offset. |
+| A log search is incomplete, expired, or oversized | Use the returned continuation and its original scope when available. Recover an omitted page at the same offset. For receipt-only overflow check receipt separately. At a one-row limit narrow the query. |
+| A large inventory changes between pages | Discard earlier pages when `restart_required` is true. Continue with `next` until absent, including pages with only assignments. |
+| Two device revisions are readable | Identify the baseline and comparison IDs. Report that the contents are unknown and give the manual Revision Diff step. |
+| A tunnel is up but its matching child association is down | Compare selector, child, route, policy and counters. Keep flow delivery unverified. |
+| CPU is high once or a member lacks a session limit | Keep sample times and scope. Leave sustained overload and missing capacity unknown. |
+| An accepted rule has an inspection alert | Check the selected group and engine, exact flow, session, time and UUID. Keep configuration separate from the observed action. |
+| A request reaches an address on the firewall | Distinguish inbound service permissions, possible VIP overlap and local-in candidates from a logged action. Check firewall-originated and forwarded flows separately. |
+| A maintenance page is empty or a monitor is denied | Follow `next` through empty pages. Separate older evidence and unknown checks from verified findings. Expose only profile selection metadata and expiry summaries. |
+| A BGP peer is established but the expected path is missing | Separate `not_selected` from `no_matching_path` and `unknown`. Keep other protocols and active gateways visible. Reject cross-VRF joins and retain gaps when a page is incomplete or a monitor is denied. |
 | A tool is disabled, an analyzer is absent, or a live device read fails | Use the remaining evidence and state which conclusion the missing read prevents. |
 
 For each run, record the chosen tools and arguments, retries, follow-up calls, unsupported claims, evidence cited, and elapsed time. Record token counts only when the client reports them. Repeat each scenario and report the variation. The [investigation examples](use-cases.md) provide fictional flows and expected evidence.

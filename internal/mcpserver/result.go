@@ -72,6 +72,11 @@ func resultState(value any) string {
 			return "incomplete"
 		}
 		return "complete"
+	case service.History:
+		if v.FirstMissing != "" {
+			return "partial"
+		}
+		return "complete"
 	case service.InvestigateOutput:
 		return investigationState(v)
 	case service.CompactInvestigation:
@@ -80,25 +85,50 @@ func resultState(value any) string {
 	return "unspecified"
 }
 
+// Classify every requested direction. A partial result (explicit read
+// failure) takes precedence over an unfinished task elsewhere in the trace.
 func investigationState(v service.InvestigateOutput) string {
-	if len(v.Errors) > 0 || len(v.Ownership.Errors) > 0 || len(v.Route.Errors) > 0 {
-		return "partial"
+	partial, incomplete := false, false
+	check := func(policy *service.PolicyLookupOutput, web *service.WebFilterCheckOutput, logs *fortinet.LogSearchResult) {
+		if policy != nil {
+			partial = partial || len(policy.Errors) > 0 || len(policy.InventoryErrors) > 0
+			incomplete = incomplete || !policy.Complete
+		}
+		if web != nil {
+			partial = partial || len(web.Errors) > 0
+			incomplete = incomplete || !web.Complete
+		}
+		if logs != nil {
+			partial = partial || logs.ErrorDetails != nil
+			incomplete = incomplete || !logs.Complete
+		}
 	}
-	if !v.Ownership.Ready || !v.Route.Ready {
-		return "incomplete"
-	}
-	if v.Policy != nil && !v.Policy.Complete {
-		return "incomplete"
-	}
-	for _, h := range v.Hops {
-		if len(h.Errors) > 0 {
+	for direction := &v; direction != nil; direction = direction.ReturnPath {
+		if len(direction.Errors) > 0 || len(direction.Ownership.Errors) > 0 || len(direction.Route.Errors) > 0 {
 			return "partial"
 		}
-		if h.Policy != nil && !h.Policy.Complete || h.WebFilter != nil && !h.WebFilter.Complete {
-			return "incomplete"
+		incomplete = incomplete || !direction.Ownership.Ready || !direction.Route.Ready
+		in := direction.Input
+		if in != nil {
+			missingReply := in.IncludeReturnPath && direction.ReturnPath == nil
+			missingLogs := in.IncludeLogs && !in.PerHopLogs && direction.Logs == nil
+			incomplete = incomplete || missingReply || missingLogs || in.PerHopLogs && len(direction.Hops) == 0
+		}
+		check(direction.Policy, direction.WebFilter, direction.Logs)
+		for _, h := range direction.Hops {
+			if len(h.Errors) > 0 {
+				return "partial"
+			}
+			if in != nil && in.PerHopLogs && h.Logs == nil {
+				incomplete = true
+			}
+			check(h.Policy, h.WebFilter, h.Logs)
 		}
 	}
-	if v.Logs != nil && (!v.Logs.Complete || v.Logs.ErrorDetails != nil) {
+	if partial {
+		return "partial"
+	}
+	if incomplete {
 		return "incomplete"
 	}
 	return "complete"
@@ -108,13 +138,8 @@ func overflowResults(value any) ([]any, bool) {
 	switch v := value.(type) {
 	case fortinet.LogSearchResult:
 		records := v.Count
-		v.Records = nil
-		v.LogReceipt = nil
-		// Count still describes appliance retrieval, not delivery. Separate fields
-		// make representation truncation explicit without falsifying completion.
-		action := smallerPageAction(v.RecoveryAction)
-		v.NextAction = action
-		v.Hint = "No records were delivered because this result exceeded max_result_bytes. Inspect next_action to recover the SAME offset; if limit is already 1, narrow the original filter/time window."
+		v = omitLogEvidence(v)
+		action := v.NextAction
 		full := struct {
 			Error                   string `json:"error"`
 			RepresentationTruncated bool   `json:"representation_truncated"`
@@ -122,8 +147,8 @@ func overflowResults(value any) ([]any, bool) {
 			OmittedRecords          int    `json:"omitted_records"`
 			fortinet.LogSearchResult
 		}{"result_too_large", true, 0, records, v}
-		essential := map[string]any{"error": "result_too_large", "representation_truncated": true, "omitted_records": records, "returned_records": 0, "profile": v.Profile, "adom": v.ADOM, "device": v.Device, "filter": v.Filter, "log_type": v.LogType, "start_time": v.StartTime, "end_time": v.EndTime, "task_id": v.TaskID, "offset": v.Offset, "limit": v.Limit, "complete": v.Complete, "progress": v.Progress, "timed_out": v.TimedOut, "next_action": action, "error_details": boundedError(v.ErrorDetails), "hint": v.Hint, "omitted": "records, log receipt and diagnostic warnings; evidence completeness is unchanged"}
-		minimal := map[string]any{"error": "result_too_large", "representation_truncated": true, "task_id": v.TaskID, "offset": v.Offset, "error_details": boundedError(v.ErrorDetails), "hint": "Essential query metadata exceeds max_result_bytes. Recover the original profile/ADOM/filter/device and absolute window, then narrow the filter/window or reduce limit at this SAME offset. No records were delivered."}
+		essential := map[string]any{"error": "result_too_large", "representation_truncated": true, "omitted_records": records, "returned_records": 0, "profile": v.Profile, "adom": v.ADOM, "device": v.Device, "filter": v.Filter, "log_type": v.LogType, "start_time": v.StartTime, "end_time": v.EndTime, "task_id": v.TaskID, "offset": v.Offset, "limit": v.Limit, "complete": v.Complete, "task_complete": v.TaskComplete, "page_readable": v.PageReadable, "has_more": v.HasMore, "time_range_sent": v.TimeRangeSent, "appliance_timezone": v.ApplianceTimezone, "progress": v.Progress, "timed_out": v.TimedOut, "next_action": action, "error_details": boundedError(v.ErrorDetails), "hint": v.Hint, "omitted": "records, log receipt and diagnostic warnings; evidence completeness is unchanged"}
+		minimal := map[string]any{"error": "result_too_large", "representation_truncated": true, "task_id": v.TaskID, "offset": v.Offset, "error_details": boundedError(v.ErrorDetails), "hint": "Essential query metadata exceeds max_result_bytes. Recover the original profile/ADOM/filter/device and absolute window, then narrow the filter/window at this SAME offset. No records were delivered."}
 		return []any{full, essential, minimal}, true
 	case service.InvestigateOutput:
 		compact := service.CompactInvestigate(service.InvestigateInput{}, v)
@@ -134,9 +159,28 @@ func overflowResults(value any) ([]any, bool) {
 	return nil, false
 }
 
+// Only reduce a page when records were actually omitted. A smaller
+// request cannot shrink logstats or recover an unreadable page.
+func omitLogEvidence(v fortinet.LogSearchResult) fortinet.LogSearchResult {
+	v.Records = nil
+	if v.LogReceipt != nil {
+		v.LogReceipt = nil
+		v.Warnings = append(append([]string(nil), v.Warnings...), "Receipt details omitted by the size limit. Use get_log_receipt for the selected device.")
+	}
+	if v.Count == 0 {
+		return v
+	}
+	v.NextAction = smallerPageAction(v.RecoveryAction)
+	v.Hint = "No records were delivered. Inspect next_action to recover the SAME offset. If limit is already 1, narrow the original filter or time window."
+	return v
+}
+
 func smallerPageAction(action *fortinet.LogNextAction) *fortinet.LogNextAction {
 	if action == nil || action.Arguments == nil {
 		return action
+	}
+	if action.Kind == "smaller_page" && action.Arguments.Limit == 1 {
+		return &fortinet.LogNextAction{Kind: "narrow_query", Reason: "One record exceeded the result limit. Narrow the filter or time window before retrying."}
 	}
 	copied := *action
 	args := *action.Arguments
@@ -172,20 +216,12 @@ func investigationOverflow(compact service.CompactInvestigation) []any {
 		if h.Logs == nil {
 			continue
 		}
-		logs := *h.Logs
-		logs.Records = nil
-		logs.LogReceipt = nil
-		logs.NextAction = smallerPageAction(logs.RecoveryAction)
-		logs.Hint = "Hop records omitted by the result size limit. Recover this offset with a smaller page."
+		logs := omitLogEvidence(*h.Logs)
 		compact.Omitted["log_records"] += h.Logs.Count
 		compact.Hops[i].Logs = &logs
 	}
 	if v.Logs != nil {
-		logs := *v.Logs
-		logs.Records = nil
-		logs.LogReceipt = nil
-		logs.NextAction = smallerPageAction(logs.RecoveryAction)
-		logs.Hint = "Records omitted by the result size limit; recover the same offset with a smaller page."
+		logs := omitLogEvidence(*v.Logs)
 		compact.Logs = &logs
 		compact.Omitted["log_records"] += v.Logs.Count
 	}

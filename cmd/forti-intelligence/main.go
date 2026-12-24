@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -46,10 +47,6 @@ func main() {
 		fmt.Printf("Forti Intelligence MCP Server version %s\n", mcpserver.ServerVersion)
 		os.Exit(0)
 	}
-	if strings.TrimSpace(*healthcheck) != "" {
-		os.Exit(runHealthcheck(*healthcheck, *configPath, *listen))
-	}
-
 	// Determine log level
 	logLevel := slog.LevelInfo
 	if *debug {
@@ -61,8 +58,13 @@ func main() {
 		logHandler = slog.NewJSONHandler(os.Stderr, logOptions)
 	}
 	logger := slog.New(logHandler)
-	// Note: Fortinet clients log slow requests through their own logger parameter.
-	// We avoid using slog.SetDefault() to prevent global state mutation.
+	// The CLI owns the process. Include package-level diagnostics from
+	// appliance clients and detached jobs in the same stderr format.
+	slog.SetDefault(logger)
+	if strings.TrimSpace(*healthcheck) != "" {
+		os.Exit(runHealthcheck(*healthcheck, *configPath, *listen))
+	}
+
 	cfg, err := config.Load(*configPath)
 	if err != nil {
 		logger.Error("configuration failed", "error", err)
@@ -455,20 +457,20 @@ func logJSONRequested() bool {
 }
 
 // runHealthcheck is the process probe used by the container HEALTHCHECK.
-// Distroless has no shell or wget. Exit 0 only on HTTP 200. The bearer token
+// The runtime has no shell or wget. Exit 0 only on HTTP 200. The bearer token
 // and, for "auto", the probe address come from the same configuration the
 // server uses, so a token written in YAML does not make the probe fail.
 func runHealthcheck(rawURL, configPath, listen string) int {
 	target, token, err := healthcheckTarget(rawURL, configPath, listen)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "healthcheck: %v\n", err)
+		slog.Error("healthcheck configuration failed", "error", err)
 		return 1
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "healthcheck: %v\n", err)
+		slog.Error("healthcheck URL is invalid")
 		return 1
 	}
 	if token != "" {
@@ -480,13 +482,14 @@ func runHealthcheck(rawURL, configPath, listen string) int {
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "healthcheck: %v\n", err)
+		// Transport errors can echo the full URL, including query values.
+		slog.Error("healthcheck request failed", "timeout", errors.Is(err, context.DeadlineExceeded))
 		return 1
 	}
 	defer response.Body.Close()
 	_, _ = io.Copy(io.Discard, response.Body)
 	if response.StatusCode != http.StatusOK {
-		fmt.Fprintf(os.Stderr, "healthcheck: HTTP %d\n", response.StatusCode)
+		slog.Error("healthcheck returned a non-200 response", "http_status", response.StatusCode)
 		return 1
 	}
 	return 0

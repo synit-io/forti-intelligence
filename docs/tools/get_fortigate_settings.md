@@ -36,9 +36,17 @@ Only GET-style paths under `/api/v2/monitor/` and `/api/v2/cmdb/` are accepted. 
 
 Aliases include `routing-table`, `routing-table6`, `sdwan-health`, `sessions`, `interfaces`, `ha-peer`, `ha-checksums`, `ipsec`, `ssl-vpn`, `bgp-neighbors`, `ospf-neighbors`, `sdwan-sla`, and `license`. Routing aliases read `/api/v2/monitor/router/ipv4` or `/ipv6`; `sdwan-health` reads `/api/v2/monitor/virtual-wan/health-check`.
 
+For one network, use [`get_routing_neighbors`](get_routing_neighbors.md) with `prefix` and `vrf` to compare discovered BGP paths and active routes without returning whole tables to the client.
+
 The ADOM is resolved from inventory when omitted; VDOM defaults to `root`. Proxy waiting is bounded to shortly before the request deadline. An offline FortiGate can still have useful FortiManager configuration, but cannot supply this live evidence.
 
 Prefer the focused session, VPN, HA, and routing-neighbor tools for shorter answers. For the installed route to one IP, use `resolve_route` with `live: true`, the device and its VDOM. Use `get_fortigate_settings` when you need the raw routing table or live SD-WAN health. Available fields depend on the FortiOS version and permissions. [Route lookup](resolve_route.md)
+
+For link counters and probe targets alongside configured rules, use [SD-WAN status](get_sdwan_status.md).
+
+For focused results, use [device health](get_device_health.md) or [a named VPN tunnel](get_vpn_status.md#named-tunnel-and-inner-flow).
+
+For an interface endpoint, start with [local traffic](investigate_traffic.md#investigate-local-traffic). For supported monitor checks across several devices, use [maintenance exceptions](inventory_status.md#review-maintenance-exceptions).
 
 ## Related tools
 

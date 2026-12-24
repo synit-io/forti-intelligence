@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,9 +24,9 @@ import (
 const (
 	ServerName = "forti-intelligence"
 	// serverInstructions is the standing guidance sent with every session.
-	serverInstructions           = `Use this server for read-only Fortinet troubleshooting. For each service-desk question, first restate the symptom in plain language and collect the minimum available context: source, destination, protocol, destination port when applicable, time and timezone for observed failures, direction, and known site/device. Resolve profile, ADOM, FortiGate, VDOM, interface, and package before interpreting policy; never silently choose an ambiguous scope. Prefer investigate_traffic when the source and destination are known along with the destination port or an explicit ICMP protocol. Use resolve_ip_ownership and resolve_route when starting with partial flow details. Add search_fortianalyzer_logs for observed failures once analyzer scope and time are usable. Separate inventory, live policy lookup, configured policy, and FortiAnalyzer log evidence. Explain Fortinet terms briefly while preserving technical identifiers. Report confidence as confirmed, likely, tentative, or inconclusive, include warnings and exact search/inventory scope, and finish with a next action or human Fortinet administrator escalation. Never claim that this server changed appliance state; no tool performs configuration changes.`
-	routeTraceGuidance           = "Read path.end before interpreting path.last_managed_device: the last traced FortiGate may be a stopping point. Identify filtering from the carrying policies at every supported hop. Keep ambiguous scopes and alternative destination addresses separate. Configured routing does not prove delivery, policy permission, NAT translations or return-path symmetry."
-	trafficReportingInstructions = "Write plain, complete sentences. Report the conclusion and confidence first, then the flow tuple and a numbered path. For ICMP or ICMPv6, omit ports and provide icmp_type and icmp_code when known. Compare configured policy and live policy lookup for the same protocol. For each hop, name profile, ADOM, device, VDOM, ingress and egress, policy/action, and the evidence type and freshness. Explain where traffic stops, which hops remain uncertain, and any observed address or port translation. Report return-path evidence or its absence, then the smallest useful next check. In investigate_traffic, read hops for every traced hop and destination; top-level policy and web_filter cover only the first hop."
+	serverInstructions           = `Use this server for read-only Fortinet troubleshooting. For each service-desk question, first restate the symptom in plain language and collect the minimum available context: source, destination, protocol, destination port when applicable, time and timezone for observed failures, direction, and known site/device. Resolve profile, ADOM, FortiGate, VDOM, interface, and package before interpreting policy; never silently choose an ambiguous scope. Prefer investigate_traffic when the source and destination are known along with the destination port or an explicit ICMP, ICMPv6, GRE or ESP protocol. Use resolve_ip_ownership and resolve_route when starting with partial flow details. For a past incident with exact ports, ordered scopes and an absolute window, use investigate_traffic in historical mode. Never project live NAT onto old logs. Add search_fortianalyzer_logs once analyzer scope and time are usable. For traffic to or from a firewall interface use investigate_traffic in local mode. For an accepted rule check get_policy_inspection and compare configured actions with scoped events. Use inventory_status with view=exceptions before maintenance. Select extra checks only as needed. Use get_device_health for scoped samples, get_vpn_status with tunnel for inner flows and compare_configuration_revisions for metadata and manual Diff guidance only. Use get_sdwan_status to separate configured preferences, SLA samples and observed egress. For nested group references use get_policy_usage with recursive=true. Verify the logged device name and check task_complete and page_readable before interpreting empty results. Separate inventory, live policy lookup, configured policy, and FortiAnalyzer log evidence. Explain Fortinet terms briefly while preserving technical identifiers. Report confidence as confirmed, likely, tentative, or inconclusive, include warnings and exact search/inventory scope, and finish with a next action or human Fortinet administrator escalation. Never claim that this server changed appliance state; no tool performs configuration changes.`
+	routeTraceGuidance           = "Read path.end before interpreting path.last_managed_device: the last traced FortiGate may be a stopping point. Identify filtering from the carrying policies at every supported hop. Keep ambiguous scopes and alternative destination addresses separate. Do not select one carrying rule from tentative egress or apply transit verdicts to local_in/local_out. Configured routing does not prove delivery, policy permission, NAT translations or return-path symmetry."
+	trafficReportingInstructions = "Write plain, complete sentences. Report the conclusion and confidence first, then the flow tuple and a numbered path. Omit ports for GRE, ESP, ICMP and ICMPv6. Provide icmp_type and icmp_code for ICMP when known. Compare configured policy and live policy lookup for the same protocol. For each hop, name profile, ADOM, device, VDOM, ingress and egress, policy/action, and the evidence type and freshness. Explain where traffic stops, which hops remain uncertain, and any observed address or port translation. Report return-path evidence or its absence, then the smallest useful next check. In investigate_traffic, read hops for every traced hop and destination; top-level policy and web_filter cover only the first hop."
 )
 
 // ServerVersion is the MCP implementation version. The linker sets it with
@@ -94,7 +95,7 @@ func NewWithAudit(app *service.Service, serverConfig config.ServerConfig, logger
 	}
 	server.mcp = mcp.NewServer(&mcp.Implementation{Name: ServerName, Version: ServerVersion}, &mcp.ServerOptions{
 		Logger:       sdkLogger(logger),
-		Instructions: server.toolInstructions(serverInstructions + " " + trafficReportingInstructions + " " + routeTraceGuidance + " " + "Start IP ownership questions with resolve_ip_ownership. Reuse its scoped interface, zone and package candidates instead of full interface dumps. Inspect freshness and errors; retain overlaps separately. Connected ownership is not forwarding: use resolve_route for configured routing, and the live routing table when dynamic routing or SD-WAN health can change the result. For website questions, trace the client's path with follow=true, rate the URL once, and check filtering at every scoped hop with the carrying policy when known. Inventory refreshes in the background; call refresh_inventory only for requested current data or a known FortiManager change. Resume timed-out FortiAnalyzer searches with their task_id. Act on error hints before retrying."),
+		Instructions: server.toolInstructions(serverInstructions + " " + trafficReportingInstructions + " " + routeTraceGuidance + " " + "Start IP ownership questions with resolve_ip_ownership. Reuse its scoped interface, zone and package candidates instead of full interface dumps. Inspect freshness and errors; retain overlaps separately. Connected ownership is not forwarding: use resolve_route for configured routing, and the live routing table when dynamic routing or SD-WAN health can change the result. For a missing BGP prefix, use get_routing_neighbors with the exact prefix and VRF. Compare peers before filtering by peer. For website questions, trace the client's path with follow=true, rate the URL once, and check filtering at every scoped hop with the carrying policy when known. Inventory refreshes in the background; call refresh_inventory only for requested current data or a known FortiManager change. Resume timed-out FortiAnalyzer searches with their task_id. Act on error hints before retrying."),
 	})
 	server.registerTools()
 	server.mcp.AddReceivingMiddleware(server.auditRequests)
@@ -117,7 +118,43 @@ func (s *Server) StreamableHTTPHandler() http.Handler {
 		PropagateRequestCancellation: true,
 		Logger:                       sdkLogger(s.logger),
 	})
-	return Authorize(s.config.HTTPBearerToken, handler)
+	authorized := AuthorizeWithLogger(s.config.HTTPBearerToken, s.logger, handler)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !validOrigin(r, s.config.HTTPTrustedProxy) {
+			http.Error(w, "Forbidden: invalid Origin", http.StatusForbidden)
+			return
+		}
+		authorized.ServeHTTP(w, r)
+	})
+}
+
+// Check every supplied Origin, including GETs and requests with Fetch Metadata.
+// A trusted terminating proxy must overwrite both forwarded values.
+func validOrigin(r *http.Request, trustedProxy bool) bool {
+	origins := r.Header.Values("Origin")
+	if len(origins) == 0 {
+		return true
+	}
+	if len(origins) != 1 {
+		return false
+	}
+	scheme, host := "http", r.Host
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	if trustedProxy {
+		proto, authority := r.Header.Values("X-Forwarded-Proto"), r.Header.Values("X-Forwarded-Host")
+		if len(proto) != len(authority) || len(proto) > 1 {
+			return false
+		}
+		if len(proto) == 1 {
+			scheme, host = proto[0], authority[0]
+		}
+	}
+	origin, err := url.Parse(origins[0])
+	return err == nil && (scheme == "https" || scheme == "http") && origin.Hostname() != "" &&
+		!strings.ContainsAny(host, ", /?#@") && strings.EqualFold(origin.Host, host) &&
+		strings.EqualFold(origins[0], scheme+"://"+host)
 }
 
 // Authorize requires Authorization: Bearer when token is set. The scheme is
@@ -252,13 +289,14 @@ func (h minLevelHandler) WithGroup(name string) slog.Handler {
 }
 
 type toolStat struct {
-	ok, failed       int64
-	duration, lane   time.Duration
-	fortinetRequests int64
-	results          map[resultKey]*resultStat
+	ok, failed                      int64
+	duration, admission, lane, wire time.Duration
+	admissionFailures, laneFailures int64
+	fortinetRequests                int64
+	results                         map[resultKey]*resultStat
 }
 
-func (s *Server) recordTool(name, outcome string, duration, lane time.Duration, requests int64) {
+func (s *Server) recordTool(name, outcome string, duration, admission time.Duration, admitted bool, requests fortinet.RequestStatsSnapshot) {
 	s.toolMu.Lock()
 	defer s.toolMu.Unlock()
 	if s.toolStats == nil {
@@ -275,8 +313,14 @@ func (s *Server) recordTool(name, outcome string, duration, lane time.Duration, 
 		stat.failed++
 	}
 	stat.duration += duration
-	stat.lane += lane
-	stat.fortinetRequests += requests
+	stat.admission += admission
+	if !admitted {
+		stat.admissionFailures++
+	}
+	stat.lane += requests.LaneWait
+	stat.laneFailures += requests.LaneFailures
+	stat.wire += requests.Wire
+	stat.fortinetRequests += requests.Requests
 }
 
 func (s *Server) RunStdio(ctx context.Context) error {
@@ -296,8 +340,8 @@ func result(tool string, value any, maxBytes int) (*mcp.CallToolResult, any, err
 // narrowingAdvice says how to make a tool's result smaller.
 func narrowingAdvice(tool string) string {
 	switch tool {
-	case "inventory_status":
-		return "Filter by profile or adom and leave include_interfaces, include_routes and include_raw off; use resolve_ip_ownership, resolve_route or get_fortigate_interfaces for one device."
+	case "inventory_status", "refresh_inventory":
+		return "Use inventory_status with profile, adom, device and limit=1. Omit raw records, routes and interfaces. In the exceptions view request one check at a time. If a single row still exceeds the cap, use a focused route or interface tool."
 	case "list_firewall_policies":
 		return "Pass device or package, policy_id, or a smaller limit and page with offset."
 	case "list_policy_objects":
@@ -307,9 +351,17 @@ func narrowingAdvice(tool string) string {
 	case "get_fortimanager_status", "get_fortianalyzer_data":
 		return "Add fields, filter or range to data, or read a single object path."
 	case "search_fortianalyzer_logs":
-		return "Use next_action with a smaller limit at the SAME offset for omitted records. If essential scope exceeds the cap, narrow the original filter/time range; recover unknown task scope first."
+		return "Check next_action. For omitted rows retry the SAME offset with a smaller limit if possible. At limit 1 narrow the original filter or time range. Recover unknown scope first."
 	case "investigate_traffic":
-		return "Request detail=compact, scope device/vdom and one destination address, omit include_logs and per_hop_logs, or use focused ownership, routing and policy tools."
+		return "For local mode narrow the window or omit include_logs. For historical mode narrow the time window or supply fewer hops. For current mode request detail=compact, scope device/vdom and one destination address, omit include_logs and per_hop_logs, or use focused ownership, routing and policy tools."
+	case "get_policy_inspection":
+		return "Omit incident or narrow its window. Use list_firewall_policies with policy_id for references."
+	case "get_policy_usage":
+		return "For recursive references reduce limit and max_depth. Use policy_id for one live counter."
+	case "get_routing_neighbors":
+		return "Select one peer and VRF. Supply an exact prefix for BGP paths and active routes."
+	case "get_sdwan_status":
+		return "Request a single member by interface name or one rule_id."
 	case "get_firewall_sessions":
 		return "Pass source_ip, destination_ip, policy_id, or a smaller count."
 	case "count_fortianalyzer_logs":
@@ -325,6 +377,9 @@ func (s *Server) toolError(ctx context.Context, req *mcp.CallToolRequest, tool s
 	attrs := []any{"tool", tool, "error", err}
 	if details := fortinet.DescribeError(err); details.Kind != "" {
 		attrs = append(attrs, "kind", details.Kind, "retryable", details.Retryable)
+		if details.Operation != "" {
+			attrs = append(attrs, "operation", details.Operation)
+		}
 		if details.Code != 0 {
 			attrs = append(attrs, "code", details.Code)
 		}

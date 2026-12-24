@@ -354,6 +354,14 @@ profiles:
 	if !ready {
 		t.Fatal("CLI inventory never became ready")
 	}
+	rejected, err := client.Post("http://"+address+"/mcp", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rejected.Body.Close()
+	if rejected.StatusCode != http.StatusUnauthorized {
+		t.Fatal("MCP accepted unauthenticated request")
+	}
 	for _, authorized := range []bool{false, true} {
 		request, err := http.NewRequest(http.MethodGet, "http://"+address+"/healthz", nil)
 		if err != nil {
@@ -406,6 +414,14 @@ profiles:
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("CLI did not stop on SIGINT")
+	}
+	for line := range bytes.Lines(logs.Bytes()) {
+		if !json.Valid(line) {
+			t.Error("non-JSON HTTP diagnostic")
+		}
+	}
+	if !strings.Contains(logs.String(), `"path":"/mcp"`) {
+		t.Error("missing MCP authorization diagnostic")
 	}
 	if conn, err := net.DialTimeout("tcp", address, 200*time.Millisecond); err == nil {
 		conn.Close()
@@ -516,5 +532,97 @@ func TestCLIValidateDiscoveredConfiguration(t *testing.T) {
 		if !errors.As(err, &exit) || exit.ExitCode() != 2 || strings.Contains(out, "configuration valid") {
 			t.Errorf("validation %v: %v %s", args, err, out)
 		}
+	}
+}
+
+func TestCLIRejectsUnreadableProfileCAOffline(t *testing.T) {
+	dir := t.TempDir()
+	ca := filepath.Join(dir, "profile.pem")
+	cfg := filepath.Join(dir, "config.yaml")
+	for _, product := range []string{"fortimanager", "fortianalyzer"} {
+		for _, file := range []string{ca + ".missing", ca} {
+			if err := os.WriteFile(ca, []byte("-----BEGIN CERTIFICATE-----\ninvalid\n-----END CERTIFICATE-----\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			contents := fmt.Sprintf("profiles: [{name: lab, product: %s, url: 'https://lab.invalid', api_key: synthetic, ca_file: '%s'}]\n", product, file)
+			if err := os.WriteFile(cfg, []byte(contents), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for _, args := range [][]string{{"--check-config"}, nil} {
+				out, err := cliCommand(append([]string{"--config", cfg, "--log-json"}, args...)...).CombinedOutput()
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) || exit.ExitCode() != 2 || !bytes.Contains(out, []byte("ca_file")) || bytes.Contains(out, []byte("configuration valid")) {
+					t.Errorf("%s %v %s: %v", product, args, filepath.Base(file), err)
+				}
+				for line := range bytes.Lines(out) {
+					if !json.Valid(line) {
+						t.Error("non-JSON configuration diagnostic")
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestCLIJSONBackgroundDiagnostics(t *testing.T) {
+	var slow sync.Once
+	appliance := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct{ Params []struct{ URL string } }
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			return
+		}
+		var results []any
+		for _, p := range request.Params {
+			if strings.Contains(p.URL, "webfilter/profile") {
+				slow.Do(func() { time.Sleep(5100 * time.Millisecond) })
+			}
+			results = append(results, map[string]any{"url": p.URL, "status": map[string]any{"code": 0}, "data": []any{}})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"result": results})
+	}))
+	defer appliance.Close()
+	cfg := filepath.Join(t.TempDir(), "test.yaml")
+	contents := fmt.Sprintf("profiles: [{name: fmg, product: fortimanager, url: '%s', api_key: synthetic, allow_insecure_http: true, adoms: [test-adom-one]}]\n", appliance.URL)
+	if err := os.WriteFile(cfg, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := cliCommand("--config", cfg, "--log-json")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	client := mcp.NewClient(&mcp.Implementation{Name: "log-test", Version: "1"}, nil)
+	session, err := client.Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, callErr := session.CallTool(ctx, &mcp.CallToolParams{Name: "check_web_filter", Arguments: map[string]any{"profile": "fmg", "adom": "test-adom-one", "url": "https://test.invalid"}})
+	if err := session.Close(); err != nil || callErr != nil {
+		t.Fatalf("call=%v close=%v", callErr, err)
+	}
+	var web, background bool
+	for line := range bytes.Lines(stderr.Bytes()) {
+		var record struct {
+			Msg        string
+			Background bool
+		}
+		if json.Unmarshal(line, &record) != nil {
+			t.Error("non-JSON diagnostic")
+			continue
+		}
+		web = web || record.Msg == "web filter configuration loaded"
+		background = background || record.Msg == "slow Fortinet request" && record.Background
+	}
+	if !web || !background {
+		t.Errorf("missing JSON load or background request: web=%t slow=%t", web, background)
+	}
+}
+
+func TestCLIHealthcheckJSONFailure(t *testing.T) {
+	out, err := cliCommand("--log-json", "--healthcheck", "://invalid?ignore=private-marker").CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !json.Valid(out) || bytes.Contains(out, []byte("private-marker")) {
+		t.Error("failed probe should return status 1 and one JSON diagnostic without the supplied URL")
 	}
 }

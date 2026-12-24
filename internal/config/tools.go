@@ -6,8 +6,10 @@ import "fmt"
 func ToolNames() []string {
 	return []string{
 		"check_web_filter",
+		"compare_configuration_revisions",
 		"count_fortianalyzer_logs",
 		"fortianalyzer_status",
+		"get_device_health",
 		"get_firewall_sessions",
 		"get_fortianalyzer_data",
 		"get_fortigate_interfaces",
@@ -18,8 +20,10 @@ func ToolNames() []string {
 		"get_nat_for_flow",
 		"get_package_history",
 		"get_package_install_status",
+		"get_policy_inspection",
 		"get_policy_usage",
 		"get_routing_neighbors",
+		"get_sdwan_status",
 		"get_ssl_ssh_profile",
 		"get_vpn_status",
 		"inventory_status",
