@@ -20,13 +20,17 @@ type FortiAnalyzer struct {
 	// time format this appliance accepted. Later searches send it directly,
 	// so an invalid filter is not re-submitted in other formats.
 	timeFormat atomic.Int32
-	// searches remembers submitted searches by task ID, so a resumed search
+	// searches remembers submitted searches by ADOM and task ID, so a resumed search
 	// reports the log type, filter and time range it was submitted with.
 	searchMu sync.Mutex
-	searches map[string]*submittedSearch
+	searches map[searchKey]*submittedSearch
 }
 
+// Each FortiAnalyzer instance belongs to one profile.
+type searchKey struct{ adom, taskID string }
+
 type submittedSearch struct {
+	timeWarning   string
 	created       time.Time
 	request       LogSearchRequest
 	filter        string
@@ -70,7 +74,7 @@ func NewFortiAnalyzer(profile config.ProfileConfig) (*FortiAnalyzer, error) {
 		return nil, err
 	}
 	rpc.policy = policyFortiAnalyzer
-	return &FortiAnalyzer{rpc: rpc, searches: make(map[string]*submittedSearch)}, nil
+	return &FortiAnalyzer{rpc: rpc, searches: make(map[searchKey]*submittedSearch)}, nil
 }
 
 func (c *FortiAnalyzer) Name() string {
@@ -96,7 +100,7 @@ func (c *FortiAnalyzer) rememberSearch(taskID string, search submittedSearch) *s
 	c.searchMu.Lock()
 	defer c.searchMu.Unlock()
 	if c.searches == nil {
-		c.searches = make(map[string]*submittedSearch)
+		c.searches = make(map[searchKey]*submittedSearch)
 	}
 	now := time.Now()
 	for id, entry := range c.searches {
@@ -105,7 +109,7 @@ func (c *FortiAnalyzer) rememberSearch(taskID string, search submittedSearch) *s
 		}
 	}
 	if len(c.searches) >= maxSubmittedSearches {
-		oldestID, oldest := "", now
+		oldestID, oldest := searchKey{}, now
 		for id, entry := range c.searches {
 			if entry.created.Before(oldest) {
 				oldestID, oldest = id, entry.created
@@ -114,16 +118,17 @@ func (c *FortiAnalyzer) rememberSearch(taskID string, search submittedSearch) *s
 		delete(c.searches, oldestID)
 	}
 	search.created = now
-	c.searches[taskID] = &search
+	c.searches[searchKey{search.request.ADOM, taskID}] = &search
 	return &search
 }
 
-func (c *FortiAnalyzer) submittedSearch(taskID string) *submittedSearch {
+func (c *FortiAnalyzer) submittedSearch(adom, taskID string) *submittedSearch {
+	key := searchKey{adom, taskID}
 	c.searchMu.Lock()
 	defer c.searchMu.Unlock()
-	search, ok := c.searches[taskID]
+	search, ok := c.searches[key]
 	if ok && time.Since(search.created) > submittedSearchTTL {
-		delete(c.searches, taskID)
+		delete(c.searches, key)
 		return nil
 	}
 	return search
@@ -136,7 +141,7 @@ func (c *FortiAnalyzer) disableMissingSearchReuse(taskID string, search *submitt
 	}
 	c.searchMu.Lock()
 	defer c.searchMu.Unlock()
-	if c.searches[taskID] == search {
+	if c.searches[searchKey{search.request.ADOM, taskID}] == search {
 		// Keep the query for explicit task recovery, but never auto-resume it.
 		search.identity = ""
 	}
@@ -155,18 +160,21 @@ func (c *FortiAnalyzer) findRecentSearch(identity string) (string, *submittedSea
 			continue
 		}
 		if foundID == "" || entry.created.After(found.created) {
-			foundID, found = id, entry
+			foundID, found = id.taskID, entry
 		}
 	}
 	return foundID, found
 }
 
-func logSearchIdentity(request LogSearchRequest, filter string) string {
+func logSearchIdentity(request LogSearchRequest, filter, format, zone string) string {
 	return strings.Join([]string{
 		request.ADOM,
 		request.LogType,
 		filter,
 		request.Device,
+		// Keep both the actual instants (including repeated DST hours) and
+		// the wall clocks the appliance receives on legacy releases.
+		format, zone, request.StartTime.Format(format), request.EndTime.Format(format),
 		request.StartTime.UTC().Format(time.RFC3339Nano),
 		request.EndTime.UTC().Format(time.RFC3339Nano),
 		strconv.Itoa(request.Limit),
@@ -206,7 +214,7 @@ func (c *FortiAnalyzer) SearchLogs(ctx context.Context, request LogSearchRequest
 	request.TaskID = strings.TrimSpace(request.TaskID)
 
 	if request.TaskID != "" {
-		submitted := c.submittedSearch(request.TaskID)
+		submitted := c.submittedSearch(request.ADOM, request.TaskID)
 		// Task IDs can collide across ADOMs. Never borrow another ADOM's
 		// saved query to manufacture continuation arguments.
 		known := submitted != nil && request.ADOM == submitted.request.ADOM
@@ -219,6 +227,9 @@ func (c *FortiAnalyzer) SearchLogs(ctx context.Context, request LogSearchRequest
 			request.Filter = submitted.request.Filter
 			request.StartTime, request.EndTime = submitted.request.StartTime, submitted.request.EndTime
 			filter = submitted.filter
+			if submitted.timeWarning != "" {
+				warnings = append(warnings, submitted.timeWarning)
+			}
 		} else {
 			warnings = append(warnings, "This task was not submitted by this server process within the last hour, so its log type, filter and time range are not known here; they are reported as given in this call.")
 		}
@@ -318,8 +329,11 @@ func (c *FortiAnalyzer) SearchLogs(ctx context.Context, request LogSearchRequest
 	if known := int(c.timeFormat.Load()) - 1; known >= 0 && known < len(logSearchTimeFormats) {
 		order = []int{known}
 	}
-	identity := logSearchIdentity(request, effectiveFilter)
+	identity := logSearchIdentity(request, effectiveFilter, logSearchTimeFormats[order[0]], applianceZone)
 	if taskID, previous := c.findRecentSearch(identity); previous != nil {
+		if previous.timeWarning != "" {
+			warnings = append(warnings, previous.timeWarning)
+		}
 		warnings = append(warnings, fmt.Sprintf("Reused log search task %s submitted %s ago for the same ADOM, filter, device, time window, limit and offset.", taskID, time.Since(previous.created).Round(time.Second)))
 		result, timedOut, err := c.pollLogSearch(ctx, request.ADOM, taskID, request.Limit, request.Offset)
 		searchResult := logSearchResult(c.Name(), request, effectiveFilter, taskID, request.Offset, previous.request.Limit, result, timedOut, warnings)
@@ -356,18 +370,14 @@ func (c *FortiAnalyzer) SearchLogs(ctx context.Context, request LogSearchRequest
 	if err != nil {
 		return LogSearchResult{}, fmt.Errorf("FortiAnalyzer log search submit in ADOM %q (logtype %s): %w", request.ADOM, request.LogType, err)
 	}
+	var timeWarning string
 	if accepted > 0 && applianceZone == "" {
-		warnings = append(warnings, fmt.Sprintf("This FortiAnalyzer does not accept times with a UTC offset, so the range was sent as wall-clock values in %s. FortiAnalyzer applies its own or the ADOM time zone; set profiles[%q].timezone to convert automatically.", timezoneLabel(request.StartTime), c.Name()))
+		timeWarning = fmt.Sprintf("This FortiAnalyzer does not accept times with a UTC offset, so the range was sent as wall-clock values in %s. FortiAnalyzer applies its own or the ADOM time zone; set profiles[%q].timezone to convert automatically.", timezoneLabel(request.StartTime), c.Name())
+		warnings = append(warnings, timeWarning)
 	}
 	taskID := taskID(result)
 	if taskID == "" {
-		if rows, isList := logRecords(result).([]any); isList {
-			// Normalize bare synchronous rows before deriving completion and
-			// continuation. Preserve explicit progress on wrapped pages.
-			_, progress, _, page := logPage(result)
-			if _, bare := result.([]any); bare && !page && progress == nil {
-				result = map[string]any{"data": rows}
-			}
+		if _, _, _, readable, _ := logPage(result); readable {
 			searchResult := logSearchResult(c.Name(), request, effectiveFilter, "", request.Offset, request.Limit, result, false, warnings)
 			searchResult.ApplianceTimezone = applianceZone
 			searchResult.TimeRangeSent = timeRangeSent
@@ -375,12 +385,13 @@ func (c *FortiAnalyzer) SearchLogs(ctx context.Context, request LogSearchRequest
 		}
 		return LogSearchResult{}, newRPCFailure(ErrorInfo{
 			Kind:     ErrorKindResponse,
-			Message:  fmt.Sprintf("FortiAnalyzer accepted the log search in ADOM %q but returned no task id: %s", request.ADOM, truncate(compactJSON(result), 300)),
+			Message:  fmt.Sprintf("FortiAnalyzer accepted the log search in ADOM %q but returned no task id", request.ADOM),
 			Resource: normalizePath("logview", "adom", request.ADOM, "logsearch"),
 			Hint:     "The search cannot be polled without a task id. Check the FortiAnalyzer release and its Log View API; submitting again creates a new search.",
 		}, nil)
 	}
-	submitted := c.rememberSearch(taskID, submittedSearch{request: request, filter: effectiveFilter, identity: identity, timeRangeSent: timeRangeSent, applianceZone: applianceZone})
+	identity = logSearchIdentity(request, effectiveFilter, logSearchTimeFormats[accepted], applianceZone)
+	submitted := c.rememberSearch(taskID, submittedSearch{timeWarning: timeWarning, request: request, filter: effectiveFilter, identity: identity, timeRangeSent: timeRangeSent, applianceZone: applianceZone})
 
 	result, timedOut, err := c.pollLogSearch(ctx, request.ADOM, taskID, request.Limit, request.Offset)
 	searchResult := logSearchResult(c.Name(), request, effectiveFilter, taskID, request.Offset, request.Limit, result, timedOut, warnings)
@@ -443,30 +454,31 @@ func (c *FortiAnalyzer) pollLogSearch(ctx context.Context, adom, taskID string, 
 }
 
 func logSearchResult(profile string, request LogSearchRequest, filter, taskID string, offset, matchBudget int, result any, timedOut bool, warnings []string) LogSearchResult {
-	progress, totalCount, complete := logSearchState(result)
-	records := logRecords(result)
-	count := 0
-	if rows, ok := records.([]any); ok {
-		count = len(rows)
-	}
+	records, percent, total, readable, more := logPage(result)
+	progress, totalCount, finished := pageState(percent, total, readable)
+	complete := finished && readable
+	count := len(records)
 	searchResult := LogSearchResult{
-		Profile:    profile,
-		ADOM:       request.ADOM,
-		Device:     request.Device,
-		LogType:    request.LogType,
-		Filter:     filter,
-		StartTime:  request.StartTime,
-		EndTime:    request.EndTime,
-		TaskID:     taskID,
-		Count:      count,
-		TotalCount: totalCount,
-		Offset:     offset,
-		Limit:      request.Limit,
-		Progress:   progress,
-		Complete:   complete,
-		TimedOut:   timedOut,
-		Warnings:   append([]string(nil), warnings...),
-		Records:    records,
+		Profile:      profile,
+		ADOM:         request.ADOM,
+		Device:       request.Device,
+		LogType:      request.LogType,
+		Filter:       filter,
+		StartTime:    request.StartTime,
+		EndTime:      request.EndTime,
+		TaskID:       taskID,
+		Count:        count,
+		TotalCount:   totalCount,
+		Offset:       offset,
+		Limit:        request.Limit,
+		Progress:     progress,
+		TaskComplete: finished,
+		PageReadable: readable,
+		HasMore:      more,
+		Complete:     complete,
+		TimedOut:     timedOut,
+		Warnings:     append([]string(nil), warnings...),
+		Records:      records,
 	}
 	if !request.StartTime.IsZero() {
 		searchResult.Timezone = timezoneLabel(request.StartTime)
@@ -510,19 +522,27 @@ func setLogContinuation(result *LogSearchResult, request LogSearchRequest, submi
 	}
 	recovery := args
 	result.RecoveryAction = &LogNextAction{Kind: "smaller_page", Tool: "search_fortianalyzer_logs", Arguments: &recovery, Reason: "Refetch the same offset with a smaller limit; no omitted records have been delivered."}
-	if !result.Complete && args.TaskID != "" {
+	if result.TaskComplete && !result.PageReadable {
+		result.Hint = "The search finished but the page is unreadable. Retry the same task and offset. If this persists, check the Log View response and permissions."
+		result.NextAction = &LogNextAction{Kind: "poll", Tool: "search_fortianalyzer_logs", Arguments: &args, Reason: result.Hint}
+		result.RecoveryAction = result.NextAction
+	} else if !result.Complete && args.TaskID != "" {
 		result.NextAction = &LogNextAction{Kind: "poll", Tool: "search_fortianalyzer_logs", Arguments: &args}
 		result.Hint = fmt.Sprintf("The search is still running. Follow next_action with task_id=%q at the same offset; partial records do not prove absence.", args.TaskID)
-	} else if result.Complete && result.Count >= request.Limit {
+	} else if result.Complete && result.HasMore && result.Count == 0 {
+		result.Hint = "The appliance reports more records but returned no rows. Narrow the filter or time window and verify paging before concluding absence."
+		result.NextAction = &LogNextAction{Kind: "narrow_query", Reason: result.Hint}
+		result.RecoveryAction = result.NextAction
+	} else if result.Complete && (result.HasMore || result.Count >= request.Limit) {
 		args.Offset += result.Count
 		if args.TaskID != "" && args.Offset < submitOffset+budget {
 			args.Limit = min(args.Limit, submitOffset+budget-args.Offset)
 			result.NextAction = &LogNextAction{Kind: "page", Tool: "search_fortianalyzer_logs", Arguments: &args}
-			result.Hint = fmt.Sprintf("This page is full. Follow next_action to fetch this task at offset %d within its original match budget.", args.Offset)
+			result.Hint = fmt.Sprintf("More records may be available. Follow next_action to fetch this task at offset %d within its original match budget.", args.Offset)
 		} else {
 			args.TaskID = ""
-			result.NextAction = &LogNextAction{Kind: "new_search", Tool: "search_fortianalyzer_logs", Arguments: &args, Reason: "The match budget is exhausted. Separate searches are not guaranteed to share a snapshot."}
-			result.Hint = fmt.Sprintf("This page filled the match budget. Follow next_action to start a separate search without task_id at offset=%d with the original absolute window; it need not share a snapshot.", args.Offset)
+			result.NextAction = &LogNextAction{Kind: "new_search", Tool: "search_fortianalyzer_logs", Arguments: &args, Reason: "Further rows need a separate search. Separate searches are not guaranteed to share a snapshot."}
+			result.Hint = fmt.Sprintf("More records may be available. Follow next_action to start a separate search without task_id at offset=%d with the original absolute window; it need not share a snapshot.", args.Offset)
 		}
 	} else if result.Complete && result.Count == 0 && request.Offset > 0 {
 		result.Hint = fmt.Sprintf("No records were retrieved at offset %d. This completed page is empty; it does not prove absence beyond the original match budget starting at %d with limit %d.", request.Offset, submitOffset, budget)
@@ -551,42 +571,85 @@ func timezoneLabel(value time.Time) string {
 	return fmt.Sprintf("%s (UTC%s%02d:%02d)", name, sign, hours, minutes)
 }
 
-// logSearchState reads a Log View answer's progress from its top level (or
-// the single envelope around it). FortiAnalyzer reports status "succeeded"
-// for every successful request, also while the search still runs, so only
-// the percentage decides completion; the log records themselves (which can
-// carry their own status fields) are never inspected. Releases that send
-// no percentage return the finished page directly.
-// Read page metadata across object wrappers, stopping at the first row
-// array. Fields inside log rows are never submission or progress metadata.
-func logPage(result any) (rows []any, progress, total any, found bool) {
-	if items, ok := result.([]any); ok && len(items) == 1 {
-		result = items[0]
+// Only unwrap Log View envelopes. Generic RPC data unwrapping would replace
+// each bare log row containing a data field with that field's value.
+func logPage(result any) (rows []any, progress, total any, found, more bool) {
+	if items, ok := result.([]any); ok {
+		if len(items) != 1 {
+			for _, item := range items {
+				if row, ok := item.(map[string]any); ok && field(row, "percentage", "progress", "tid", "task_id") != nil && !isLogRow(row) {
+					return // A list of task summaries is not a log page.
+				}
+			}
+			return checkedLogRows(items, nil, nil, false)
+		}
+		row, ok := items[0].(map[string]any)
+		if !ok {
+			return
+		}
+		if isLogRow(row) {
+			return checkedLogRows(items, nil, nil, false)
+		}
+		result = row
 	}
 	for {
 		record, ok := result.(map[string]any)
-		if !ok || field(record, "srcip", "dstip", "devname", "logid", "eventtime") != nil {
+		if !ok || isLogRow(record) {
 			return
 		}
+		more = more || MoreRecords(record)
 		if progress == nil {
 			progress = field(record, "percentage", "progress", "progress-percent", "progress_percent")
 		}
 		if total == nil {
 			total = field(record, "total-count", "total_count", "total-lines", "total_lines", "total-logs", "total_logs", "matched-logs", "matched_logs")
 		}
-		for _, key := range []string{"logs", "data", "records", "results", "items", "payload"} {
-			if rows, found = field(record, key).([]any); found {
-				return
+		var nested any
+		for _, key := range []string{"logs", "data", "records", "results", "items", "payload", "result"} {
+			switch v := field(record, key).(type) {
+			case []any:
+				return checkedLogRows(v, progress, total, more)
+			case map[string]any:
+				if nested == nil {
+					nested = v
+				}
 			}
 		}
-		result = field(record, "data", "result", "payload")
+		result = nested
 	}
 }
 
-func logSearchState(result any) (progress, totalCount int, complete bool) {
-	_, value, total, page := logPage(result)
-	progress = min(max(intValue(value), 0), 100)
+func isLogRow(row map[string]any) bool {
+	if field(row, "percentage", "progress", "progress-percent", "progress_percent", "tid", "task_id", "taskid") != nil {
+		return false
+	}
+	if field(row, "srcip", "dstip", "devname", "devid", "policyid", "sessionid", "logid", "eventtime", "itime", "logtime", "msg", "action", "type", "date", "time") != nil {
+		return true
+	}
+	// Some projections return only scalar data, optionally with a row ID.
+	_, scalar := field(row, "data").(string)
+	return scalar && field(row, "status", "url") == nil
+}
+
+func checkedLogRows(rows []any, progress, total any, more bool) ([]any, any, any, bool, bool) {
+	for _, row := range rows {
+		if _, ok := row.(map[string]any); !ok {
+			return nil, progress, total, false, more
+		}
+	}
+	return rows, progress, total, rows != nil, more
+}
+
+// Polling ends at 100% even if the page itself cannot be read. Without
+// progress metadata, only a recognizable collection signals completion.
+func pageState(value, total any, page bool) (int, int, bool) {
+	progress := min(max(intValue(value), 0), 100)
 	return progress, intValue(total), progress >= 100 || value == nil && page
+}
+
+func logSearchState(result any) (progress, totalCount int, complete bool) {
+	_, value, total, page, _ := logPage(result)
+	return pageState(value, total, page)
 }
 
 // logViewRequestOptions are JSON-RPC get parameters, sent next to url. Other
@@ -625,7 +688,17 @@ func (c *FortiAnalyzer) Read(ctx context.Context, resource string, data map[stri
 	}
 	result, err := c.rpc.call(ctx, "get", []map[string]any{param})
 	if err != nil {
-		return nil, fmt.Errorf("FortiAnalyzer read %s: %w", resource, err)
+		return nil, fmt.Errorf("FortiAnalyzer read %s: %w", diagnosticPath(resource), err)
+	}
+	// An unpaged device list or receipt table is used to establish a
+	// unique identity or an absent row. Check continuation flags before
+	// dataFromResult strips the envelope. Keep explicit paged GETs available.
+	path := normalizeRPCPath(resource)
+	if len(data) == 0 && (strings.HasPrefix(path, "/dvmdb/adom/") && strings.HasSuffix(path, "/device") ||
+		strings.HasPrefix(path, "/logview/adom/") && strings.HasSuffix(path, "/logstats")) {
+		if err := validateUnpagedCollection(result, path); err != nil {
+			return nil, err
+		}
 	}
 	if needsRawLogSearchEnvelope(resource) {
 		// A search's progress and records belong together: an empty record list
@@ -651,7 +724,10 @@ func needsRawLogSearchEnvelope(resource string) bool {
 // timeFormatError reports whether an invalid search submit is about the time
 // range, which the next time format may fix.
 func timeFormatError(err error) bool {
-	info := DescribeError(err)
+	return timeFormatErrorInfo(DescribeError(err))
+}
+
+func timeFormatErrorInfo(info ErrorInfo) bool {
 	if info.Kind != ErrorKindInvalid {
 		return false
 	}
@@ -695,7 +771,7 @@ func taskID(result any) string {
 	if !ok {
 		return ""
 	}
-	if _, _, _, page := logPage(record); page || field(record, "srcip", "dstip", "devname", "logid", "eventtime") != nil {
+	if _, _, _, page, _ := logPage(record); page || isLogRow(record) {
 		return ""
 	}
 	if value := field(record, "tid", "task_id", "taskid", "id"); value != nil {
@@ -707,26 +783,7 @@ func taskID(result any) string {
 	return ""
 }
 
-func logRecords(result any) any {
-	rows, progress, _, page := logPage(result)
-	if page {
-		return rows
-	}
-	if progress != nil {
-		return nil
-	}
-	if items, ok := result.([]any); ok && len(items) == 1 {
-		if row, ok := items[0].(map[string]any); ok && field(row, "srcip", "dstip", "devname", "logid", "eventtime") != nil {
-			return items
-		}
-	}
-	return dataFromResult(result)
-}
-
 func countFromResult(result any) int {
-	// Total matches describe the whole search, not the returned page.
-	if records, ok := logRecords(result).([]any); ok {
-		return len(records)
-	}
-	return 0
+	rows, _, _, _, _ := logPage(result)
+	return len(rows)
 }

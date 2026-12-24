@@ -290,6 +290,7 @@ func TestFortiAnalyzerRangeUsesOneTimeZone(t *testing.T) {
 func TestDeniedDeviceReadIsRereadInItsADOM(t *testing.T) {
 	var mu sync.Mutex
 	adomContext := "test-adom-primary"
+	selections := 0
 	var resources []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
@@ -306,8 +307,10 @@ func TestDeniedDeviceReadIsRereadInItsADOM(t *testing.T) {
 			switch {
 			case strings.HasPrefix(resource, "/dvmdb/adom/"):
 				adomContext = strings.Split(resource, "/")[3]
-				response = append(response, map[string]any{"url": resource, "status": map[string]any{"code": 0}, "data": []any{}})
-			case adomContext != "test-adom-secondary":
+				selections++
+				response = append(response, map[string]any{"url": resource, "status": map[string]any{"code": 0}, "data": []any{map[string]any{"name": "test-device-route"}}})
+			// Deny the first batch even in the right ADOM to exercise the re-check.
+			case selections == 1 || adomContext != "test-adom-secondary":
 				response = append(response, map[string]any{"url": resource, "status": map[string]any{"code": -11, "message": "No permission for the resource"}})
 			default:
 				response = append(response, map[string]any{"url": resource, "status": map[string]any{"code": 0}, "data": []any{map[string]any{"seq-num": 1, "dst": "0.0.0.0 0.0.0.0", "device": "wan1"}}})
@@ -336,8 +339,8 @@ func TestDeniedDeviceReadIsRereadInItsADOM(t *testing.T) {
 			aligned++
 		}
 	}
-	if aligned != 1 {
-		t.Fatalf("ADOM-aligned reads = %d, want exactly one per denied batch; resources=%v", aligned, resources)
+	if aligned != 2 {
+		t.Fatalf("ADOM-aligned reads = %d, want membership and one re-check; resources=%v", aligned, resources)
 	}
 }
 
@@ -361,7 +364,7 @@ func TestProxyHTTP400ExplainsParameterRejection(t *testing.T) {
 	}
 	_, err = client.PolicyLookup(context.Background(), "test-adom-tenant-internal", "test-device-proxy", "root", PolicyLookupRequest{SourceIP: "10.49.0.7", DestinationIP: "10.0.7.3", DestinationPort: 88, Protocol: "tcp", SourceInterface: "z_ad_clients"})
 	info := DescribeError(err)
-	if err == nil || info.Kind != ErrorKindInvalid || !strings.Contains(info.Hint, "srcintf must be an interface name") || !strings.Contains(err.Error(), "v7.4.11") {
+	if err == nil || info.Kind != ErrorKindInvalid || !strings.Contains(info.Hint, "srcintf must be an interface name") || info.FortiGateStatus != 400 || strings.Contains(err.Error(), "v7.4.11") {
 		t.Fatalf("error = %v hint = %q", err, info.Hint)
 	}
 }

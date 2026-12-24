@@ -129,9 +129,9 @@ func TestExecuteSuggestedLogArgumentsPreservesOmittedTimeWindow(t *testing.T) {
 		t.Fatalf("cross-ADOM metadata reused: %+v", mismatched)
 	}
 	client.searchMu.Lock()
-	entry := client.searches["1"]
+	entry := client.searches[searchKey{"logs", "1"}]
 	entry.created = time.Now().Add(-2 * submittedSearchTTL)
-	client.searches["1"] = entry
+	client.searches[searchKey{"logs", "1"}] = entry
 	client.searchMu.Unlock()
 	expired, err := client.SearchLogs(context.Background(), LogSearchRequest{ADOM: "logs", TaskID: "1", Limit: 1})
 	if err != nil {

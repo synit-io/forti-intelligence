@@ -13,7 +13,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"path"
 	"strconv"
 	"strings"
@@ -70,9 +69,12 @@ type rpcError struct {
 }
 
 func newRPCClient(profile config.ProfileConfig) (*rpcClient, error) {
+	if err := profile.ValidateHeaders(); err != nil {
+		return nil, err
+	}
 	endpoint, err := url.Parse(strings.TrimRight(profile.URL, "/"))
 	if err != nil {
-		return nil, fmt.Errorf("parse %s URL: %w", profile.Name, err)
+		return nil, fmt.Errorf("invalid %s URL", profile.Name)
 	}
 	if endpoint.Scheme == "" || endpoint.Host == "" {
 		return nil, fmt.Errorf("profile %q URL must include scheme and host", profile.Name)
@@ -105,12 +107,8 @@ func newTLSHTTPClient(name, caFile string, insecureSkipVerify bool) (*http.Clien
 		rootCAs = x509.NewCertPool()
 	}
 	if caFile != "" {
-		pem, readErr := os.ReadFile(caFile)
-		if readErr != nil {
-			return nil, fmt.Errorf("%s read ca_file: %w", name, readErr)
-		}
-		if !rootCAs.AppendCertsFromPEM(pem) {
-			return nil, fmt.Errorf("%s ca_file has no readable certificates", name)
+		if err := config.AppendProfileCA(rootCAs, name, caFile); err != nil {
+			return nil, err
 		}
 	}
 	// The default transport brings dial, TLS handshake and idle-connection
@@ -221,10 +219,10 @@ func (c *rpcClient) callWith(ctx context.Context, method string, params []map[st
 		}
 		lastErr = err
 		if attempt == rpcRetryAttempts || ctx.Err() != nil || !retryableRPC(method, err) {
-			return nil, err
+			return nil, withReadAttempts(err, attempt)
 		}
 		if waitErr := waitRPCRetry(ctx, attempt); waitErr != nil {
-			return nil, err
+			return nil, withReadAttempts(err, attempt)
 		}
 		recordRetry(ctx)
 	}
@@ -417,7 +415,13 @@ func (c *rpcClient) post(ctx context.Context, method string, params []map[string
 		return nil, err
 	}
 	if len(response.Result) == 0 || string(response.Result) == "null" {
-		return response.Result, nil
+		if method == "exec" && hasLoginParam(params) && stringValue(response.Session) != "" {
+			return map[string]any{"session": stringValue(response.Session)}, nil
+		}
+		if method == "exec" && firstRPCResource(params) == "/sys/logout" {
+			return nil, nil
+		}
+		return nil, invalidResponse(firstRPCResource(params), "JSON-RPC response has no result")
 	}
 	result, err := decodeRPCValue(response.Result)
 	if err != nil {
@@ -429,16 +433,7 @@ func (c *rpcClient) post(ctx context.Context, method string, params []map[string
 	}
 	proxied := strings.TrimPrefix(firstRPCResource(params), "/") == "sys/proxy/json"
 	if err := statusError(result, proxied); err != nil {
-		err = errorWithResource(err, firstRPCResource(params))
-		if errors.Is(err, errRelayedFortiGate) {
-			err = errorWithDetail(err, "FortiGate response: "+truncate(compactJSON(redactSecrets(dataFromResult(result))), 600))
-			if status := findIntField(result, "http_status"); status != 0 {
-				err = errorWithFortiGateStatus(err, status)
-				if hint := fortiOSStatusHint(status); hint != "" {
-					err = errorWithHint(err, hint)
-				}
-			}
-		}
+		err = errorWithRequest(err, method, firstRPCResource(params))
 		return nil, fmt.Errorf("%s API result: %w", c.profile.Name, err)
 	}
 	if response.Session != nil {
@@ -462,20 +457,58 @@ type rpcBatchItem struct {
 	Err   error
 }
 
-// callBatch sends several params in one request and retries the whole
-// request on transient failures, like call does for single requests.
+// Envelope failures and transient item failures share one attempt budget.
+// Keep successful siblings in place when only part of a GET needs a retry.
 func (c *rpcClient) callBatch(ctx context.Context, method string, params []map[string]any) ([]rpcBatchItem, error) {
+	var results []rpcBatchItem
+	var pending []int
+	batch := params
 	for attempt := 1; ; attempt++ {
-		items, err := c.callBatchOnce(ctx, method, params)
-		if err == nil || attempt >= rpcRetryAttempts || ctx.Err() != nil || !retryableRPC(method, err) {
-			return items, err
-		}
-		if len(params) > 1 && DescribeError(err).Kind == ErrorKindTimeout {
-			// Repeating a slow multi-item request repeats the wait; callers
-			// split it into single reads instead.
-			return items, err
+		items, err := c.callBatchOnce(ctx, method, batch)
+		if err != nil {
+			err = withReadAttempts(err, attempt)
+			// Let the caller split a timed-out envelope into separate reads.
+			if !retryableRPC(method, err) || len(batch) > 1 && DescribeError(err).Kind == ErrorKindTimeout || attempt >= rpcRetryAttempts || ctx.Err() != nil {
+				if results == nil {
+					return items, err
+				}
+				for _, index := range pending {
+					results[index].Err = err
+				}
+				return results, nil
+			}
+		} else {
+			for i := range items {
+				items[i].Err = withReadAttempts(items[i].Err, attempt)
+			}
+			if results == nil {
+				results = items
+			} else {
+				for i, index := range pending {
+					results[index] = items[i]
+				}
+			}
+			if method != "get" || attempt >= rpcRetryAttempts || ctx.Err() != nil {
+				return results, nil
+			}
+			pending = pending[:0]
+			for i, item := range results {
+				if item.Err != nil && retryableRPC(method, item.Err) {
+					pending = append(pending, i)
+				}
+			}
+			if len(pending) == 0 {
+				return results, nil
+			}
+			batch = make([]map[string]any, 0, len(pending))
+			for _, index := range pending {
+				batch = append(batch, params[index])
+			}
 		}
 		if waitRPCRetry(ctx, attempt) != nil {
+			if results != nil {
+				return results, nil
+			}
 			return items, err
 		}
 		recordRetry(ctx)
@@ -517,7 +550,7 @@ func (c *rpcClient) postBatch(ctx context.Context, method string, params []map[s
 	}
 	var rawResults []json.RawMessage
 	if len(response.Result) == 0 || string(response.Result) == "null" {
-		return nil, fmt.Errorf("%s JSON-RPC batch returned no result items", c.profile.Name)
+		return nil, invalidResponse(firstRPCResource(params), "JSON-RPC batch returned no result items")
 	}
 	if err := json.Unmarshal(response.Result, &rawResults); err != nil {
 		return nil, newRPCFailure(ErrorInfo{
@@ -533,8 +566,8 @@ func (c *rpcClient) postBatch(ctx context.Context, method string, params []map[s
 		var envelope struct {
 			URL string `json:"url"`
 		}
-		if err := json.Unmarshal(raw, &envelope); err != nil {
-			return nil, fmt.Errorf("%s malformed JSON-RPC batch item: %w", c.profile.Name, err)
+		if err := json.Unmarshal(raw, &envelope); err != nil || string(raw) == "null" {
+			return nil, invalidResponse(firstRPCResource(params), "Malformed JSON-RPC batch item")
 		}
 		if envelope.URL != "" {
 			index = -1
@@ -546,7 +579,7 @@ func (c *rpcClient) postBatch(ctx context.Context, method string, params []map[s
 			}
 		}
 		if index < 0 || index >= len(params) || seen[index] || (envelope.URL == "" && len(rawResults) != len(params)) {
-			return nil, newRPCFailure(ErrorInfo{Kind: ErrorKindResponse, Message: "JSON-RPC batch response cannot be matched uniquely to requested resources", Resource: envelope.URL}, nil)
+			return nil, newRPCFailure(ErrorInfo{Kind: ErrorKindResponse, Message: "JSON-RPC batch response cannot be matched uniquely to requested resources", Resource: firstRPCResource(params)}, nil)
 		}
 		seen[index] = true
 		value, err := decodeRPCValue(raw)
@@ -560,7 +593,7 @@ func (c *rpcClient) postBatch(ctx context.Context, method string, params []map[s
 		}
 		if itemErr := resultStatusError(value); itemErr != nil {
 			if index < len(params) {
-				itemErr = errorWithResource(itemErr, firstRPCResource([]map[string]any{params[index]}))
+				itemErr = errorWithRequest(itemErr, method, firstRPCResource([]map[string]any{params[index]}))
 			}
 			items[index].Err = fmt.Errorf("%s API result: %w", c.profile.Name, itemErr)
 			continue
@@ -581,7 +614,7 @@ func (c *rpcClient) postResponse(ctx context.Context, method string, params []ma
 		// isSessionError from treating the rejection as an expired session.
 		return rpcResponse{}, newRPCFailure(ErrorInfo{
 			Kind:     ErrorKindInvalid,
-			Message:  fmt.Sprintf("%s request blocked by the MCP server before sending: %v", c.profile.Name, err),
+			Message:  fmt.Sprintf("%s request blocked by the MCP server before sending", c.profile.Name),
 			Resource: firstRPCResource(params),
 			Hint:     "The server only sends read requests, FortiAnalyzer log search tasks, and the FortiGuard rating lookup; this request is outside that boundary.",
 		}, errPolicyBlocked)
@@ -624,14 +657,17 @@ func (c *rpcClient) postResponse(ctx context.Context, method string, params []ma
 	wire := time.Since(waitStarted) - laneWait
 	recordRequest(ctx, resource, laneWait, wire)
 	if wire >= slowRequestThreshold {
-		slog.Warn("slow Fortinet request", "profile", c.profile.Name, "method", method, "resource", resource, "items", len(params), "duration", wire.Round(time.Millisecond), "background", isBackground(ctx), "error", err != nil)
+		slog.Warn("slow Fortinet request", "profile", c.profile.Name, "method", method, "resource", resource, "items", len(params), "duration", wire.Round(time.Millisecond), "background", IsBackground(ctx), "error", err != nil)
 	}
 	if err != nil {
-		message := fmt.Sprintf("%s JSON-RPC request: %v", c.profile.Name, err)
-		if isBackground(ctx) && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-			message = fmt.Sprintf("%s background request exceeded %s: %v", c.profile.Name, backgroundRequestTimeout, err)
+		info := classifyError(0, 0, err.Error(), err)
+		info.Operation = method
+		info.Resource = resource
+		info.Message = fmt.Sprintf("%s JSON-RPC %s transport failed", c.profile.Name, method)
+		if IsBackground(ctx) && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			info.Message = fmt.Sprintf("%s background request exceeded %s", c.profile.Name, backgroundRequestTimeout)
 		}
-		return rpcResponse{}, newRPCFailure(ErrorInfo{Message: message, Resource: resource}, err)
+		return rpcResponse{}, newRPCFailure(info, err)
 	}
 	if len(responseBody) > defaultMaxResponseBytes {
 		return rpcResponse{}, newRPCFailure(ErrorInfo{
@@ -642,8 +678,9 @@ func (c *rpcClient) postResponse(ctx context.Context, method string, params []ma
 		}, nil)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		message := fmt.Sprintf("%s JSON-RPC HTTP %s: %s", c.profile.Name, resp.Status, truncate(string(responseBody), 1200))
+		message := fmt.Sprintf("%s JSON-RPC %s failed: %s", c.profile.Name, method, http.StatusText(resp.StatusCode))
 		info := classifyError(0, resp.StatusCode, message, nil)
+		info.Operation = method
 		info.Resource = resource
 		return rpcResponse{}, newRPCFailure(info, nil)
 	}
@@ -652,7 +689,7 @@ func (c *rpcClient) postResponse(ctx context.Context, method string, params []ma
 	if err := json.Unmarshal(responseBody, &response); err != nil {
 		return rpcResponse{}, newRPCFailure(ErrorInfo{
 			Kind:     ErrorKindResponse,
-			Message:  fmt.Sprintf("decode %s JSON-RPC response: %v", c.profile.Name, err),
+			Message:  fmt.Sprintf("Could not decode the %s JSON-RPC response", c.profile.Name),
 			Resource: resource,
 			Hint:     c.productName() + " returned a response that the client could not decode.",
 		}, err)
@@ -660,8 +697,8 @@ func (c *rpcClient) postResponse(ctx context.Context, method string, params []ma
 	if response.Error != nil {
 		value, _ := decodeRPCValue(response.Error.Code)
 		code := intValue(value)
-		info := classifyError(code, 0, response.Error.Message, nil)
-		info.Code = code
+		info := applianceError(code, response.Error.Message)
+		info.Operation = method
 		info.Resource = resource
 		return rpcResponse{}, newRPCFailure(info, nil)
 	}
@@ -673,7 +710,7 @@ func (c *rpcClient) postResponse(ctx context.Context, method string, params []ma
 // Background requests get their own bound on the wire (not on the lane
 // wait), so they never hold the lane for long.
 func (c *rpcClient) exchange(ctx context.Context, body []byte) ([]byte, *http.Response, error) {
-	if isBackground(ctx) {
+	if IsBackground(ctx) {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, backgroundRequestTimeout)
 		defer cancel()
@@ -699,6 +736,10 @@ func (c *rpcClient) exchange(ctx context.Context, body []byte) ([]byte, *http.Re
 		return nil, nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		// Never parse or buffer an appliance or intermediary error page.
+		return nil, resp, nil
+	}
 	responseBody, err := io.ReadAll(io.LimitReader(resp.Body, defaultMaxResponseBytes+1))
 	if err != nil {
 		return nil, resp, fmt.Errorf("read response: %w", err)
@@ -751,6 +792,10 @@ func isSessionError(err error) bool {
 	if failure, ok := errors.AsType[*rpcFailure](err); ok {
 		message = failure.info.Message
 	}
+	return sessionMessage(message)
+}
+
+func sessionMessage(message string) bool {
 	message = strings.ToLower(message)
 	for _, marker := range []string{"invalid session", "session expired", "session timeout", "not authenticated", "unauthorized", "login required", "invalid credential"} {
 		if strings.Contains(message, marker) {
@@ -765,12 +810,12 @@ func resultStatusError(result any) error {
 }
 
 func statusError(result any, proxied bool) error {
-	var walk func(any, string, bool) error
-	walk = func(value any, inheritedResource string, relayed bool) error {
+	var walk func(any, bool) error
+	walk = func(value any, relayed bool) error {
 		switch typed := value.(type) {
 		case []any:
 			for _, child := range typed {
-				if err := walk(child, inheritedResource, relayed); err != nil {
+				if err := walk(child, relayed); err != nil {
 					return err
 				}
 			}
@@ -778,44 +823,54 @@ func statusError(result any, proxied bool) error {
 			// FortiManager reports its own status on the outer result. A
 			// managed target has a separate status and FortiOS response.
 			relayed = relayed || proxied && field(typed, "target") != nil
-			resource := inheritedResource
-			if current := stringValueValue(field(typed, "url", "resource", "path")); current != "" {
-				resource = current
-			}
 			if status, ok := field(typed, "status").(map[string]any); ok {
 				code := intValue(field(status, "code"))
 				if code != 0 {
 					message := stringValueValue(field(status, "message", "msg"))
-					info := classifyError(code, 0, message, nil)
-					info.Code = code
-					info.Message = message
-					info.Resource = resource
+					info := applianceError(code, message)
 					failure := newRPCFailure(info, nil)
 					if relayed {
-						return markRelayedFortiGate(failure)
+						return relayedFailure(failure, typed)
 					}
 					return failure
 				}
+			}
+			if proxied && relayed {
+				// FortiManager can report a successful proxy exchange while the
+				// relayed FortiOS request itself failed.
+				if status := intValue(field(typed, "http_status")); status >= 400 {
+					info := classifyError(0, status, "FortiGate rejected the proxied read", nil)
+					if status == 400 || status == 405 || status == 422 {
+						info.Kind = ErrorKindInvalid
+					}
+					info.HTTPStatus = 0
+					return relayedFailure(newRPCFailure(info, nil), typed)
+				}
+			}
+			// A target wraps its FortiOS response. Stop at that envelope:
+			// nested monitor records can have their own status fields.
+			if relayed {
+				return walk(field(typed, "response"), true)
 			}
 			for key, child := range typed {
 				if strings.EqualFold(key, "status") || strings.EqualFold(key, "url") || strings.EqualFold(key, "resource") || strings.EqualFold(key, "path") {
 					continue
 				}
-				if err := walk(child, resource, relayed || proxied && strings.EqualFold(key, "response")); err != nil {
+				if err := walk(child, relayed || proxied && strings.EqualFold(key, "response")); err != nil {
 					return err
 				}
 			}
 		}
 		return nil
 	}
-	return walk(result, "", false)
+	return walk(result, false)
 }
 
 func firstRPCResource(params []map[string]any) string {
 	if len(params) == 0 {
 		return ""
 	}
-	return strings.TrimSpace(fmt.Sprint(params[0]["url"]))
+	return diagnosticPath(fmt.Sprint(params[0]["url"]))
 }
 
 func collectStatusMaps(value any, statuses *[]map[string]any) {
@@ -972,7 +1027,7 @@ func ValidateReadScope(resource string, restricted bool, validateADOM func(strin
 		return err
 	}
 	if restricted && (strings.ContainsRune(canonical, '\\') || strings.ContainsRune(resource, '#')) {
-		return fmt.Errorf("resource %q contains an ambiguous path separator or fragment", resource)
+		return fmt.Errorf("resource %q contains an ambiguous path separator or fragment", diagnosticPath(resource))
 	}
 	pathPart, _, _ := strings.Cut(resource, "?")
 	parts := strings.Split(strings.TrimPrefix(pathPart, "/"), "/")
@@ -996,12 +1051,12 @@ func ValidateReadScope(resource string, restricted bool, validateADOM func(strin
 	}
 	if adom != "" {
 		if restricted && (strings.TrimSpace(adom) != adom || strings.ContainsAny(adom, "/?#")) {
-			return fmt.Errorf("ADOM %q in resource %q contains an ambiguous character", adom, resource)
+			return fmt.Errorf("ADOM %q in resource %q contains an ambiguous character", adom, diagnosticPath(resource))
 		}
 		return validateADOM(adom)
 	}
 	if restricted {
-		return fmt.Errorf("resource %q requires an explicit ADOM path on a profile with an ADOM allowlist; use a configured ADOM, for example /dvmdb/adom/<adom>/device", resource)
+		return fmt.Errorf("resource %q requires an explicit ADOM path on a profile with an ADOM allowlist; use a configured ADOM, for example /dvmdb/adom/<adom>/device", diagnosticPath(resource))
 	}
 	return nil
 }
@@ -1026,34 +1081,51 @@ func fortiOSStatusHint(status int) string {
 	return ""
 }
 
-// findIntField returns the first integer value of name in a nested result.
-func findIntField(value any, name string) int {
-	switch typed := value.(type) {
-	case map[string]any:
-		if found, ok := typed[name]; ok {
-			return intValue(found)
-		}
-		for _, child := range typed {
-			if found := findIntField(child, name); found != 0 {
-				return found
-			}
-		}
-	case []any:
-		for _, child := range typed {
-			if found := findIntField(child, name); found != 0 {
-				return found
-			}
+// Read the device HTTP status only from the failed target or its direct
+// response. Other targets and observed monitor rows have independent statuses.
+func relayedFailure(err error, item map[string]any) error {
+	err = markRelayedFortiGate(err)
+	response, _ := field(item, "response").(map[string]any)
+	status := intValue(field(response, "http_status"))
+	if status == 0 {
+		status = intValue(field(item, "http_status"))
+	}
+	if status != 0 {
+		err = errorWithFortiGateStatus(err, status)
+		err = errorWithDetail(err, fmt.Sprintf("FortiGate response HTTP %d", status))
+		if hint := fortiOSStatusHint(status); hint != "" {
+			err = errorWithHint(err, hint)
 		}
 	}
-	return 0
+	return err
 }
 
-func compactJSON(value any) string {
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		return fmt.Sprint(value)
+func diagnosticPath(resource string) string {
+	path, _, _ := strings.Cut(strings.TrimSpace(resource), "?")
+	path, _, _ = strings.Cut(path, "#")
+	return path
+}
+
+func invalidResponse(resource, message string) error {
+	return newRPCFailure(ErrorInfo{Kind: ErrorKindResponse, Message: message, Resource: diagnosticPath(resource), Hint: "Check the appliance API version and response shape. A missing collection cannot establish an empty result."}, nil)
+}
+
+// Classify the original message once. Preserve retry signals using fixed text
+// so neither a device exception nor a relayed response enters diagnostics.
+func applianceError(code int, message string) ErrorInfo {
+	info := classifyError(code, 0, message, nil)
+	info.Code = code
+	switch {
+	case sessionMessage(message):
+		info.Message = "Invalid session or credentials"
+	case timeFormatErrorInfo(info):
+		info.Message = "Invalid time range or format"
+	case info.Kind == ErrorKindPermission:
+		info.Message = "No permission for the resource"
+	default:
+		info.Message = "Appliance rejected the JSON-RPC request"
 	}
-	return string(encoded)
+	return info
 }
 
 func truncate(value string, max int) string {

@@ -38,7 +38,7 @@ func TestInventoryUsesProfileKeyWhenRatingAccountIsConfigured(t *testing.T) {
 				result = append(result, map[string]any{"url": resource, "status": map[string]any{"code": -11, "message": "No permission for the resource"}})
 				continue
 			}
-			item := map[string]any{"url": resource, "status": map[string]any{"code": 0}}
+			item := map[string]any{"url": resource, "status": map[string]any{"code": 0}, "data": []any{}}
 			if strings.HasSuffix(resource, "/device") {
 				item["data"] = []any{map[string]any{"name": "test-device-05", "conn_status": "up"}}
 			}

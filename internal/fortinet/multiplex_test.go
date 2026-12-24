@@ -125,6 +125,39 @@ func TestPackagePolicyTablesAreReadInOneRequest(t *testing.T) {
 	}
 }
 
+func TestInspectionRequiresReadableTablesAndMatchingTarget(t *testing.T) {
+	server, _ := multiplexServer(t, func(param map[string]any) map[string]any {
+		path := param["url"].(string)
+		switch {
+		case strings.HasSuffix(path, "/webfilter/urlfilter"):
+			return ok(nil)
+		case strings.HasSuffix(path, "/webfilter/ftgd-local-rating"):
+			return ok([]any{map[string]any{"url": "site.example", "rating": "52"}})
+		case strings.Contains(path, "_package/status"):
+			return ok([]any{
+				map[string]any{"dev": "other", "vdom": "blue", "status": "installed"},
+				map[string]any{"dev": "edge", "vdom": "root", "status": "installed"},
+				map[string]any{"dev": "edge", "vdom": "blue", "status": "modified"},
+			})
+		}
+		return ok([]any{})
+	})
+	defer server.Close()
+	client, err := NewFortiManager(apiKeyProfile("fmg", config.ProductFortiManager, server.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	objects := client.ReadWebFilterObjects(t.Context(), "test-adom-primary")
+	if len(objects.Errors) != 1 || objects.Errors["list_urlfilter_tables"] == nil || len(objects.LocalRatings) != 1 {
+		t.Errorf("unreadable URL filter and valid local rating: %+v", objects)
+	}
+	statuses, err := client.PackageStatusBatch(t.Context(), "test-adom-primary", []PackageMember{{Device: "edge", VDOM: "blue"}})
+	if err != nil || statuses["edge/blue"].Status != "modified" {
+		t.Errorf("wrong target: %+v %v", statuses, err)
+	}
+}
+
 func TestWebFilterObjectsAreReadInOneRequest(t *testing.T) {
 	server, requests := multiplexServer(t, func(param map[string]any) map[string]any {
 		url := param["url"].(string)

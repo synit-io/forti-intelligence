@@ -29,7 +29,7 @@ type laneWaiter struct {
 const laneAgingThreshold = 2 * time.Second
 
 func (l *requestLane) acquire(ctx context.Context) error {
-	low := isBackground(ctx)
+	low := IsBackground(ctx)
 	l.mu.Lock()
 	if !l.busy {
 		l.busy = true
@@ -53,6 +53,12 @@ func (l *requestLane) acquire(ctx context.Context) error {
 		if !removed {
 			// The lane was handed over just as the context ended; pass it on.
 			l.release()
+		}
+		if stats := statsFrom(ctx); stats != nil {
+			stats.mu.Lock()
+			stats.laneWait += time.Since(waiter.since)
+			stats.laneFailures++
+			stats.mu.Unlock()
 		}
 		return ctx.Err()
 	}
@@ -96,7 +102,9 @@ func WithBackgroundPriority(ctx context.Context) context.Context {
 	return context.WithValue(ctx, backgroundKey{}, true)
 }
 
-func isBackground(ctx context.Context) bool {
+// IsBackground reports whether a request yields to interactive reads and
+// uses the background timeout for each wire attempt.
+func IsBackground(ctx context.Context) bool {
 	background, _ := ctx.Value(backgroundKey{}).(bool)
 	return background
 }
@@ -117,6 +125,7 @@ type RequestStats struct {
 	mu              sync.Mutex
 	requests        int64
 	retries         int64
+	laneFailures    int64
 	laneWait        time.Duration
 	wire            time.Duration
 	slowest         time.Duration
@@ -127,6 +136,7 @@ type RequestStats struct {
 type RequestStatsSnapshot struct {
 	Requests        int64
 	Retries         int64
+	LaneFailures    int64
 	LaneWait        time.Duration
 	Wire            time.Duration
 	Slowest         time.Duration
@@ -150,7 +160,7 @@ func (s *RequestStats) Snapshot() RequestStatsSnapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return RequestStatsSnapshot{
-		Requests: s.requests, Retries: s.retries, LaneWait: s.laneWait, Wire: s.wire,
+		Requests: s.requests, Retries: s.retries, LaneFailures: s.laneFailures, LaneWait: s.laneWait, Wire: s.wire,
 		Slowest: s.slowest, SlowestResource: s.slowestResource,
 	}
 }

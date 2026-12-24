@@ -50,6 +50,8 @@ type ProfileState struct {
 // It is informational: the device's FortiManager database data stays usable
 // and the regular background refresh picks it up when it reconnects.
 type DeviceNotice struct {
+	Stale            bool      `json:"stale,omitempty"`
+	StatusAsOf       time.Time `json:"status_as_of,omitzero"`
 	Profile          string    `json:"profile"`
 	ADOM             string    `json:"adom"`
 	Device           string    `json:"device"`
@@ -67,6 +69,7 @@ type RefreshError struct {
 	Package    string             `json:"package,omitempty"`
 	Stage      string             `json:"stage"`
 	Kind       fortinet.ErrorKind `json:"kind,omitempty"`
+	Operation  string             `json:"operation,omitempty"`
 	Code       int                `json:"code,omitempty"`
 	HTTPStatus int                `json:"http_status,omitempty"`
 	Resource   string             `json:"resource,omitempty"`
@@ -95,21 +98,22 @@ type Store struct {
 	refreshTimeout time.Duration
 	maxConcurrent  int
 
-	mu           sync.RWMutex
-	snapshot     Snapshot
-	ownership    map[netip.Prefix][]OwnershipCandidate
-	deviceIndex  map[string][]int
-	completedAt  time.Time
-	startedAt    time.Time
-	lastRefresh  time.Duration
-	ready        chan struct{}
-	readyOnce    sync.Once
-	refreshGate  chan struct{}
-	afterRefresh func(context.Context, Snapshot)
-	loggerMu     sync.RWMutex
-	logger       *slog.Logger
-	cancel       context.CancelFunc
-	wg           sync.WaitGroup
+	mu                 sync.RWMutex
+	snapshot           Snapshot
+	ownership          map[netip.Prefix][]OwnershipCandidate
+	deviceIndex        map[string][]int
+	identityGeneration uint64
+	completedAt        time.Time
+	startedAt          time.Time
+	lastRefresh        time.Duration
+	ready              chan struct{}
+	readyOnce          sync.Once
+	refreshGate        chan struct{}
+	afterRefresh       func(context.Context, Snapshot)
+	loggerMu           sync.RWMutex
+	logger             *slog.Logger
+	cancel             context.CancelFunc
+	wg                 sync.WaitGroup
 }
 
 const (
@@ -153,7 +157,7 @@ func (s *Store) SetRefreshTimeout(timeout time.Duration) {
 
 // SetLogger configures the logger used for appliance errors encountered by
 // background or explicitly requested inventory refreshes. The store keeps the
-// original appliance error in the snapshot as well as writing it to the
+// structured appliance diagnostic in the snapshot as well as writing it to the
 // server log, so an MCP client can inspect the error without losing the
 // operator-facing diagnostic context.
 func (s *Store) SetLogger(logger *slog.Logger) {
@@ -185,6 +189,9 @@ func (s *Store) logRefreshError(refreshError RefreshError) {
 	}
 	if refreshError.Kind != "" {
 		attrs = append(attrs, "kind", refreshError.Kind)
+	}
+	if refreshError.Operation != "" {
+		attrs = append(attrs, "operation", refreshError.Operation)
 	}
 	if refreshError.Code != 0 {
 		attrs = append(attrs, "code", refreshError.Code)
@@ -249,7 +256,7 @@ func (s *Store) backgroundRefresh(ctx context.Context) {
 	hook := s.afterRefresh
 	s.mu.RUnlock()
 	if hook != nil {
-		hook(refreshCtx, snapshotAfter)
+		hook(fortinet.WithBackgroundPriority(refreshCtx), snapshotAfter)
 	}
 }
 
@@ -376,6 +383,9 @@ func (s *Store) Refresh(ctx context.Context) Snapshot {
 					result.errors = append(result.errors, RefreshError{Profile: name, Stage: "refresh", Kind: fortinet.ErrorKindUnknown, Message: fmt.Sprintf("internal error while refreshing: %v", recovered)})
 					result.adoms = previousProfileADOMs(previous, name)
 					result.devices = previousProfileDevices(previous, name)
+					result.unavailable = retainedNotices(previous, name, "")
+					result.state.LastSuccess = previousProfileState(previous, name).LastSuccess
+					result.state.ADOMCount, result.state.DeviceCount = len(result.adoms), len(result.devices)
 					s.recoverPanicLog(name, recovered)
 				}
 				results <- result
@@ -393,6 +403,7 @@ func (s *Store) Refresh(ctx context.Context) Snapshot {
 		next.Devices = append(next.Devices, result.devices...)
 		next.Errors = append(next.Errors, result.errors...)
 		next.UnavailableDevices = append(next.UnavailableDevices, result.unavailable...)
+		result.state.UnavailableDevices = len(result.unavailable)
 		next.Profiles = append(next.Profiles, result.state)
 	}
 	sort.Slice(next.UnavailableDevices, func(i, j int) bool {
@@ -464,7 +475,7 @@ func (s *Store) logRefreshComplete(snapshot Snapshot, duration time.Duration, re
 		}
 	}
 	logger.Info("inventory refresh complete", "devices", len(snapshot.Devices), "errors", len(snapshot.Errors), "unavailable_devices", len(snapshot.UnavailableDevices), "stale_profiles", stale, "duration", duration.Round(time.Millisecond),
-		"fortinet_requests", requests.Requests, "retries", requests.Retries, "lane_wait", requests.LaneWait.Round(time.Millisecond), "wire_time", requests.Wire.Round(time.Millisecond), "slowest_resource", requests.SlowestResource)
+		"fortinet_requests", requests.Requests, "retries", requests.Retries, "lane_wait", requests.LaneWait.Round(time.Millisecond), "lane_wait_failures", requests.LaneFailures, "wire_time", requests.Wire.Round(time.Millisecond), "slowest_resource", requests.SlowestResource)
 }
 
 type profileRefreshResult struct {
@@ -558,11 +569,12 @@ func refreshErrorFrom(profile, adom, device, packageName, stage string, err erro
 		Package:    packageName,
 		Stage:      stage,
 		Kind:       info.Kind,
+		Operation:  info.Operation,
 		Code:       info.Code,
 		HTTPStatus: info.HTTPStatus,
 		Resource:   info.Resource,
 		Retryable:  info.Retryable,
-		Attempts:   attempts,
+		Attempts:   max(attempts, fortinet.ReadAttempts(err)),
 		Message:    message,
 		Hint:       info.Hint,
 	}
@@ -610,15 +622,33 @@ func (s *Store) logAccountDenied(profile string) {
 	}
 }
 
-func unavailableDeviceNotice(profile, adom string, device fortinet.Device) DeviceNotice {
+func unavailableDeviceNotice(profile, adom string, device fortinet.Device, statusAsOf time.Time) DeviceNotice {
 	_, reason := fortinet.DeviceUnavailable(device)
 	return DeviceNotice{
 		Profile:          profile,
 		ADOM:             adom,
 		Device:           device.Name,
+		StatusAsOf:       statusAsOf,
 		ConnectionStatus: device.ConnectionStatus,
 		Reason:           reason + "; FortiManager database data stays usable, live lookups through this FortiGate fail until it reconnects, and the background refresh updates it without a manual refresh",
 	}
+}
+
+// Retain notices only alongside the same retained device list. A fresh
+// list, including an empty one, supersedes all earlier status observations.
+func retainedNotices(previous Snapshot, profile, adom string) []DeviceNotice {
+	var notices []DeviceNotice
+	for _, notice := range previous.UnavailableDevices {
+		if notice.Profile == profile && (adom == "" || notice.ADOM == adom) {
+			notice.Stale = true
+			notice.Reason = "Last reported offline. Device discovery failed or was skipped, so current connectivity is unknown."
+			if notice.DataSource == "fortimanager_database" {
+				notice.DataSource = "retained"
+			}
+			notices = append(notices, notice)
+		}
+	}
+	return notices
 }
 
 func (s *Store) refreshProfile(ctx context.Context, name string, manager fortinet.Manager, previous Snapshot, callSem, profileSem chan struct{}) profileRefreshResult {
@@ -632,6 +662,7 @@ func (s *Store) refreshProfile(ctx context.Context, name string, manager fortine
 		result.errors = append(result.errors, refreshErrorFrom(name, "", "", "", "list_adoms", err, attempts))
 		result.adoms = previousProfileADOMs(previous, name)
 		result.devices = previousProfileDevices(previous, name)
+		result.unavailable = retainedNotices(previous, name, "")
 		result.state.ADOMCount = len(result.adoms)
 		result.state.DeviceCount = len(result.devices)
 		return result
@@ -685,6 +716,7 @@ func (s *Store) refreshProfile(ctx context.Context, name string, manager fortine
 		for _, record := range previous.ADOMs {
 			if record.Profile == name && skippedADOMs[record.ADOM.Name] {
 				result.adoms = append(result.adoms, record)
+				result.unavailable = append(result.unavailable, retainedNotices(previous, name, record.ADOM.Name)...)
 			}
 		}
 		for _, device := range previous.Devices {
@@ -695,7 +727,6 @@ func (s *Store) refreshProfile(ctx context.Context, name string, manager fortine
 	}
 	result.state.ADOMCount = countADOMs(result.adoms, name)
 	result.state.DeviceCount = countDevices(result.devices, name)
-	result.state.UnavailableDevices = len(result.unavailable)
 	result.state.DeviceReadErrors = deviceReadErrors
 	if profileHadError {
 		result.state.Stale = true
@@ -730,12 +761,17 @@ func (s *Store) refreshADOM(ctx context.Context, name string, manager fortinet.M
 		result.hadError = true
 		result.errors = append(result.errors, refreshErrorFrom(name, adom.Name, "", "", "list_devices", deviceErr, deviceAttempts))
 		result.devices = append(result.devices, previousADOMDevices(previous, name, adom.Name)...)
+		result.unavailable = retainedNotices(previous, name, adom.Name)
 		if previousRecord, ok := previousADOMRecord(previous, name, adom.Name); ok {
 			result.adom.Packages = clonePolicyPackages(previousRecord.Packages)
 			result.adom.PackagesKnown = previousRecord.PackagesKnown
 		}
 		return result
 	}
+	// Capture status before group, package and interface reads can delay publication.
+	statusAsOf := time.Now()
+	// Own the working rows. Manager implementations may reuse their device list.
+	devices = slices.Clone(devices)
 	if len(devices) == 0 {
 		// Empty/product ADOMs have no managed FortiGate inventory and cannot
 		// contribute device groups, package scope, or interfaces.
@@ -783,7 +819,7 @@ func (s *Store) refreshADOM(ctx context.Context, name string, manager fortinet.M
 		}
 		names = append(names, device.Name)
 		if unavailable, _ := fortinet.DeviceUnavailable(*device); unavailable {
-			notice := unavailableDeviceNotice(name, adom.Name, *device)
+			notice := unavailableDeviceNotice(name, adom.Name, *device, statusAsOf)
 			offline[device.Name] = &notice
 		}
 	}
@@ -793,11 +829,11 @@ func (s *Store) refreshADOM(ctx context.Context, name string, manager fortinet.M
 	// visible, but the ADOM and profile are not marked stale for it.
 	failedDevices := make(map[string]bool)
 	readFailure := func(device *fortinet.Device, stage string, err error, attempts int) {
+		device.DataError = strings.TrimPrefix(device.DataError+", "+stage, ", ")
 		if notice, isOffline := offline[device.Name]; isOffline {
 			notice.ReadError = strings.TrimSpace(strings.TrimPrefix(notice.ReadError+"; "+stage+": "+err.Error(), "; "))
 			return
 		}
-		device.DataError = strings.TrimPrefix(device.DataError+", "+stage, ", ")
 		if !failedDevices[device.Name] {
 			failedDevices[device.Name] = true
 			result.deviceErrors++
@@ -813,7 +849,7 @@ func (s *Store) refreshADOM(ctx context.Context, name string, manager fortinet.M
 	routeTargets := make([]fortinet.RouteTarget, 0, len(devices))
 	for index := range devices {
 		device := &devices[index]
-		previousDevice, hasPrevious := previousDevice(previous, name, adom.Name, device.Name)
+		previousDevice, hasPrevious := previousDevice(previous, *device)
 		retain := func() {
 			if hasPrevious {
 				device.Interfaces = append([]fortinet.Interface(nil), previousDevice.Interfaces...)
@@ -841,6 +877,7 @@ func (s *Store) refreshADOM(ctx context.Context, name string, manager fortinet.M
 				routeTargets = append(routeTargets, routeTargetsForDevice(*device)...)
 			}
 			if interfaceResult.ZoneError != nil {
+				device.FailedZoneVDOMs = slices.Clone(interfaceResult.FailedZoneVDOMs)
 				readFailure(device, "list_interface_zones", interfaceResult.ZoneError, attempts)
 			}
 		}
@@ -868,10 +905,16 @@ func (s *Store) refreshADOM(ctx context.Context, name string, manager fortinet.M
 	routeResults, routeAttempts, routesSupported := s.refreshRoutes(ctx, manager, adom.Name, routeTargets, callSem, profileSem)
 	for index := range result.devices {
 		device := &result.devices[index]
-		previousDevice, hasPrevious := previousDevice(previous, name, adom.Name, device.Name)
+		previousDevice, hasPrevious := previousDevice(previous, *device)
 		routeResult, fresh := routeResults[device.Name]
 		if !fresh {
+			if routesSupported && !strings.Contains(device.DataError, "list_interfaces") && len(routeTargetsForDevice(*device)) > 0 {
+				readFailure(device, "list_routes", errors.New("route batch omitted this device"), routeAttempts)
+			}
 			if routesSupported && hasPrevious {
+				device.RoutesAsOf = previousDevice.RoutesAsOf
+				device.PolicyRoutesAsOf = previousDevice.PolicyRoutesAsOf
+				device.SDWANAsOf = previousDevice.SDWANAsOf
 				// Interfaces were not refreshed for this device; keep its last
 				// known routing together with its last known interfaces.
 				device.Routes = append([]fortinet.Route(nil), previousDevice.Routes...)
@@ -885,19 +928,31 @@ func (s *Store) refreshADOM(ctx context.Context, name string, manager fortinet.M
 		if routeResult.Err == nil {
 			routeResult.StaticOK, routeResult.PolicyOK, routeResult.SDWANOK = true, true, true
 		}
-		if routeResult.StaticOK {
+		device.FailedRouteVDOMs = uniqueStrings(routeResult.FailedVDOMs)
+		// A failed VDOM must not replace another VDOM's successful routes
+		// with old rows. Keep this read's available rows, flag the gap and
+		// leave missing routes unknown instead of mixing generations.
+		partialVDOMs := len(device.FailedRouteVDOMs) > 0 && len(device.FailedRouteVDOMs) < len(routeTargetsForDevice(*device))
+		readAt := time.Now()
+		if routeResult.StaticOK || partialVDOMs {
+			device.RoutesAsOf = readAt
 			device.Routes = routeResult.Routes
 		} else if hasPrevious {
+			device.RoutesAsOf = previousDevice.RoutesAsOf
 			device.Routes = append([]fortinet.Route(nil), previousDevice.Routes...)
 		}
-		if routeResult.PolicyOK {
+		if routeResult.PolicyOK || partialVDOMs {
+			device.PolicyRoutesAsOf = readAt
 			device.PolicyRoutes = routeResult.PolicyRoutes
 		} else if hasPrevious {
+			device.PolicyRoutesAsOf = previousDevice.PolicyRoutesAsOf
 			device.PolicyRoutes = append([]fortinet.PolicyRoute(nil), previousDevice.PolicyRoutes...)
 		}
-		if routeResult.SDWANOK {
+		if routeResult.SDWANOK || partialVDOMs {
+			device.SDWANAsOf = readAt
 			device.SDWAN = routeResult.SDWAN
 		} else if hasPrevious {
+			device.SDWANAsOf = previousDevice.SDWANAsOf
 			device.SDWAN = append([]fortinet.SDWANConfig(nil), previousDevice.SDWAN...)
 		}
 		if routeResult.Err != nil {
@@ -1022,7 +1077,7 @@ func refreshInterfaceBatch(ctx context.Context, callSem, profileSem chan struct{
 			for _, device := range pending {
 				results[device] = preserveInterfaceResult(results[device], fortinet.InterfaceBatchResult{InterfaceError: err})
 			}
-			if ctx.Err() != nil || attempt == inventoryRetryAttempts || !fortinet.DescribeError(err).Retryable {
+			if ctx.Err() != nil || attempt == inventoryRetryAttempts || !fortinet.DescribeError(err).Retryable || fortinet.RetriedByClient(err) {
 				break
 			}
 			if waitErr := waitInventoryRetry(ctx, attempt); waitErr != nil {
@@ -1069,10 +1124,12 @@ func preserveInterfaceResult(previous, next fortinet.InterfaceBatchResult) forti
 }
 
 func retryableInterfaceResult(result fortinet.InterfaceBatchResult) bool {
-	if result.InterfaceError != nil && fortinet.DescribeError(result.InterfaceError).Retryable {
-		return true
+	for _, err := range []error{result.InterfaceError, result.ZoneError} {
+		if err != nil && !fortinet.RetriedByClient(err) && fortinet.DescribeError(err).Retryable {
+			return true
+		}
 	}
-	return result.ZoneError != nil && fortinet.DescribeError(result.ZoneError).Retryable
+	return false
 }
 
 // Snapshot returns the published inventory. Top-level slices are copies of
@@ -1234,12 +1291,45 @@ func (s *Store) setSnapshot(snapshot Snapshot) {
 	index := buildOwnershipIndex(owned)
 	devices := buildDeviceIndex(owned)
 	s.mu.Lock()
+	if !sameIdentities(s.snapshot.Devices, owned.Devices, devices) {
+		s.identityGeneration++
+	}
 	s.snapshot = owned
 	s.ownership = index
 	s.deviceIndex = devices
 	s.completedAt = time.Now()
 	s.mu.Unlock()
 	s.readyOnce.Do(func() { close(s.ready) })
+}
+
+// IdentityGeneration separates device-bound cache entries and in-flight reads
+// across replacement, reassignment, removal and unverified serials.
+func (s *Store) IdentityGeneration() uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.identityGeneration
+}
+
+func sameIdentities(before, after []fortinet.Device, index map[string][]int) bool {
+	if len(before) != len(after) {
+		return false
+	}
+	for _, d := range before {
+		if strings.TrimSpace(d.Serial) == "" {
+			return false
+		}
+		matches := 0
+		for _, i := range index[d.Name] {
+			other := after[i]
+			if d.Profile == other.Profile && d.ADOM == other.ADOM && d.Serial == other.Serial {
+				matches++
+			}
+		}
+		if matches != 1 {
+			return false
+		}
+	}
+	return true
 }
 
 func buildDeviceIndex(snapshot Snapshot) map[string][]int {
@@ -1473,9 +1563,14 @@ func previousADOMDevices(snapshot Snapshot, profile, adom string) []fortinet.Dev
 	return result
 }
 
-func previousDevice(snapshot Snapshot, profile, adom, name string) (fortinet.Device, bool) {
+func previousDevice(snapshot Snapshot, current fortinet.Device) (fortinet.Device, bool) {
+	// A missing serial, a replacement or a changed HA member cannot prove
+	// continuity. Keep the newly read metadata and discard old associations.
+	if strings.TrimSpace(current.Serial) == "" {
+		return fortinet.Device{}, false
+	}
 	for _, device := range snapshot.Devices {
-		if device.Profile == profile && device.ADOM == adom && device.Name == name {
+		if device.Profile == current.Profile && device.ADOM == current.ADOM && device.Name == current.Name && device.Serial == current.Serial {
 			return device, true
 		}
 	}
@@ -1526,6 +1621,8 @@ func cloneSnapshot(snapshot Snapshot) Snapshot {
 	clone.Devices = make([]fortinet.Device, len(snapshot.Devices))
 	for i, device := range snapshot.Devices {
 		clone.Devices[i] = device
+		clone.Devices[i].FailedZoneVDOMs = slices.Clone(device.FailedZoneVDOMs)
+		clone.Devices[i].FailedRouteVDOMs = slices.Clone(device.FailedRouteVDOMs)
 		clone.Devices[i].VDOMs = append([]string(nil), device.VDOMs...)
 		clone.Devices[i].GroupScopes = slices.Clone(device.GroupScopes)
 		clone.Devices[i].Groups = append([]string(nil), device.Groups...)

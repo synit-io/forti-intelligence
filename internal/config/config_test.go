@@ -412,3 +412,20 @@ func TestConfigSourcePrecedence(t *testing.T) {
 		}
 	}
 }
+
+func TestProfileAuthorizationIsReserved(t *testing.T) {
+	cfg := Default()
+	cfg.Profiles = []ProfileConfig{{Name: "manager", Product: ProductFortiManager, URL: "https://manager.invalid", APIKey: "synthetic", Headers: map[string]string{"aUtHoRiZaTiOn": "test-marker"}}}
+	cfg.Rating = RatingConfig{FortiManagerProfile: "manager", Device: "test-device", ADOM: "test-adom-one", APIKey: "rating-test"}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "Authorization") || strings.Contains(err.Error(), "test-marker") {
+		t.Fatalf("validation: %v", err)
+	}
+	cfg.Profiles[0].Headers = map[string]string{"X-Site": "lab"}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	rating, err := cfg.RatingProfile()
+	if err != nil || rating.APIKey != "rating-test" || rating.Headers["X-Site"] != "lab" {
+		t.Fatal("dedicated profile lost its account or routing header")
+	}
+}

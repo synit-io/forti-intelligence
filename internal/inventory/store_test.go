@@ -348,7 +348,7 @@ func (m *refreshTestManager) ListDevices(ctx context.Context, adom string) ([]fo
 			return nil, ctx.Err()
 		}
 	}
-	return []fortinet.Device{{Profile: "fmg", ADOM: adom, Name: "fgt-1", VDOMs: []string{"root"}}}, nil
+	return []fortinet.Device{{Profile: "fmg", ADOM: adom, Name: "fgt-1", Serial: "unit-a", VDOMs: []string{"root"}}}, nil
 }
 func (m *refreshTestManager) ListDeviceGroups(ctx context.Context, _ string) ([]fortinet.DeviceGroup, error) {
 	defer m.trackCall(ctx)()

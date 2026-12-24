@@ -167,7 +167,7 @@ func BestRoutes(device fortinet.Device, ip netip.Addr, vdom string) ([]RouteCand
 			continue
 		}
 		seen := make(map[string]struct{})
-		for _, network := range append(append([]string(nil), iface.Networks...), iface.Network) {
+		for _, network := range iface.ConnectedNetworks() {
 			prefix, err := netip.ParsePrefix(network)
 			if err != nil || prefix.Bits() == 0 || !prefix.Contains(ip) {
 				continue
@@ -245,6 +245,18 @@ func BestRoutes(device fortinet.Device, ip netip.Addr, vdom string) ([]RouteCand
 			if len(candidate.SDWANMembers) == 0 {
 				continue
 			}
+			// Project the member onto this route's family. Never use an
+			// IPv4 gateway as a fallback for an IPv6 member.
+			for i := range candidate.SDWANMembers {
+				m := &candidate.SDWANMembers[i]
+				if ip.Is6() {
+					m.Gateway = m.Gateway6
+				}
+				m.Gateway6 = ""
+				if m.Gateway == "" {
+					m.Gateway = route.Gateway
+				}
+			}
 		}
 		candidate.Distance, candidate.Priority, candidate.SeqNum, candidate.Comment = route.Distance, route.Priority, route.SeqNum, route.Comment
 		candidate.prefixBits = prefix.Bits()
@@ -309,7 +321,7 @@ func DownInterfaceRoutes(device fortinet.Device, ip netip.Addr, vdom string) int
 		if !down[interfaceKey{firstNonEmptyVDOM(iface.VDOM), iface.Name}] || vdom != "" && firstNonEmptyVDOM(iface.VDOM) != vdom {
 			continue
 		}
-		for _, network := range append(append([]string(nil), iface.Networks...), iface.Network) {
+		for _, network := range iface.ConnectedNetworks() {
 			if prefix, err := netip.ParsePrefix(network); err == nil && prefix.Bits() > 0 && prefix.Contains(ip) {
 				count++
 				break
@@ -337,6 +349,7 @@ func firstNonEmptyVDOM(vdom string) string {
 // NextHopOwner is an inventoried FortiGate interface that holds a gateway
 // address, and so is the next managed hop of a route.
 type NextHopOwner struct {
+	VRF       int    `json:"vrf"`
 	Gateway   string `json:"gateway"`
 	Profile   string `json:"profile"`
 	ADOM      string `json:"adom"`
@@ -354,11 +367,11 @@ func NextHopOwners(snapshot Snapshot, gateway netip.Addr) []NextHopOwner {
 	var owners []NextHopOwner
 	for _, device := range snapshot.Devices {
 		for _, iface := range device.Interfaces {
-			if !interfaceHasAddress(iface, gateway) {
+			if !InterfaceHasAddress(iface, gateway) {
 				continue
 			}
 			owners = append(owners, NextHopOwner{
-				Gateway: gateway.String(), Profile: device.Profile, ADOM: device.ADOM, Device: device.Name,
+				VRF: iface.VRF, Gateway: gateway.String(), Profile: device.Profile, ADOM: device.ADOM, Device: device.Name,
 				VDOM: firstNonEmptyVDOM(iface.VDOM), Interface: iface.Name, Zone: iface.Zone,
 			})
 		}
@@ -366,7 +379,22 @@ func NextHopOwners(snapshot Snapshot, gateway netip.Addr) []NextHopOwner {
 	return owners
 }
 
-func interfaceHasAddress(iface fortinet.Interface, address netip.Addr) bool {
+// DeviceHasAddress checks exact interface addresses within a VRF-filtered
+// device. Connected subnets alone cannot identify traffic to the firewall.
+func DeviceHasAddress(device fortinet.Device, vdom string, address netip.Addr) bool {
+	if !address.IsValid() || address.IsUnspecified() {
+		return false
+	}
+	for _, iface := range device.Interfaces {
+		if firstNonEmptyVDOM(iface.VDOM) == firstNonEmptyVDOM(vdom) && InterfaceHasAddress(iface, address.Unmap()) {
+			return true
+		}
+	}
+	return false
+}
+
+// InterfaceHasAddress recognizes primary, secondary and IPv6 host addresses.
+func InterfaceHasAddress(iface fortinet.Interface, address netip.Addr) bool {
 	values := append(append([]string{iface.IP}, iface.Addresses...), iface.IPv6...)
 	for _, value := range values {
 		value = strings.TrimSpace(value)

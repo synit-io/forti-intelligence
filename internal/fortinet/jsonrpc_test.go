@@ -61,6 +61,32 @@ func TestFortiManagerPolicyLookupSendsICMPTypeAndCodeWithoutPorts(t *testing.T) 
 	}
 }
 
+func TestPortlessPolicyLookupWire(t *testing.T) {
+	for name, want := range map[string]string{"gre": "47", "esp": "50", "47": "47", "50": "50"} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, param := decodeRPC(t, r)
+				resource := param["data"].(map[string]any)["resource"].(string)
+				path, err := url.Parse(resource)
+				if err != nil || path.Query().Get("protocol") != want || path.Query().Has("sourceport") || path.Query().Has("destport") {
+					t.Errorf("unexpected lookup resource %q", resource)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"result": []any{map[string]any{"status": map[string]any{"code": 0}, "data": map[string]any{"policyid": 7}}}})
+			}))
+			defer server.Close()
+			client, err := NewFortiManager(apiKeyProfile("fmg", config.ProductFortiManager, server.URL))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			_, err = client.PolicyLookup(t.Context(), "test-adom-primary", "fgt", "root", PolicyLookupRequest{SourceIP: "192.0.2.7", DestinationIP: "198.51.100.1", SourceInterface: "lan", Protocol: name, SourcePort: 1234, DestinationPort: 443})
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestParseServicesPreservesICMPZeroAndIPProtocolNumber(t *testing.T) {
 	services := parseServices([]any{
 		map[string]any{"name": "echo-reply", "protocol": "ICMP", "icmptype": json.Number("0"), "icmpcode": json.Number("0")},
@@ -258,6 +284,10 @@ func TestFortiManagerListInterfacesMatchesManualAPIKeyRequest(t *testing.T) {
 		}
 		params, _ := request["params"].([]any)
 		if len(params) == 1 {
+			if params[0].(map[string]any)["url"] == "/dvmdb/adom/test-adom-secondary/device" {
+				w.Write([]byte(`{"result":[{"data":[{"name":"test-device-01"}]}]}`))
+				return
+			}
 			if parameter, ok := params[0].(map[string]any); ok && parameter["url"] == "/pm/config/device/test-device-01/global/system/interface" {
 				interfaceRequest = make(map[string]any, len(request))
 				maps.Copy(interfaceRequest, request)
@@ -383,6 +413,10 @@ func TestFortiManagerBatchesInterfaceAndZoneReads(t *testing.T) {
 			mu.Lock()
 			resources = append(resources, resource)
 			mu.Unlock()
+			if resource == "/dvmdb/adom/test-adom-secondary/device" {
+				response = append(response, map[string]any{"url": resource, "data": []any{map[string]any{"name": "allowed"}, map[string]any{"name": "denied"}}})
+				continue
+			}
 			if strings.HasSuffix(resource, "/interface") {
 				device := strings.Split(resource, "/")[4]
 				if device == "denied" {
@@ -432,7 +466,11 @@ func TestFortiManagerBatchesInterfaceAndZoneReads(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(resources) != 5 || resources[0] != "/pm/config/device/allowed/global/system/interface" || resources[1] != "/pm/config/device/denied/global/system/interface" || resources[2] != "/dvmdb/adom/test-adom-secondary/device" || resources[3] != "/pm/config/device/denied/global/system/interface" || resources[4] != "/pm/config/device/allowed/vdom/root/system/zone" {
+	if len(resources) != 6 || resources[0] != "/dvmdb/adom/test-adom-secondary/device" {
+		t.Fatalf("missing scoped device check: %v", resources)
+	}
+	resources = resources[1:]
+	if resources[0] != "/pm/config/device/allowed/global/system/interface" || resources[1] != "/pm/config/device/denied/global/system/interface" || resources[2] != "/dvmdb/adom/test-adom-secondary/device" || resources[3] != "/pm/config/device/denied/global/system/interface" || resources[4] != "/pm/config/device/allowed/vdom/root/system/zone" {
 		t.Fatalf("resources = %#v, want batched interface request, ADOM-aligned read, single denied verification, and one successful zone request", resources)
 	}
 }
@@ -463,7 +501,7 @@ func TestFortiManagerFallsBackToSingleInterfaceReadsWhenBatchIsRejected(t *testi
 				continue
 			}
 			if strings.HasPrefix(resource, "/dvmdb/adom/") {
-				response = append(response, map[string]any{"status": map[string]any{"code": 0}, "url": resource, "data": []any{}})
+				response = append(response, map[string]any{"status": map[string]any{"code": 0}, "url": resource, "data": []any{map[string]any{"name": "fgt-1"}, map[string]any{"name": "fgt-2"}}})
 				continue
 			}
 			parts := strings.Split(resource, "/")
@@ -509,7 +547,7 @@ func TestFortiManagerFallsBackToSingleInterfaceReadsWhenBatchIsRejected(t *testi
 	// Interfaces: rejected batch, ADOM-aligned read, combined re-read (denied
 	// again, which is remembered), single reads. Zones: rejected batch,
 	// aligned read, then single reads directly.
-	want := []int{2, 1, 2, 1, 1, 2, 1, 1, 1}
+	want := []int{1, 2, 1, 2, 1, 1, 2, 1, 1, 1}
 	if fmt.Sprint(requestSizes) != fmt.Sprint(want) {
 		t.Fatalf("request sizes = %#v, want %v", requestSizes, want)
 	}
@@ -530,6 +568,10 @@ func TestFortiManagerSerializesInterfaceReads(t *testing.T) {
 			if parameter, ok := params[0].(map[string]any); ok {
 				resource, _ = parameter["url"].(string)
 			}
+		}
+		if resource == "/dvmdb/adom/test-adom-secondary/device" {
+			w.Write([]byte(`{"result":[{"data":[{"name":"test-device-01"}]}]}`))
+			return
 		}
 		if strings.HasSuffix(resource, "/global/system/interface") {
 			current := active.Add(1)

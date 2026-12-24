@@ -24,22 +24,26 @@ type Device struct {
 	Status           string `json:"status,omitempty"`
 	ConnectionStatus string `json:"connection_status,omitempty"`
 	ConfigStatus     string `json:"config_status,omitempty"`
-	// DataAsOf is when interfaces and routing were last read from the
-	// FortiManager device database; older values mean retained data.
+	// DataAsOf is the age of the interface table. Zone and route failures
+	// are separate because those reads can fail independently.
 	DataAsOf time.Time `json:"data_as_of"`
-	// DataError names the device reads that failed in the latest refresh;
-	// the affected data is retained from DataAsOf.
-	DataError      string          `json:"data_error,omitempty"`
-	VDOMs          []string        `json:"vdoms,omitempty"`
-	GroupScopes    []PackageMember `json:"-"`
-	Groups         []string        `json:"groups,omitempty"`
-	Interfaces     []Interface     `json:"interfaces,omitempty"`
-	Routes         []Route         `json:"routes,omitempty"`
-	PolicyRoutes   []PolicyRoute   `json:"policy_routes,omitempty"`
-	SDWAN          []SDWANConfig   `json:"sdwan,omitempty"`
-	Packages       []string        `json:"packages,omitempty"`
-	PackageTargets []PackageTarget `json:"package_targets,omitempty"`
-	Raw            map[string]any  `json:"raw,omitempty"`
+	// Missing VDOM lists on a failed stage mean the whole device is affected.
+	FailedZoneVDOMs  []string        `json:"failed_zone_vdoms,omitempty"`
+	FailedRouteVDOMs []string        `json:"failed_route_vdoms,omitempty"`
+	RoutesAsOf       time.Time       `json:"routes_as_of,omitzero"`
+	PolicyRoutesAsOf time.Time       `json:"policy_routes_as_of,omitzero"`
+	SDWANAsOf        time.Time       `json:"sdwan_as_of,omitzero"`
+	DataError        string          `json:"data_error,omitempty"`
+	VDOMs            []string        `json:"vdoms,omitempty"`
+	GroupScopes      []PackageMember `json:"-"`
+	Groups           []string        `json:"groups,omitempty"`
+	Interfaces       []Interface     `json:"interfaces,omitempty"`
+	Routes           []Route         `json:"routes,omitempty"`
+	PolicyRoutes     []PolicyRoute   `json:"policy_routes,omitempty"`
+	SDWAN            []SDWANConfig   `json:"sdwan,omitempty"`
+	Packages         []string        `json:"packages,omitempty"`
+	PackageTargets   []PackageTarget `json:"package_targets,omitempty"`
+	Raw              map[string]any  `json:"raw,omitempty"`
 }
 
 type DeviceGroup struct {
@@ -55,8 +59,8 @@ type DeviceGroup struct {
 type PolicyPackage struct {
 	Name string `json:"name"`
 	Type string `json:"type,omitempty"`
-	// OID is FortiManager's package object id. It changes when the package
-	// changes, so caches can keep a policy table until this value changes.
+	// OID identifies a FortiManager package object. It cannot prove the
+	// installed revision or replace the policy cache's age limit.
 	OID     int64           `json:"oid,omitempty"`
 	Members []PackageMember `json:"members,omitempty"`
 	Raw     map[string]any  `json:"raw,omitempty"`
@@ -143,8 +147,15 @@ type PolicyRoute struct {
 	Comment          string   `json:"comment,omitempty"`
 }
 
-// SDWANConfig is the SD-WAN section of one device VDOM.
+// SDWANProbe identifies the configured measurement targets, independent of live state.
+type SDWANProbe struct {
+	Name    string   `json:"name"`
+	Servers []string `json:"servers,omitempty"`
+}
+
+// SDWANConfig contains the configured candidates and probe destinations for one VDOM.
 type SDWANConfig struct {
+	Probes  []SDWANProbe  `json:"probes,omitempty"`
 	VDOM    string        `json:"vdom"`
 	Status  string        `json:"status,omitempty"`
 	Zones   []string      `json:"zones,omitempty"`
@@ -153,6 +164,7 @@ type SDWANConfig struct {
 }
 
 type SDWANMember struct {
+	Gateway6  string `json:"gateway6,omitempty"`
 	SeqNum    int    `json:"seq_num"`
 	Interface string `json:"interface"`
 	Zone      string `json:"zone,omitempty"`
@@ -164,6 +176,8 @@ type SDWANMember struct {
 
 // SDWANRule is one SD-WAN service rule. Address fields hold object names.
 type SDWANRule struct {
+	HealthChecks    []string `json:"health_checks,omitempty"`
+	Family          string   `json:"family,omitempty"`
 	ID              int      `json:"id"`
 	Name            string   `json:"name,omitempty"`
 	Mode            string   `json:"mode,omitempty"`
@@ -232,6 +246,7 @@ type RouteBatchResult struct {
 	StaticOK     bool
 	PolicyOK     bool
 	SDWANOK      bool
+	FailedVDOMs  []string
 	Err          error
 }
 
@@ -246,9 +261,10 @@ type RouteBatchReader interface {
 // optional zone-table result. FortiManager can return usable interfaces even
 // when the zone endpoint is unsupported or denied for a device.
 type InterfaceBatchResult struct {
-	Interfaces     []Interface
-	InterfaceError error
-	ZoneError      error
+	Interfaces      []Interface
+	InterfaceError  error
+	ZoneError       error
+	FailedZoneVDOMs []string
 }
 
 // InterfaceBatchReader is an optional capability implemented by the native
@@ -261,6 +277,18 @@ type InterfaceBatchReader interface {
 }
 
 type FirewallPolicy struct {
+	Table                 string   `json:"table,omitempty"`
+	UUID                  string   `json:"uuid,omitempty"`
+	NAT                   string   `json:"nat,omitempty"`
+	IPPool                string   `json:"ippool,omitempty"`
+	Pools                 []string `json:"pools,omitempty"`
+	Pools6                []string `json:"pools6,omitempty"`
+	LogTraffic            string   `json:"logtraffic,omitempty"`
+	LogTrafficStart       string   `json:"logtraffic_start,omitempty"`
+	ApplicationList       string   `json:"application_list,omitempty"`
+	IPSSensor             string   `json:"ips_sensor,omitempty"`
+	DNSFilterProfile      string   `json:"dnsfilter_profile,omitempty"`
+	AVProfile             string   `json:"av_profile,omitempty"`
 	PolicyID              int      `json:"policy_id"`
 	Sequence              int      `json:"sequence,omitempty"`
 	Name                  string   `json:"name,omitempty"`
@@ -302,19 +330,31 @@ type FirewallPolicy struct {
 	Raw   map[string]any  `json:"raw,omitempty"`
 }
 
+// AddressMapping retains only the typed override and its target. Raw
+// appliance mapping records are never needed in the evaluation cache.
+type AddressMapping struct {
+	Scope []PackageMember
+	Value AddressObject
+}
+
 type AddressObject struct {
-	Name         string   `json:"name"`
-	Subnet       string   `json:"subnet,omitempty"`
-	StartIP      string   `json:"start_ip,omitempty"`
-	EndIP        string   `json:"end_ip,omitempty"`
-	ExternalIP   string   `json:"external_ip,omitempty"`
-	MappedIP     string   `json:"mapped_ip,omitempty"`
-	ExternalPort string   `json:"external_port,omitempty"`
-	MappedPort   string   `json:"mapped_port,omitempty"`
-	FQDN         string   `json:"fqdn,omitempty"`
-	Wildcard     string   `json:"wildcard,omitempty"`
-	Interface    string   `json:"interface,omitempty"`
-	Members      []string `json:"members,omitempty"`
+	VIPProtocol        string           `json:"vip_protocol,omitempty"`
+	PortForward        string           `json:"port_forward,omitempty"`
+	ExternalInterfaces []string         `json:"external_interfaces,omitempty"`
+	SourceInterfaces   []string         `json:"source_interfaces,omitempty"`
+	Mappings           []AddressMapping `json:"-"`
+	Name               string           `json:"name"`
+	Subnet             string           `json:"subnet,omitempty"`
+	StartIP            string           `json:"start_ip,omitempty"`
+	EndIP              string           `json:"end_ip,omitempty"`
+	ExternalIP         string           `json:"external_ip,omitempty"`
+	MappedIP           string           `json:"mapped_ip,omitempty"`
+	ExternalPort       string           `json:"external_port,omitempty"`
+	MappedPort         string           `json:"mapped_port,omitempty"`
+	FQDN               string           `json:"fqdn,omitempty"`
+	Wildcard           string           `json:"wildcard,omitempty"`
+	Interface          string           `json:"interface,omitempty"`
+	Members            []string         `json:"members,omitempty"`
 	// ExcludeMembers lists the members an address group excludes (exclude
 	// enable): an address that matches them does not match the group.
 	ExcludeMembers []string `json:"exclude_members,omitempty"`
@@ -400,32 +440,34 @@ type LogNextAction struct {
 }
 
 type LogSearchResult struct {
-	Profile    string    `json:"profile"`
-	ADOM       string    `json:"adom"`
-	Device     string    `json:"device,omitempty"`
-	LogType    string    `json:"log_type"`
-	Filter     string    `json:"filter,omitempty"`
-	StartTime  time.Time `json:"start_time"`
-	EndTime    time.Time `json:"end_time"`
-	Timezone   string    `json:"timezone,omitempty"`
-	TaskID     any       `json:"task_id,omitempty"`
-	Count      int       `json:"count,omitempty"`
-	TotalCount int       `json:"total_count,omitempty"`
-	Offset     int       `json:"offset,omitempty"`
-	Limit      int       `json:"limit,omitempty"`
-	Progress   int       `json:"progress,omitempty"`
-	Complete   bool      `json:"complete"`
-	TimedOut   bool      `json:"timed_out,omitempty"`
-	Resumed    bool      `json:"resumed,omitempty"`
+	Profile      string    `json:"profile"`
+	ADOM         string    `json:"adom"`
+	Device       string    `json:"device,omitempty"`
+	LogType      string    `json:"log_type"`
+	Filter       string    `json:"filter,omitempty"`
+	StartTime    time.Time `json:"start_time"`
+	EndTime      time.Time `json:"end_time"`
+	Timezone     string    `json:"timezone,omitempty"`
+	TaskID       any       `json:"task_id,omitempty"`
+	Count        int       `json:"count,omitempty"`
+	TotalCount   int       `json:"total_count,omitempty"`
+	Offset       int       `json:"offset,omitempty"`
+	Limit        int       `json:"limit,omitempty"`
+	Progress     int       `json:"progress,omitempty"`
+	TaskComplete bool      `json:"task_complete"`
+	PageReadable bool      `json:"page_readable"`
+	HasMore      bool      `json:"has_more,omitempty"`
+	Complete     bool      `json:"complete"`
+	TimedOut     bool      `json:"timed_out,omitempty"`
+	Resumed      bool      `json:"resumed,omitempty"`
 	// ApplianceTimezone is the configured zone used to express time_range_sent;
 	// empty means the caller's zone was sent unchanged.
 	ApplianceTimezone string            `json:"appliance_timezone,omitempty"`
 	TimeRangeSent     map[string]string `json:"time_range_sent,omitempty"`
 	Warnings          []string          `json:"warnings,omitempty"`
 	Hint              string            `json:"hint,omitempty"`
-	// LogReceipt is the FortiAnalyzer logstats read attached to a finished
-	// search that returned no rows, so a zero count can be compared with
-	// when the device last sent logs.
+	// LogReceipt summarizes scoped logstats for a readable, completed
+	// empty first page. Its read time is independent of the search window.
 	LogReceipt   any            `json:"log_receipt,omitempty"`
 	Records      any            `json:"records,omitempty"`
 	NextAction   *LogNextAction `json:"next_action,omitempty"`

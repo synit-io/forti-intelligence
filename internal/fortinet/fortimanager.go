@@ -123,6 +123,9 @@ func (c *FortiManager) ListADOMs(ctx context.Context) ([]ADOM, error) {
 		}
 		return nil, fmt.Errorf("list FortiManager ADOMs via /dvmdb/adom: %w", err)
 	}
+	if err := validateNamedCollection(result, "/dvmdb/adom", "name", "adom", "adom_name", "adom-name"); err != nil {
+		return nil, err
+	}
 	return parseADOMs(result), nil
 }
 
@@ -135,22 +138,36 @@ func isPermissionDenied(err error) bool {
 }
 
 func (c *FortiManager) ListDevices(ctx context.Context, adom string) ([]Device, error) {
+	return c.listDevices(ctx, adom, []string{"name", "hostname", "sn", "ip", "ostype", "os_ver", "platform_str", "status", "conn_status", "conf_status", "vdom"})
+}
+
+func (c *FortiManager) listDevices(ctx context.Context, adom string, fields []string) ([]Device, error) {
 	if err := c.validateADOM(adom); err != nil {
 		return nil, err
 	}
 	result, err := c.rpc.call(ctx, "get", []map[string]any{{
-		"url": normalizePath("dvmdb", "adom", adom, "device"),
-		"fields": []string{
-			"name", "hostname", "sn", "ip", "ostype", "os_ver", "platform_str", "status", "conn_status", "conf_status", "vdom",
-		},
+		"url":     normalizePath("dvmdb", "adom", adom, "device"),
+		"fields":  fields,
 		"loadsub": 0,
 	}})
 	if err != nil {
 		return nil, fmt.Errorf("list devices in ADOM %q: %w", adom, err)
 	}
+	resource := normalizePath("dvmdb", "adom", adom, "device")
+	if err := validateNamedCollection(result, resource, "name", "device", "hostname", "device_name", "device-name"); err != nil {
+		return nil, err
+	}
 	devices := parseDevices(result, adom, c.Name())
 	managedFortiGates := devices[:0]
+	seen := make(map[string]bool, len(devices))
 	for _, device := range devices {
+		if reported := stringValueValue(field(device.Raw, "adom", "adom_name", "adom-name")); reported != "" && reported != adom {
+			return nil, invalidResponse(resource, "Device list conflicts with the requested ADOM")
+		}
+		if seen[device.Name] {
+			return nil, invalidResponse(resource, "Device name is ambiguous within the ADOM")
+		}
+		seen[device.Name] = true
 		if isFortiGateDevice(device) {
 			managedFortiGates = append(managedFortiGates, device)
 		}
@@ -182,6 +199,9 @@ func (c *FortiManager) ListDeviceGroups(ctx context.Context, adom string) ([]Dev
 	if err != nil {
 		return nil, fmt.Errorf("list device groups in ADOM %q: %w", adom, err)
 	}
+	if err := validateNamedCollection(result, normalizePath("dvmdb", "adom", adom, "group"), "name", "group", "group_name", "group-name"); err != nil {
+		return nil, err
+	}
 	groups := parseDeviceGroups(result)
 	// FortiManager versions may return group metadata without nested
 	// members. The object-member table is a documented subresource; read it
@@ -209,6 +229,9 @@ func (c *FortiManager) ListDeviceGroups(ctx context.Context, adom string) ([]Dev
 		return nil, fmt.Errorf("list device group members in ADOM %q: %w", adom, err)
 	}
 	for position, index := range pending {
+		if position < len(items) && items[position].Err == nil {
+			items[position].Err = validateNamedCollection(items[position].Value, params[position]["url"].(string), "device", "device_name", "device-name", "name", "member")
+		}
 		if position >= len(items) || items[position].Err != nil {
 			memberErr := fmt.Errorf("no result returned")
 			if position < len(items) {
@@ -236,6 +259,9 @@ func (c *FortiManager) ListPolicyPackages(ctx context.Context, adom string) ([]P
 	if err != nil {
 		return nil, fmt.Errorf("list policy packages in ADOM %q: %w", adom, err)
 	}
+	if err := validateNamedCollection(result, normalizePath("pm", "pkg", "adom", adom), "pkg_path", "pkg-path", "package_path", "package-path", "pkg", "package", "name", "package_name", "package-name", "path"); err != nil {
+		return nil, err
+	}
 	packages := parsePackages(result)
 	// FortiManager returns package scope in the package collection response.
 	// Do not probe a per-package "scope member" child URL: several supported
@@ -249,9 +275,10 @@ func (c *FortiManager) ListPolicyPackages(ctx context.Context, adom string) ([]P
 // services, identity, security profiles and per-policy install targets.
 var policyReadFields = []string{
 	"obj seq", "status", "policyid", "srcintf", "dstintf", "action", "schedule", "service", "users", "groups",
-	"logtraffic", "nat", "name", "comments", "vdom", "srcaddr-negate", "dstaddr-negate", "service-negate",
+	"uuid", "logtraffic", "logtraffic-start", "nat", "ippool", "poolname", "name", "comments", "vdom", "srcaddr-negate", "dstaddr-negate", "service-negate",
 	"utm-status", "profile-type", "profile-group", "webfilter-profile", "inspection-mode", "ssl-ssh-profile",
-	"srcaddr", "dstaddr", "srcaddr6", "dstaddr6", "_scope",
+	"application-list", "ips-sensor", "dnsfilter-profile", "av-profile",
+	"srcaddr", "dstaddr", "srcaddr6", "dstaddr6", "poolname6", "_scope",
 	"internet-service", "internet-service-name", "internet-service-src", "internet-service-src-name",
 	"internet-service6", "internet-service6-name", "internet-service6-src", "internet-service6-src-name",
 }
@@ -260,8 +287,9 @@ var policyReadFields = []string{
 // ADOMs, whose schema has neither the *6 address columns nor service names.
 var legacyIPv6PolicyFields = []string{
 	"obj seq", "status", "policyid", "srcintf", "dstintf", "action", "schedule", "service", "users", "groups",
-	"logtraffic", "nat", "name", "comments", "vdom", "srcaddr-negate", "dstaddr-negate", "service-negate",
+	"uuid", "logtraffic", "logtraffic-start", "nat", "ippool", "poolname", "name", "comments", "vdom", "srcaddr-negate", "dstaddr-negate", "service-negate",
 	"utm-status", "profile-type", "profile-group", "webfilter-profile", "inspection-mode", "ssl-ssh-profile",
+	"application-list", "ips-sensor", "dnsfilter-profile", "av-profile",
 	"srcaddr", "dstaddr", "_scope", "internet-service", "internet-service-src",
 }
 
@@ -289,6 +317,9 @@ func (c *FortiManager) ListPolicyTable(ctx context.Context, adom, packageName, t
 	if err != nil {
 		return nil, fmt.Errorf("list %s in ADOM %q package %q: %w", table, adom, packageName, err)
 	}
+	if err := validateTableData(result, policyPath); err != nil {
+		return nil, err
+	}
 	return parsePolicies(result), nil
 }
 
@@ -310,6 +341,9 @@ func (c *FortiManager) ListIPv6Policies(ctx context.Context, adom, packageName s
 func NormalizeLegacyIPv6Policies(policies []FirewallPolicy) []FirewallPolicy {
 	for index := range policies {
 		policy := &policies[index]
+		if len(policy.Pools6) == 0 {
+			policy.Pools6, policy.Pools = policy.Pools, nil
+		}
 		if len(policy.SourceAddresses6) == 0 {
 			policy.SourceAddresses6, policy.SourceAddresses = policy.SourceAddresses, nil
 		}
@@ -349,6 +383,9 @@ func (c *FortiManager) listPolicies(ctx context.Context, adom, packageName, poli
 	}
 	if err != nil {
 		return nil, fmt.Errorf("list %s policies in ADOM %q package %q: %w", policyType, adom, packageName, err)
+	}
+	if err := validateTableData(result, policyPath); err != nil {
+		return nil, err
 	}
 	return parsePolicies(result), nil
 }
@@ -426,6 +463,10 @@ func (c *FortiManager) ListPackagePolicyTables(ctx context.Context, adom, packag
 		}
 		if itemErr != nil {
 			results[table] = PolicyTableRead{Err: fmt.Errorf("list %s in ADOM %q package %q: %w", table, adom, packageName, itemErr)}
+			continue
+		}
+		if err := validateTableData(value, params[index]["url"].(string)); err != nil {
+			results[table] = PolicyTableRead{Err: err}
 			continue
 		}
 		policies := parsePolicies(value)
@@ -561,6 +602,9 @@ func (c *FortiManager) ListPolicyObjects(ctx context.Context, adom string, table
 				itemErr = newRPCFailure(ErrorInfo{Kind: ErrorKindResponse, Message: "FortiManager returned no batch item", Resource: params[index]["url"].(string)}, nil)
 			}
 		}
+		if itemErr == nil {
+			itemErr = validateTableData(value, params[index]["url"].(string))
+		}
 		if itemErr != nil {
 			objects.Errors[table] = itemErr
 			continue
@@ -572,6 +616,34 @@ func (c *FortiManager) ListPolicyObjects(ctx context.Context, adom string, table
 		}
 	}
 	return objects, nil
+}
+
+// ReadScopedInterfaces verifies on-demand reads by alternate Manager
+// implementations too. The native client performs this check inside its lane.
+func ReadScopedInterfaces(ctx context.Context, manager Manager, adom, device string) ([]Interface, error) {
+	if _, native := manager.(*FortiManager); !native {
+		devices, err := manager.ListDevices(ctx, adom)
+		if err != nil {
+			return nil, fmt.Errorf("cannot verify device membership in ADOM %q: %w", adom, err)
+		}
+		if err := verifyDevice(devices, manager.Name(), adom, device); err != nil {
+			return nil, err
+		}
+	}
+	return manager.ListInterfaces(ctx, adom, device)
+}
+
+func verifyDevice(devices []Device, profile, adom, name string) error {
+	matches := 0
+	for _, d := range devices {
+		if d.Name == name && (d.ADOM == "" || d.ADOM == adom) && (d.Profile == "" || d.Profile == profile) {
+			matches++
+		}
+	}
+	if matches != 1 {
+		return newRPCFailure(ErrorInfo{Kind: ErrorKindResponse, Resource: normalizePath("dvmdb", "adom", adom, "device"), Message: "Cannot verify a unique device in the selected ADOM", Hint: "Check the profile, ADOM and device name or refresh inventory."}, nil)
+	}
+	return nil
 }
 
 func (c *FortiManager) ListInterfaces(ctx context.Context, adom, device string) ([]Interface, error) {
@@ -606,10 +678,36 @@ func (c *FortiManager) ListInterfacesBatch(ctx context.Context, adom string, dev
 		return results, nil
 	}
 
-	// The request lane already serializes every request of this account.
-	// Batch first to reduce HTTP overhead, then verify rejected multi-param
-	// reads individually. Code -11 alone does not establish overload.
+	err := c.withDeviceRoster(ctx, adom, func(ctx context.Context, members []Device) error {
+		verified := make([]string, 0, len(names))
+		for _, name := range names {
+			if err := verifyDevice(members, c.Name(), adom, name); err != nil {
+				results[name] = InterfaceBatchResult{InterfaceError: err}
+			} else {
+				verified = append(verified, name)
+			}
+		}
+		if len(verified) == 0 {
+			return nil
+		}
+		return c.readInterfaces(ctx, adom, verified, results)
+	})
+	return results, err
+}
 
+// Device database paths omit the ADOM. Select the ADOM, verify membership
+// and read the tables on one request lane, even on a first-attempt success.
+func (c *FortiManager) withDeviceRoster(ctx context.Context, adom string, read func(context.Context, []Device) error) error {
+	return c.rpc.withLaneHeld(ctx, func(ctx context.Context) error {
+		members, err := c.listDevices(ctx, adom, []string{"name", "ostype", "platform_str"})
+		if err != nil {
+			return fmt.Errorf("cannot verify device membership in ADOM %q: %w", adom, err)
+		}
+		return read(ctx, members)
+	})
+}
+
+func (c *FortiManager) readInterfaces(ctx context.Context, adom string, names []string, results map[string]InterfaceBatchResult) error {
 	interfaceParams := make([]map[string]any, 0, len(names))
 	for _, device := range names {
 		interfaceParams = append(interfaceParams, map[string]any{
@@ -620,7 +718,7 @@ func (c *FortiManager) ListInterfacesBatch(ctx context.Context, adom string, dev
 	}
 	interfaceItems, err := c.callBatchWithSingleFallback(ctx, adom, interfaceParams)
 	if err != nil {
-		return nil, fmt.Errorf("list interfaces in ADOM %q for %d devices: %w", adom, len(names), err)
+		return fmt.Errorf("list interfaces in ADOM %q for %d devices: %w", adom, len(names), err)
 	}
 	for index, device := range names {
 		if index >= len(interfaceItems) {
@@ -639,6 +737,10 @@ func (c *FortiManager) ListInterfacesBatch(ctx context.Context, adom string, dev
 				itemErr = errorWithHint(itemErr, "The API administrator cannot read this device's database (code -11 on /pm/config/device/...). Grant Device Manager read permission and confirm the ADOM/device assignment for that account; inventory keeps last-known-good interfaces meanwhile, so ownership and interface-based lookups for this device are incomplete.")
 			}
 			results[device] = InterfaceBatchResult{InterfaceError: fmt.Errorf("list interfaces for %s/%s: %w", adom, device, itemErr)}
+			continue
+		}
+		if err := validateNamedCollection(item.Value, interfaceParams[index]["url"].(string), "name", "interface", "mkey"); err != nil {
+			results[device] = InterfaceBatchResult{InterfaceError: err}
 			continue
 		}
 		results[device] = InterfaceBatchResult{Interfaces: parseInterfaces(item.Value)}
@@ -669,18 +771,18 @@ func (c *FortiManager) ListInterfacesBatch(ctx context.Context, adom string, dev
 		}
 	}
 	if len(zoneParams) == 0 {
-		return results, nil
+		return nil
 	}
 	zoneItems, zoneErr := c.callBatchWithSingleFallback(ctx, adom, zoneParams)
 	if zoneErr != nil {
-		for _, device := range zoneDevices {
-			results[device] = withZoneError(results[device], fmt.Errorf("list interface zones for %s/%s: %w", adom, device, zoneErr))
+		for index, device := range zoneDevices {
+			results[device] = withZoneError(results[device], zoneVDOMs[index], fmt.Errorf("list interface zones for %s/%s: %w", adom, device, zoneErr))
 		}
-		return results, nil
+		return nil
 	}
 	for index, device := range zoneDevices {
 		if index >= len(zoneItems) {
-			results[device] = withZoneError(results[device], newRPCFailure(ErrorInfo{
+			results[device] = withZoneError(results[device], zoneVDOMs[index], newRPCFailure(ErrorInfo{
 				Kind:     ErrorKindResponse,
 				Message:  fmt.Sprintf("list interface zones for %s/%s: FortiManager returned no batch item", adom, device),
 				Resource: zoneParams[index]["url"].(string),
@@ -689,8 +791,11 @@ func (c *FortiManager) ListInterfacesBatch(ctx context.Context, adom string, dev
 			continue
 		}
 		item := zoneItems[index]
+		if item.Err == nil {
+			item.Err = validateNamedCollection(item.Value, zoneParams[index]["url"].(string), "name", "zone", "zone_name", "zone-name")
+		}
 		if item.Err != nil {
-			results[device] = withZoneError(results[device], fmt.Errorf("list interface zones for %s/%s: %w", adom, device, item.Err))
+			results[device] = withZoneError(results[device], zoneVDOMs[index], fmt.Errorf("list interface zones for %s/%s: %w", adom, device, item.Err))
 			continue
 		}
 		for _, membership := range parseInterfaceZones(item.Value) {
@@ -706,7 +811,7 @@ func (c *FortiManager) ListInterfacesBatch(ctx context.Context, adom string, dev
 			}
 		}
 	}
-	return results, nil
+	return nil
 }
 
 const devicePermissionHint = "The API administrator cannot read this device's database (code -11 on /pm/config/device/...). Grant Device Manager read permission and confirm the ADOM/device assignment for that account."
@@ -725,6 +830,25 @@ func (c *FortiManager) ListRoutesBatch(ctx context.Context, adom string, targets
 		return results, nil
 	}
 
+	err := c.withDeviceRoster(ctx, adom, func(ctx context.Context, members []Device) error {
+		verified := make([]RouteTarget, 0, len(targets))
+		for _, target := range targets {
+			name := strings.TrimSpace(target.Device)
+			if err := verifyDevice(members, c.Name(), adom, name); err != nil {
+				results[name] = RouteBatchResult{Err: err}
+				continue
+			}
+			verified = append(verified, target)
+		}
+		if len(verified) == 0 {
+			return nil
+		}
+		return c.readRoutes(ctx, adom, verified, results)
+	})
+	return results, err
+}
+
+func (c *FortiManager) readRoutes(ctx context.Context, adom string, targets []RouteTarget, results map[string]RouteBatchResult) error {
 	type routeRead struct {
 		device, vdom, family, table string
 	}
@@ -758,7 +882,7 @@ func (c *FortiManager) ListRoutesBatch(ctx context.Context, adom string, targets
 	}
 	items, err := c.callBatchWithSingleFallback(ctx, adom, params)
 	if err != nil {
-		return nil, fmt.Errorf("list routing tables in ADOM %q for %d device VDOMs: %w", adom, len(targets), err)
+		return fmt.Errorf("list routing tables in ADOM %q for %d device VDOMs: %w", adom, len(targets), err)
 	}
 	for index, read := range reads {
 		result := results[read.device]
@@ -768,6 +892,9 @@ func (c *FortiManager) ListRoutesBatch(ctx context.Context, adom string, targets
 			itemErr = newRPCFailure(ErrorInfo{Kind: ErrorKindResponse, Message: "FortiManager returned no batch item", Resource: params[index]["url"].(string)}, nil)
 		} else {
 			value, itemErr = items[index].Value, items[index].Err
+		}
+		if itemErr == nil {
+			itemErr = validateTableData(value, params[index]["url"].(string))
 		}
 		if itemErr != nil && read.table != "static" {
 			// Devices without policy routes or SD-WAN return not-found or
@@ -780,6 +907,7 @@ func (c *FortiManager) ListRoutesBatch(ctx context.Context, adom string, targets
 			if DescribeError(itemErr).Kind == ErrorKindPermission {
 				itemErr = errorWithHint(itemErr, devicePermissionHint+" Configured routing for this device is unavailable until then.")
 			}
+			result.FailedVDOMs = append(result.FailedVDOMs, read.vdom)
 			result.Err = errors.Join(result.Err, fmt.Errorf("list %s %s for %s/%s vdom %s: %w", read.family, read.table, adom, read.device, read.vdom, itemErr))
 			switch read.table {
 			case "static":
@@ -806,7 +934,7 @@ func (c *FortiManager) ListRoutesBatch(ctx context.Context, adom string, targets
 		}
 		results[read.device] = result
 	}
-	return results, nil
+	return nil
 }
 
 // PackageStatusBatch reads FortiManager's stored package installation state
@@ -861,8 +989,14 @@ func (c *FortiManager) PackageStatusBatchWithErrors(ctx context.Context, adom st
 			result.Errors[target] = fmt.Errorf("read package status for %s in ADOM %q: %w", target, adom, itemErr)
 			continue
 		}
-		if status, ok := parsePackageStatus(items[index].Value, key.Device, key.VDOM); ok {
+		resource := params[index]["url"].(string)
+		value := items[index].Value
+		if err := validateTableData(value, resource); err != nil {
+			result.Errors[target] = err
+		} else if status, ok := parsePackageStatus(value, key.Device, key.VDOM); ok {
 			result.Statuses[target] = status
+		} else if rows, empty := dataFromResult(value).([]any); !empty || len(rows) != 0 {
+			result.Errors[target] = invalidResponse(resource, "Missing or ambiguous package status for this device and VDOM")
 		}
 	}
 	return result, nil
@@ -1043,7 +1177,8 @@ func (c *FortiManager) callSingleReadItems(ctx context.Context, adom string, par
 	return items
 }
 
-func withZoneError(result InterfaceBatchResult, err error) InterfaceBatchResult {
+func withZoneError(result InterfaceBatchResult, vdom string, err error) InterfaceBatchResult {
+	result.FailedZoneVDOMs = append(result.FailedZoneVDOMs, vdom)
 	result.ZoneError = errors.Join(result.ZoneError, err)
 	return result
 }
@@ -1107,7 +1242,7 @@ func (c *FortiManager) proxyCallTimeout(ctx context.Context, adom, device, vdom,
 	if vdom != "" {
 		parsed, err := url.Parse(resource)
 		if err != nil {
-			return ProxyResult{}, fmt.Errorf("invalid proxy resource: %w", err)
+			return ProxyResult{}, fmt.Errorf("invalid proxy resource")
 		}
 		query := parsed.Query()
 		query.Set("vdom", vdom)
@@ -1135,7 +1270,7 @@ func (c *FortiManager) proxyCallTimeout(ctx context.Context, adom, device, vdom,
 			info.Hint = "This live FortiGate read uses JSON-RPC exec /sys/proxy/json with action=" + action + ", not a FortiManager database get. Verify the same account can execute this proxy request and access the target ADOM/device; inspect JSON API/rpc-permit and administrator-profile permissions. Database read success does not establish proxy access. An administrator must review any permission change; retrying a persistent denial will not fix it."
 			err = newRPCFailure(info, err)
 		}
-		return ProxyResult{}, fmt.Errorf("proxy %s through %s/%s: %w", resource, adom, device, err)
+		return ProxyResult{}, fmt.Errorf("proxy %s through %s/%s: %w", diagnosticPath(resource), adom, device, err)
 	}
 	return ProxyResult{
 		ADOM:     adom,
@@ -1169,7 +1304,7 @@ func (c *FortiManager) PolicyLookup(ctx context.Context, adom, device, vdom stri
 		if request.ICMPCode != nil {
 			values.Set("icmpcode", strconv.Itoa(*request.ICMPCode))
 		}
-	} else {
+	} else if protocol != 47 && protocol != 50 {
 		values.Set("destport", strconv.Itoa(request.DestinationPort))
 		if request.SourcePort > 0 {
 			values.Set("sourceport", strconv.Itoa(request.SourcePort))
@@ -1192,7 +1327,7 @@ func (c *FortiManager) Read(ctx context.Context, resource string, data map[strin
 	}
 	result, err := c.rpc.call(ctx, "get", []map[string]any{param})
 	if err != nil {
-		return nil, fmt.Errorf("FortiManager read %s: %w", resource, err)
+		return nil, fmt.Errorf("FortiManager read %s: %w", diagnosticPath(resource), err)
 	}
 	return dataFromResult(result), nil
 }
@@ -1220,6 +1355,10 @@ func protocolNumber(protocol string) (int, error) {
 		return 132, nil
 	case "icmp":
 		return 1, nil
+	case "gre":
+		return 47, nil
+	case "esp":
+		return 50, nil
 	case "icmp6", "icmpv6", "ipv6-icmp":
 		return 58, nil
 	default:

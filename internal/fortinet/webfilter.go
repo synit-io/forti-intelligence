@@ -342,6 +342,11 @@ func (c *FortiManager) ReadWebFilterObjects(ctx context.Context, adom string) We
 			// Releases that reject the field projection answer the full read.
 			value, itemErr = c.rpc.call(ctx, "get", []map[string]any{{"url": entry.param["url"]}})
 		}
+		if itemErr == nil && entry.stage != "list_fortiguard_categories" {
+			// A successful RPC status without table data is not an empty
+			// profile, URL rule or override collection.
+			itemErr = validateTableData(value, entry.param["url"].(string))
+		}
 		if itemErr != nil {
 			objects.Errors[entry.stage] = fmt.Errorf("%s in %s: %w", strings.ReplaceAll(strings.TrimPrefix(entry.stage, "list_"), "_", " "), scopeLabel(adom), itemErr)
 			continue
@@ -505,14 +510,13 @@ func (c *FortiManager) LookupURLRating(ctx context.Context, adom, device, vdom, 
 			if len(rating.CategoryIDs) > 0 || len(rating.CategoryNames) > 0 {
 				return rating, nil
 			}
-			// Quote the answer so the agent can read the category itself
-			// and an unknown response format is visible at once.
-			failures = append(failures, form.label+": FortiGate answered without a recognised category: "+ratingResponseExcerpt(result.Data))
+			// Do not include an unrecognized response in diagnostics.
+			failures = append(failures, form.label+": FortiGate answered without a recognised category")
 			lastErr = newRPCFailure(ErrorInfo{
 				Kind:     ErrorKindResponse,
 				Message:  "no category in the " + form.label + " answer",
 				Resource: form.path,
-				Hint:     "The FortiGate answered the rating lookup, but the MCP server found no category in the quoted response. If the response names a category, pass it to check_web_filter as category; otherwise treat the rating as unknown and compare with scripts/fmg-rating-check.sh step 5.",
+				Hint:     "The FortiGate answered the rating lookup, but the MCP server found no category in the response. Treat the rating as unknown. Use check_web_filter with a category only after verifying it independently.",
 			}, nil)
 			// The other forms return the same FortiGuard answer.
 			break
@@ -536,7 +540,7 @@ func (c *FortiManager) LookupURLRating(ctx context.Context, adom, device, vdom, 
 			break
 		}
 	}
-	summary := fmt.Sprintf("FortiGuard rating lookup for %q via %s/%s failed (%s)", target, adom, device, strings.Join(failures, "; "))
+	summary := fmt.Sprintf("FortiGuard rating lookup via %s/%s failed (%s)", adom, device, strings.Join(failures, "; "))
 	if postRefused && methodRejected {
 		// The FortiGate accepts only POST and FortiManager refuses to proxy
 		// POST for this account: no device can do better, so report it as a
@@ -642,19 +646,4 @@ func parseURLRating(target string, result ProxyResult) URLRating {
 	}
 	sort.Strings(rating.CategoryNames)
 	return rating
-}
-
-// ratingResponseExcerpt returns the FortiOS answer without the FortiManager
-// proxy envelope, shortened for an error message.
-func ratingResponseExcerpt(data any) string {
-	body := data
-	if items, ok := body.([]any); ok && len(items) == 1 {
-		body = items[0]
-	}
-	if item, ok := body.(map[string]any); ok {
-		if response := field(item, "response"); response != nil {
-			body = response
-		}
-	}
-	return truncate(compactJSON(body), 500)
 }

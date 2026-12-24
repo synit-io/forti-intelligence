@@ -30,6 +30,7 @@ const (
 // contains no credentials or request bodies.
 type ErrorInfo struct {
 	Kind       ErrorKind `json:"kind"`
+	Operation  string    `json:"operation,omitempty"`
 	Code       int       `json:"code,omitempty"`
 	HTTPStatus int       `json:"http_status,omitempty"`
 	Message    string    `json:"message"`
@@ -215,7 +216,7 @@ func markRelayedFortiGate(err error) error {
 	return &rpcFailure{info: info, cause: cause}
 }
 
-func errorWithResource(err error, resource string) error {
+func errorWithRequest(err error, method, resource string) error {
 	if err == nil || resource == "" {
 		return err
 	}
@@ -223,8 +224,34 @@ func errorWithResource(err error, resource string) error {
 	if !errors.As(err, &failure) || failure.info.Resource != "" {
 		return err
 	}
-	failure.info.Resource = resource
+	failure.info.Operation = method
+	failure.info.Resource = diagnosticPath(resource)
 	return failure
+}
+
+// Keep the transient retry count with the failed read, including when
+// the error is later attached to one item of a successful envelope.
+type attemptedRead struct {
+	error
+	attempts int
+}
+
+func (e attemptedRead) Unwrap() error { return e.error }
+
+func withReadAttempts(err error, attempts int) error {
+	if err == nil || attempts < 2 {
+		return err
+	}
+	return attemptedRead{err, attempts}
+}
+
+// ReadAttempts returns the known number of attempts for the failed RPC
+// read. Login and permission rechecks count separately in request stats.
+func ReadAttempts(err error) int {
+	if read, ok := errors.AsType[attemptedRead](err); ok {
+		return read.attempts
+	}
+	return 0
 }
 
 // RetriedByClient reports an error from the Fortinet RPC client, which has

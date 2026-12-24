@@ -3,9 +3,13 @@ package fortinet
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/synit-io/forti-intelligence/internal/config"
@@ -70,4 +74,75 @@ func TestRequestCounterCountsAppliance(t *testing.T) {
 	if snapshot := stats.Snapshot(); snapshot.Requests != 3 || snapshot.SlowestResource != "/sys/status" {
 		t.Fatalf("stats = %#v, want 3 requests with /sys/status as slowest resource", snapshot)
 	}
+}
+
+type priorityTransport func(*http.Request) (*http.Response, error)
+
+func (fn priorityTransport) RoundTrip(req *http.Request) (*http.Response, error) { return fn(req) }
+
+func TestBackgroundAttemptYieldsToInteractiveRead(t *testing.T) {
+	client, err := NewFortiManager(apiKeyProfile("fmg", config.ProductFortiManager, "https://lab.invalid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Advance the clock without sleeping through a real appliance timeout.
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var active, calls atomic.Int32
+		client.rpc.httpClient.Transport = priorityTransport(func(r *http.Request) (*http.Response, error) {
+			defer active.Add(-1)
+			if active.Add(1) != 1 {
+				t.Error("parallel requests on one profile")
+			}
+			if calls.Add(1) == 1 {
+				if !IsBackground(r.Context()) {
+					t.Error("first request lost background priority")
+				}
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"result":[{"data":[],"status":{"code":0}}]}`))}, nil
+		})
+		done := make(chan error, 1)
+		go func() { _, err := client.Read(WithBackgroundPriority(t.Context()), "/sys/status", nil); done <- err }()
+		synctest.Wait()
+		ctx, cancel := context.WithTimeout(t.Context(), 21*time.Second)
+		defer cancel()
+		if _, err := client.Read(ctx, "/sys/status", nil); err != nil {
+			t.Fatal(err)
+		}
+		if elapsed := time.Since(start); elapsed != 20*time.Second || calls.Load() != 2 {
+			t.Fatalf("interactive read ran after %s (%d calls)", elapsed, calls.Load())
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestAbandonedLaneWaitRecordedWithoutWireRequest(t *testing.T) {
+	client, err := NewFortiManager(apiKeyProfile("fmg", config.ProductFortiManager, "https://lab.invalid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		if err := client.rpc.lane.acquire(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		defer client.rpc.lane.release()
+		for _, held := range []bool{false, true} {
+			ctx, stats := WithRequestStats(t.Context())
+			ctx, cancel := context.WithCancel(ctx)
+			go func() { time.Sleep(time.Second); cancel() }()
+			if held {
+				err = client.rpc.withLaneHeld(ctx, func(context.Context) error { return nil })
+			} else {
+				_, err = client.Read(ctx, "/sys/status", nil)
+			}
+			got := stats.Snapshot()
+			if err == nil || got.LaneWait != time.Second || got.LaneFailures != 1 || got.Requests != 0 || got.Wire != 0 {
+				t.Errorf("held=%t stats=%+v err=%v", held, got, err)
+			}
+		}
+	})
 }

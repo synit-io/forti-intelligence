@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -88,9 +89,8 @@ type ServerConfig struct {
 	// results return errors with bounded recovery metadata where supported.
 	// 0 means the default.
 	MaxResultBytes int `yaml:"max_result_bytes"`
-	// PrefetchCachedPolicies re-reads policy tables that a tool already
-	// cached, after each background inventory refresh, so the next lookup
-	// hits the new snapshot. It does not read packages nobody has asked for.
+	// PrefetchCachedPolicies refreshes expired or invalidated policy tables
+	// already in the cache after a scheduled inventory refresh.
 	PrefetchCachedPolicies bool `yaml:"prefetch_cached_policies"`
 	// Tools overrides MCP tool availability by name. Omitted tools stay enabled.
 	Tools map[string]bool `yaml:"tools,omitempty"`
@@ -145,6 +145,16 @@ func (p ProfileConfig) AllowsADOM(adom string) bool {
 		}
 	}
 	return false
+}
+
+// ValidateHeaders reserves account selection for the profile credentials.
+func (p ProfileConfig) ValidateHeaders() error {
+	for name := range p.Headers {
+		if strings.EqualFold(strings.TrimSpace(name), "Authorization") {
+			return fmt.Errorf("profiles[%q].headers cannot set Authorization. Use api_key or username and password", p.Name)
+		}
+	}
+	return nil
 }
 
 func Default() Config {
@@ -349,6 +359,14 @@ func (c *Config) normalizeAndValidate() error {
 		if p.Product != ProductFortiManager && p.Product != ProductFortiAnalyzer {
 			return fmt.Errorf("profiles[%q].product must be %q or %q", p.Name, ProductFortiManager, ProductFortiAnalyzer)
 		}
+		if p.CAFile != "" {
+			if err := AppendProfileCA(x509.NewCertPool(), p.Name, p.CAFile); err != nil {
+				return err
+			}
+		}
+		if err := p.ValidateHeaders(); err != nil {
+			return err
+		}
 		if p.URL == "" {
 			return fmt.Errorf("profiles[%q].url is required", p.Name)
 		}
@@ -541,3 +559,16 @@ func (c Config) Validate() error {
 }
 
 var ErrNoProfiles = errors.New("no FortiManager or FortiAnalyzer profiles configured")
+
+// AppendProfileCA applies the same local PEM checks during validation and
+// client construction. No connection to the configured endpoint is needed.
+func AppendProfileCA(roots *x509.CertPool, name, path string) error {
+	pem, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("%s read ca_file: %w", name, err)
+	}
+	if !roots.AppendCertsFromPEM(pem) {
+		return fmt.Errorf("%s ca_file has no readable certificates", name)
+	}
+	return nil
+}

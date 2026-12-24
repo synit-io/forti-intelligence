@@ -57,6 +57,8 @@ func TestFortiManagerListRoutesBatchReadsStaticTablesPerVDOM(t *testing.T) {
 			resource, _ := rawParam.(map[string]any)["url"].(string)
 			resources = append(resources, resource)
 			switch {
+			case resource == "/dvmdb/adom/test-adom-primary/device":
+				response = append(response, map[string]any{"url": resource, "data": []any{map[string]any{"name": "edge"}, map[string]any{"name": "denied"}}})
 			case strings.Contains(resource, "/denied/"):
 				response = append(response, map[string]any{"status": map[string]any{"code": -11, "message": "No permission for the resource"}, "url": resource})
 			case strings.HasSuffix(resource, "/router/static6"):
@@ -90,6 +92,7 @@ func TestFortiManagerListRoutesBatchReadsStaticTablesPerVDOM(t *testing.T) {
 		t.Fatalf("denied = %#v", denied)
 	}
 	want := []string{
+		"/dvmdb/adom/test-adom-primary/device",
 		"/pm/config/device/edge/vdom/root/router/static", "/pm/config/device/edge/vdom/root/router/policy", "/pm/config/device/edge/vdom/root/system/sdwan",
 		"/pm/config/device/edge/vdom/root/router/static6", "/pm/config/device/edge/vdom/root/router/policy6",
 		"/pm/config/device/edge/vdom/dmz/router/static", "/pm/config/device/edge/vdom/dmz/router/policy", "/pm/config/device/edge/vdom/dmz/system/sdwan",
@@ -126,10 +129,14 @@ func TestParsePolicyRoutesSDWANAndPackageStatus(t *testing.T) {
 			map[string]any{"seq-num": 1, "interface": []any{"wan1"}, "zone": []any{"underlay"}, "gateway": "203.0.113.1", "status": "enable"},
 			map[string]any{"seq-num": 2, "interface": "wan2", "gateway": "0.0.0.0"},
 		},
-		"service": []any{map[string]any{"id": 1, "name": "saas", "mode": "sla", "dst": []any{"saas-net"}, "priority-members": []any{"2", "1"}, "users": []any{"alice"}}},
+		"health-check": []any{map[string]any{"name": "quality", "server": []any{"192.0.2.9", "192.0.2.10"}}},
+		"service":      []any{map[string]any{"id": 1, "health-check": []any{"quality"}, "name": "saas", "mode": "sla", "dst": []any{"saas-net"}, "priority-members": []any{"2", "1"}, "users": []any{"alice"}}},
 	}}, "root")
 	if !enabled || len(config.Zones) != 2 || len(config.Members) != 2 || config.Members[0].Zone != "underlay" || config.Members[1].Zone != "virtual-wan-link" || config.Members[1].Gateway != "" {
 		t.Fatalf("sdwan = %#v enabled=%v", config, enabled)
+	}
+	if len(config.Probes) != 1 || len(config.Probes[0].Servers) != 2 || len(config.Rules[0].HealthChecks) != 1 || config.Rules[0].HealthChecks[0] != config.Probes[0].Name {
+		t.Fatalf("missing SD-WAN targets: %+v", config)
 	}
 	if rule := config.Rules[0]; rule.ID != 1 || rule.Mode != "sla" || rule.Dst[0] != "saas-net" || len(rule.PriorityMembers) != 2 || rule.PriorityMembers[0] != 2 || !rule.Identity {
 		t.Fatalf("rule = %#v", rule)
@@ -186,5 +193,24 @@ func TestPackageStatusBatchAndGlobalWebFilterPaths(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(resources, ","), "/pm/config/global/obj/webfilter/profile") {
 		t.Fatalf("resources = %v, want global profile path", resources)
+	}
+}
+
+func TestForwardingFamilyAndVIPConstraints(t *testing.T) {
+	cfg, ok := parseSDWAN(map[string]any{
+		"members": []any{map[string]any{"seq-num": 1, "interface": "wan", "gateway": "192.0.2.1", "gateway6": "2001:db8::1"}},
+		"service": []any{map[string]any{"id": 2, "addr-mode": "ipv6", "src": "wrong", "src6": "clients6", "dst6": "servers6"}},
+	}, "root")
+	if !ok || len(cfg.Members) != 1 || cfg.Members[0].Gateway6 != "2001:db8::1" || len(cfg.Rules) != 1 || cfg.Rules[0].Family != "ipv6" || strings.Join(cfg.Rules[0].Src, ",") != "clients6" || strings.Join(cfg.Rules[0].Dst, ",") != "servers6" {
+		t.Fatalf("lost IPv6 fields: %+v", cfg)
+	}
+	objs := parseAddresses([]any{map[string]any{"name": "web", "extip": "192.0.2.10", "extintf": []any{"wan"}, "protocol": "tcp", "portforward": "enable", "extport": 443, "mappedip": []any{"10.0.0.1"}, "dynamic_mapping": []any{map[string]any{"_scope": []any{map[string]any{"name": "edge", "vdom": "root"}}, "mappedip": "10.0.5.7"}}}})
+	v6 := parseAddresses([]any{map[string]any{"name": "web6", "extip6": "2001:db8:1::1", "mappedip6": []any{map[string]any{"range": "2001:db8:2::1"}, map[string]any{"range": "2001:db8:2::2"}}}})
+	if len(v6) != 1 || v6[0].StartIP != "2001:db8:1::1" || v6[0].MappedIP != "2001:db8:2::1 2001:db8:2::2" {
+		t.Errorf("lost VIP6 addresses: %+v", v6)
+	}
+	vip := objs[0].ForEvaluation()
+	if vip.Raw != nil || vip.VIPProtocol != "tcp" || vip.PortForward != "enable" || strings.Join(vip.ExternalInterfaces, ",") != "wan" || vip.MappedIP != "10.0.0.1" || len(vip.Mappings) != 1 || vip.Mappings[0].Value.MappedIP != "10.0.5.7" || vip.Mappings[0].Value.Raw != nil || vip.Mappings[0].Value.ExternalPort != "443" {
+		t.Fatalf("typed VIP: %+v", vip)
 	}
 }

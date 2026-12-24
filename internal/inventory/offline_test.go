@@ -32,7 +32,7 @@ func (m *offlineReadManager) ListInterfacesBatch(ctx context.Context, adom strin
 
 func TestOfflineDeviceReadFailureKeepsProfileFreshAndRetainsData(t *testing.T) {
 	manager := &offlineReadManager{
-		devices:     []fortinet.Device{{Name: "edge-up", ConnectionStatus: "up"}, {Name: "edge-down", ConnectionStatus: "up"}},
+		devices:     []fortinet.Device{{Name: "edge-up", ConnectionStatus: "up"}, {Name: "edge-down", Serial: "unit-down", ConnectionStatus: "up"}},
 		failDevices: map[string]error{},
 	}
 	store := NewStore(map[string]fortinet.Manager{"fmg": manager}, 0, 1)

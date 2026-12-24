@@ -43,10 +43,10 @@ var escapedPathOctet = regexp.MustCompile(`%[0-9a-fA-F]{2}`)
 func policyResourcePath(resource string) (string, error) {
 	parsed, err := url.Parse(strings.TrimSpace(resource))
 	if err != nil || parsed.IsAbs() || parsed.Host != "" || parsed.Path == "" {
-		return "", fmt.Errorf("invalid resource %q", resource)
+		return "", fmt.Errorf("invalid resource %q", diagnosticPath(resource))
 	}
 	if strings.Contains(parsed.Path, "..") || strings.IndexFunc(resource+parsed.Path, unicode.IsControl) >= 0 || escapedPathOctet.MatchString(parsed.Path) {
-		return "", fmt.Errorf("resource %q contains traversal, control characters or nested escapes", resource)
+		return "", fmt.Errorf("resource %q contains traversal, control characters or nested escapes", diagnosticPath(resource))
 	}
 	return path.Clean(parsed.Path), nil
 }

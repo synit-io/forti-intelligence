@@ -175,9 +175,9 @@ func TestParseURLRatingAcceptsFortiOSVariants(t *testing.T) {
 	}
 }
 
-// An answer without a category is quoted in the error, stops after that
+// An answer without a category is omitted from the error, stops after that
 // form, and the answered form is tried first next time.
-func TestRatingLookupQuotesAnswerWithoutCategory(t *testing.T) {
+func TestRatingLookupOmitsAnswerWithoutCategory(t *testing.T) {
 	var actions []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		request, parameter := decodeRPC(t, r)
@@ -195,8 +195,8 @@ func TestRatingLookupQuotesAnswerWithoutCategory(t *testing.T) {
 	}
 	_, err = client.LookupURLRating(context.Background(), "test-adom-primary", "fgt", "root", "jacob-tks.com")
 	info := DescribeError(err)
-	if err == nil || info.Kind != ErrorKindResponse || !strings.Contains(info.Message, `"verdict":"pending"`) || strings.Contains(info.Message, `"target":"fgt"`) || !strings.Contains(info.Hint, "check_web_filter") {
-		t.Fatalf("error = %v info = %#v, want the FortiOS answer quoted without the proxy envelope", err, info)
+	if err == nil || info.Kind != ErrorKindResponse || strings.Contains(info.Message, "pending") || strings.Contains(info.Message, `"target":"fgt"`) || !strings.Contains(info.Hint, "check_web_filter") {
+		t.Fatalf("error = %v info = %#v, want only the safe summary", err, info)
 	}
 	if len(actions) != 1 || actions[0] != "post" {
 		t.Fatalf("actions = %v, want only the answered POST", actions)

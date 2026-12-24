@@ -91,6 +91,160 @@ func recordMaps(result any) []map[string]any {
 	}
 }
 
+// MoreRecords checks pagination before unwrapping the record array. An
+// unrecognized flag cannot establish that the collection is complete.
+func MoreRecords(row map[string]any) bool {
+	for _, key := range []string{"has_more", "truncated", "limit_reached"} {
+		if raw, present := row[key]; present {
+			switch strings.ToLower(strings.TrimSpace(stringValueValue(raw))) {
+			case "false", "0", "no", "off", "disabled", "disable":
+			default:
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func validateUnpagedCollection(value any, path string) error {
+	for {
+		if items, ok := value.([]any); ok && len(items) == 1 {
+			value = items[0]
+		}
+		row, ok := value.(map[string]any)
+		if !ok {
+			return nil
+		}
+		if MoreRecords(row) {
+			return invalidResponse(path, "Incomplete collection. Check paging and scope")
+		}
+		nested := field(row, "data", "results", "payload", "items", "records")
+		if nested == nil {
+			return nil
+		}
+		if resource, ok := row["url"].(string); ok && resource != "" && normalizeRPCPath(resource) != path {
+			return invalidResponse(path, "Collection returned a different resource")
+		}
+		value = nested
+	}
+}
+
+// A status-only envelope is not a readable policy, object or route table.
+// Leave login, task progress and other non-table responses to their decoders.
+func validateTableData(result any, resource string) error {
+	if err := validateUnpagedCollection(result, resource); err != nil {
+		return err
+	}
+	invalid := invalidResponse(resource, "Expected records or an explicit empty table")
+	value := result
+	if items, ok := value.([]any); ok && len(items) == 1 {
+		value = items[0]
+	}
+	if envelope, ok := value.(map[string]any); ok {
+		if got, ok := envelope["url"].(string); ok && got != "" && got != resource {
+			return invalid
+		}
+		if _, status := envelope["status"].(map[string]any); status || envelope["url"] != nil {
+			value = field(envelope, "data", "payload", "results", "records", "items")
+		} else if data, exists := envelope["data"]; exists {
+			value = data
+		}
+	}
+	switch rows := value.(type) {
+	case []any:
+		for _, row := range rows {
+			if record, ok := row.(map[string]any); !ok || len(record) == 0 {
+				return invalid
+			}
+		}
+	case map[string]any:
+		if len(rows) == 0 && !strings.HasSuffix(resource, "/system/sdwan") {
+			return invalid
+		}
+	default:
+		return invalid
+	}
+	// A malformed row must not disappear during parsing and turn a policy
+	// table into a seemingly complete non-match.
+	switch {
+	case strings.Contains(resource, "/pkg/") && strings.Contains(resource, "/firewall/"):
+		seen := map[int]bool{}
+		for _, record := range recordMaps(result) {
+			id, err := strconv.Atoi(strings.TrimSpace(stringValueValue(field(record, "policyid", "policy_id", "id"))))
+			if err != nil || id <= 0 || seen[id] {
+				return invalidResponse(resource, "Missing, invalid or duplicate policy ID")
+			}
+			seen[id] = true
+		}
+	case strings.Contains(resource, "/obj/firewall/address"), strings.Contains(resource, "/obj/firewall/addrgrp"), strings.Contains(resource, "/obj/firewall/service/"):
+		for _, record := range recordMaps(result) {
+			if !namedRecord(record, []string{"name", "mkey"}) {
+				return invalidResponse(resource, "Missing or invalid object name")
+			}
+		}
+	}
+	return nil
+}
+
+// Inventory parsers skip unnamed records. Check the collection first so a
+// malformed page cannot silently remove part or all of the previous view.
+func validateNamedCollection(result any, resource string, names ...string) error {
+	if err := validateUnpagedCollection(result, resource); err != nil {
+		return err
+	}
+	invalid := func() error {
+		return invalidResponse(resource, "Expected an inventory collection with identifiable records")
+	}
+	if item, ok := result.([]any); ok && len(item) == 1 {
+		result = item[0]
+	}
+	if envelope, ok := result.(map[string]any); ok {
+		if got, ok := envelope["url"].(string); ok && got != "" && got != resource {
+			return invalidResponse(resource, "Inventory response names a different resource")
+		}
+	}
+	data := dataFromResult(result)
+	// The DVMDB object member table also accepts a list of device names.
+	members := strings.HasSuffix(resource, "/object member")
+	switch v := data.(type) {
+	case []any:
+		for _, item := range v {
+			if name, ok := item.(string); ok && members && strings.TrimSpace(name) != "" {
+				continue
+			}
+			row, ok := item.(map[string]any)
+			if !ok || !namedRecord(row, names) {
+				return invalid()
+			}
+		}
+	case map[string]any:
+		if namedRecord(v, names) {
+			return nil
+		}
+		// DVMDB also supports a collection keyed by object name.
+		if len(v) == 0 {
+			return invalid()
+		}
+		for key, item := range v {
+			row, ok := item.(map[string]any)
+			if !ok || strings.TrimSpace(key) == "" || key == "status" || key == "data" || key == "url" || key == "error" {
+				return invalid()
+			}
+			if _, exists := row["name"]; exists && !namedRecord(row, names) {
+				return invalid()
+			}
+		}
+	default:
+		return invalid()
+	}
+	return nil
+}
+
+func namedRecord(row map[string]any, names []string) bool {
+	name, ok := field(row, names...).(string)
+	return ok && strings.TrimSpace(name) != ""
+}
+
 func parseADOMs(result any) []ADOM {
 	records := recordMaps(result)
 	adoms := make([]ADOM, 0, len(records))
@@ -209,6 +363,9 @@ func parsePackageName(record map[string]any) string {
 }
 
 func parsePackageMembersResult(result any) []PackageMember {
+	if rows, ok := dataFromResult(result).([]any); ok {
+		return parsePackageMembers(rows)
+	}
 	records := recordMaps(result)
 	if len(records) > 0 {
 		values := make([]any, 0, len(records))
@@ -408,6 +565,18 @@ func parseInterfaceMask(value string, ip net.IP) net.IPMask {
 		return nil
 	}
 	return net.IPMask(maskIP)
+}
+
+// ConnectedNetworks also handles interfaces supplied by managers that
+// return address fields without precomputed networks.
+func (i Interface) ConnectedNetworks() []string {
+	if len(i.Networks) == 0 && i.Network == "" {
+		return interfaceNetworks(i.IP, i.Netmask, i.Addresses, i.IPv6)
+	}
+	if i.Network == "" || slices.Contains(i.Networks, i.Network) {
+		return i.Networks
+	}
+	return append(slices.Clone(i.Networks), i.Network)
 }
 
 func interfaceNetworks(ip, netmask string, secondary, ipv6 []string) []string {
@@ -676,6 +845,11 @@ func parseSDWAN(result any, vdom string) (SDWANConfig, bool) {
 		VDOM:   vdom,
 		Status: strings.ToLower(strings.TrimSpace(stringValueValue(field(record, "status")))),
 	}
+	for _, probe := range recordMaps(field(record, "health-check", "health_check")) {
+		if name := stringValueValue(field(probe, "name")); name != "" {
+			config.Probes = append(config.Probes, SDWANProbe{Name: name, Servers: stringSlice(field(probe, "server"))})
+		}
+	}
 	for _, zone := range recordMaps(field(record, "zone")) {
 		if name := stringValueValue(field(zone, "name")); name != "" {
 			config.Zones = append(config.Zones, name)
@@ -687,12 +861,16 @@ func parseSDWAN(result any, vdom string) (SDWANConfig, bool) {
 			Interface: firstStringValue(field(member, "interface")),
 			Zone:      firstStringValue(field(member, "zone")),
 			Gateway:   stringValueValue(field(member, "gateway")),
+			Gateway6:  stringValueValue(field(member, "gateway6")),
 			Status:    strings.ToLower(strings.TrimSpace(stringValueValue(field(member, "status")))),
 			Priority:  intValue(field(member, "priority")),
 			Cost:      intValue(field(member, "cost")),
 		}
 		if gateway := net.ParseIP(entry.Gateway); gateway != nil && gateway.IsUnspecified() {
 			entry.Gateway = ""
+		}
+		if gateway := net.ParseIP(entry.Gateway6); gateway != nil && gateway.IsUnspecified() {
+			entry.Gateway6 = ""
 		}
 		if entry.Zone == "" {
 			entry.Zone = "virtual-wan-link"
@@ -702,7 +880,16 @@ func parseSDWAN(result any, vdom string) (SDWANConfig, bool) {
 		}
 	}
 	for _, rule := range recordMaps(field(record, "service")) {
+		family := strings.ToLower(strings.TrimSpace(stringValueValue(field(rule, "addr-mode", "addr_mode"))))
+		if family == "" {
+			family = "ipv4"
+			if field(rule, "src6", "dst6") != nil && field(rule, "src", "dst") == nil {
+				family = "ipv6"
+			}
+		}
 		entry := SDWANRule{
+			HealthChecks:    stringSlice(field(rule, "health-check", "health_check")),
+			Family:          family,
 			ID:              intValue(field(rule, "id")),
 			Name:            stringValueValue(field(rule, "name")),
 			Mode:            strings.ToLower(strings.TrimSpace(stringValueValue(field(rule, "mode")))),
@@ -717,6 +904,11 @@ func parseSDWAN(result any, vdom string) (SDWANConfig, bool) {
 			EndPort:         intValue(field(rule, "end-port", "end_port")),
 			InternetService: boolValue(field(rule, "internet-service", "internet_service")),
 			PriorityZones:   stringSlice(field(rule, "priority-zone", "priority_zone")),
+		}
+		if family == "ipv6" {
+			entry.Src, entry.Dst = stringSlice(field(rule, "src6")), stringSlice(field(rule, "dst6"))
+			entry.SrcNegate = entry.SrcNegate || boolValue(field(rule, "src6-negate", "src6_negate"))
+			entry.DstNegate = entry.DstNegate || boolValue(field(rule, "dst6-negate", "dst6_negate"))
 		}
 		if len(stringSlice(field(rule, "users"))) > 0 || len(stringSlice(field(rule, "groups"))) > 0 {
 			entry.Identity = true
@@ -735,20 +927,43 @@ func parseSDWAN(result any, vdom string) (SDWANConfig, bool) {
 }
 
 func parsePackageStatus(result any, device, vdom string) (PackageStatus, bool) {
-	for _, record := range recordMaps(result) {
-		status := strings.ToLower(strings.TrimSpace(stringValueValue(field(record, "status", "pkg_status", "package_status"))))
-		if status == "" {
+	records := recordMaps(result)
+	var selected PackageStatus
+	for _, record := range records {
+		dev, devOK := statusLabel(record, "dev", "device", "name")
+		vd, vdOK := statusLabel(record, "vdom", "vd")
+		if !devOK || !vdOK || len(records) > 1 && (dev == "" || vd == "") {
+			return PackageStatus{}, false
+		}
+		if dev != "" && dev != device || vd != "" && vd != vdom {
 			continue
 		}
-		entry := PackageStatus{
-			Device:  firstNonEmptyString(stringValueValue(field(record, "dev", "device", "name")), device),
-			VDOM:    firstNonEmptyString(stringValueValue(field(record, "vdom")), vdom),
-			Package: stringValueValue(field(record, "pkg", "package", "pkgname")),
-			Status:  status,
+		pkg, pkgOK := statusLabel(record, "pkg", "package", "pkgname")
+		state, stateOK := statusLabel(record, "status", "pkg_status", "package_status")
+		if !pkgOK || !stateOK || state == "" || selected.Status != "" {
+			return PackageStatus{}, false
 		}
-		return entry, true
+		selected = PackageStatus{Device: device, VDOM: vdom, Package: pkg, Status: strings.ToLower(state)}
 	}
-	return PackageStatus{}, false
+	return selected, selected.Status != ""
+}
+
+// An RPC status object is transport metadata. Only unambiguous text labels
+// can identify a target and its stored installation state.
+func statusLabel(row map[string]any, keys ...string) (string, bool) {
+	var label string
+	for key, raw := range row {
+		if !slices.Contains(keys, strings.ToLower(key)) {
+			continue
+		}
+		value, ok := raw.(string)
+		value = strings.TrimSpace(value)
+		if !ok || value == "" || label != "" && value != label {
+			return "", false
+		}
+		label = value
+	}
+	return label, true
 }
 
 func firstNonEmptyString(values ...string) string {
@@ -786,6 +1001,65 @@ func routeDestination(value, family string) string {
 	return ""
 }
 
+// ReferenceValues reads individual references and selector IDs. A scalar
+// name may contain spaces. Never stringify a structured appliance field.
+func ReferenceValues(value any) ([]string, bool) {
+	var values []string
+	add := func(v any) bool {
+		if ref, ok := v.(map[string]any); ok {
+			v = field(ref, "name", "mkey", "member", "value", "id")
+		}
+		switch v.(type) {
+		case string, json.Number, int, int64, float64:
+			if name := strings.TrimSpace(stringValueValue(v)); name != "" {
+				values = append(values, name)
+				return true
+			}
+		}
+		return false
+	}
+	switch v := value.(type) {
+	case nil:
+		return nil, true
+	case []string:
+		for _, item := range v {
+			if !add(item) {
+				return nil, false
+			}
+		}
+	case []map[string]any:
+		for _, item := range v {
+			if !add(item) {
+				return nil, false
+			}
+		}
+	case []any:
+		for _, item := range v {
+			if !add(item) {
+				return nil, false
+			}
+		}
+	default:
+		if v == "" {
+			return nil, true
+		}
+		if !add(v) {
+			return nil, false
+		}
+	}
+	return values, true
+}
+
+func singleReference(value any) string {
+	if text, ok := value.(string); ok {
+		return strings.TrimSpace(text)
+	}
+	if names, ok := ReferenceValues(value); ok && len(names) == 1 {
+		return names[0]
+	}
+	return ""
+}
+
 func parsePolicies(result any) []FirewallPolicy {
 	records := recordMaps(result)
 	policies := make([]FirewallPolicy, 0, len(records))
@@ -795,7 +1069,20 @@ func parsePolicies(result any) []FirewallPolicy {
 		if id == 0 && sequence == 0 && stringValueValue(field(record, "name")) == "" {
 			continue
 		}
+		pools, _ := ReferenceValues(field(record, "poolname"))
+		pools6, _ := ReferenceValues(field(record, "poolname6"))
 		policies = append(policies, FirewallPolicy{
+			UUID:                        singleReference(field(record, "uuid")),
+			NAT:                         singleReference(field(record, "nat")),
+			IPPool:                      singleReference(field(record, "ippool")),
+			Pools:                       pools,
+			Pools6:                      pools6,
+			LogTraffic:                  singleReference(field(record, "logtraffic")),
+			LogTrafficStart:             singleReference(field(record, "logtraffic-start", "logtraffic_start")),
+			ApplicationList:             singleReference(field(record, "application-list", "application_list")),
+			IPSSensor:                   singleReference(field(record, "ips-sensor", "ips_sensor")),
+			DNSFilterProfile:            singleReference(field(record, "dnsfilter-profile", "dnsfilter_profile")),
+			AVProfile:                   singleReference(field(record, "av-profile", "av_profile")),
 			PolicyID:                    id,
 			Sequence:                    sequence,
 			Name:                        stringValueValue(field(record, "name")),
@@ -825,12 +1112,12 @@ func parsePolicies(result any) []FirewallPolicy {
 			ServiceNegate:     boolValue(field(record, "service-negate", "service_negate")),
 			Device:            stringValueValue(field(record, "device", "device_name")),
 			VDOM:              stringValueValue(field(record, "vdom")),
-			UTMStatus:         stringValueValue(field(record, "utm-status", "utm_status")),
-			ProfileType:       stringValueValue(field(record, "profile-type", "profile_type")),
-			ProfileGroup:      firstStringValue(field(record, "profile-group", "profile_group")),
-			WebFilterProfile:  firstStringValue(field(record, "webfilter-profile", "webfilter_profile")),
-			InspectionMode:    stringValueValue(field(record, "inspection-mode", "inspection_mode")),
-			SSLSSHProfile:     firstStringValue(field(record, "ssl-ssh-profile", "ssl_ssh_profile")),
+			UTMStatus:         singleReference(field(record, "utm-status", "utm_status")),
+			ProfileType:       singleReference(field(record, "profile-type", "profile_type")),
+			ProfileGroup:      singleReference(field(record, "profile-group", "profile_group")),
+			WebFilterProfile:  singleReference(field(record, "webfilter-profile", "webfilter_profile")),
+			InspectionMode:    singleReference(field(record, "inspection-mode", "inspection_mode")),
+			SSLSSHProfile:     singleReference(field(record, "ssl-ssh-profile", "ssl_ssh_profile")),
 			Scope:             parsePackageMembersResult(field(record, "_scope", "scope")),
 			Raw:               record,
 		})
@@ -858,7 +1145,7 @@ func parseAddresses(result any) []AddressObject {
 		}
 		startIP := stringValueValue(field(record, "start-ip", "start_ip"))
 		endIP := stringValueValue(field(record, "end-ip", "end_ip"))
-		externalIP := stringValueValue(field(record, "extip", "ext-ip", "external-ip", "external_ip"))
+		externalIP := stringValueValue(field(record, "extip", "ext-ip", "external-ip", "external_ip", "extip6"))
 		if startIP == "" && endIP == "" {
 			startIP, endIP = splitAddressRange(externalIP)
 		}
@@ -871,7 +1158,7 @@ func parseAddresses(result any) []AddressObject {
 			StartIP:      startIP,
 			EndIP:        endIP,
 			ExternalIP:   externalIP,
-			MappedIP:     stringValueValue(field(record, "mappedip", "mapped-ip", "mapped_ip", "mappedip6", "mapped-ip6", "mapped_ip6")),
+			MappedIP:     mappedAddresses(field(record, "mappedip", "mapped-ip", "mapped_ip", "mappedip6", "mapped-ip6", "mapped_ip6")),
 			ExternalPort: stringValueValue(field(record, "extport", "ext-port", "ext_port", "external-port", "external_port")),
 			MappedPort:   stringValueValue(field(record, "mappedport", "mapped-port", "mapped_port")),
 			FQDN:         stringValueValue(field(record, "fqdn")),
@@ -884,12 +1171,89 @@ func parseAddresses(result any) []AddressObject {
 		if boolValue(field(record, "exclude")) {
 			object.ExcludeMembers = stringSlice(field(record, "exclude-member", "exclude_member"))
 		}
-		if mappings, ok := field(record, "dynamic_mapping", "dynamic-mapping").([]any); ok {
-			object.DynamicMappings = len(mappings)
-		}
-		objects = append(objects, object)
+		objects = append(objects, object.withAddressConstraints())
 	}
 	return objects
+}
+
+// A VIP may contain several mapped address ranges. Keep all of them so
+// a multi-target mapping cannot be mistaken for a single literal address.
+func mappedAddresses(value any) string {
+	if rows, ok := value.([]any); ok {
+		var values []string
+		for _, row := range rows {
+			if item, ok := row.(map[string]any); ok && item["range"] != nil {
+				row = item["range"]
+			}
+			parts := stringSlice(row)
+			if len(parts) == 0 {
+				return ""
+			}
+			values = append(values, parts...)
+		}
+		return strings.Join(values, " ")
+	}
+	return strings.Join(stringSlice(value), " ")
+}
+
+// ForEvaluation normalizes alternate Manager results before dropping Raw.
+func (o AddressObject) ForEvaluation() AddressObject {
+	if o.Raw != nil && o.Mappings == nil {
+		o = o.withAddressConstraints()
+	}
+	o.Raw = nil
+	return o
+}
+
+func (o AddressObject) withAddressConstraints() AddressObject {
+	row := o.Raw
+	if value := field(row, "protocol"); value != nil {
+		o.VIPProtocol = strings.ToLower(stringValueValue(value))
+	}
+	if value := field(row, "portforward", "port-forward"); value != nil {
+		o.PortForward = strings.ToLower(stringValueValue(value))
+	}
+	if value := field(row, "extintf", "ext-intf"); value != nil {
+		o.ExternalInterfaces = stringSlice(value)
+	}
+	if value := field(row, "srcintf-filter", "srcintf_filter"); value != nil {
+		o.SourceInterfaces = stringSlice(value)
+	}
+	raw := field(row, "dynamic_mapping", "dynamic-mapping")
+	if raw == nil {
+		return o
+	}
+	mappings, ok := raw.([]any)
+	if !ok {
+		o.DynamicMappings = 1
+		return o
+	}
+	o.DynamicMappings = len(mappings)
+	for _, item := range mappings {
+		override, ok := item.(map[string]any)
+		if !ok || field(override, "dynamic_mapping", "dynamic-mapping") != nil {
+			continue
+		}
+		scope := parsePackageMembersResult(field(override, "_scope", "scope"))
+		if len(scope) == 0 {
+			continue
+		}
+		merged := maps.Clone(row)
+		for key := range merged {
+			if strings.EqualFold(key, "dynamic_mapping") || strings.EqualFold(key, "dynamic-mapping") {
+				delete(merged, key)
+			}
+		}
+		maps.Copy(merged, override)
+		merged["name"] = o.Name
+		values := parseAddresses([]any{merged})
+		if len(values) != 1 {
+			continue
+		}
+		values[0].Raw = nil
+		o.Mappings = append(o.Mappings, AddressMapping{Scope: scope, Value: values[0]})
+	}
+	return o
 }
 
 func splitAddressRange(value string) (string, string) {
@@ -1031,7 +1395,7 @@ func ParseJSONInt(number json.Number) (int, bool) {
 		return value, true
 	}
 	if strings.ContainsAny(number.String(), ".eE") {
-		if value, err := number.Float64(); err == nil {
+		if value, err := number.Float64(); err == nil && value == float64(int(value)) {
 			return int(value), true
 		}
 	}
