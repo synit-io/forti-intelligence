@@ -1,17 +1,42 @@
-# Try a firewall investigation locally
+# Investigate a blocked HTTPS connection without hardware
 
-The demo runs the Forti Intelligence MCP server over stdio with a single in-memory FortiManager. It reads no deployment configuration, needs no appliance credentials and opens no network listener.
+Run eight read-only MCP tools against an in-memory FortiManager, two FortiGates and a FortiAnalyzer. All device responses, sessions, lookups and traffic logs are synthetic. The server uses stdio, reads no deployment configuration and opens no network listener.
 
-Use Go 1.27.5. If you are already in the root of a v4.1.0 checkout, skip the first two commands.
+From the root of this checkout, use Go 1.27.5 to run the investigation without a model or appliance credentials.
 
 ```sh
-git clone --branch v4.1.0 https://github.com/synit-io/forti-intelligence.git
-cd forti-intelligence
-go build -o ./bin/forti-demo ./examples/demo
 go test -v -count=1 ./examples/demo -run '^TestDemo$'
 ```
 
-The test runs the investigation without a model. To ask your own questions, add this entry to your client's MCP configuration, replace the path with the absolute binary path and reconnect. The client starts and stops the demo. Use a separate session with only this server enabled.
+## Try the conversation
+
+[Connect your MCP client](#connect-your-mcp-client) and ask the questions below. The answers illustrate what the tools establish. Your assistant’s wording may vary.
+
+> **Why can’t `10.1.0.10` reach `10.30.0.20` over HTTPS?**
+>
+> Branch policy 44 accepted the connection. The core firewall blocked it under policy 9. Both firewalls logged the attempt.
+
+> **But the core already has an allow rule for my client. Why didn’t it match?**
+>
+> Policy 8 expects `10.1.0.10`. The branch replaced that source address with its outgoing interface address, `172.16.0.1`, using source NAT (network address translation). The branch session and the core denial both show `172.16.0.1:45000`.
+
+> **Could we just allow `172.16.0.1`?**
+>
+> That could give another client access. I found `10.1.0.11` using the same address on port `45001`. The sample may omit other clients.
+
+> **Would it work if the branch kept my original address?**
+>
+> The core would select policy 8. Its configured and simulated installed routes back to your client both point to the branch. A successful HTTPS request would still need a separate test. No settings have changed.
+
+## Connect your MCP client
+
+Build the demo binary from the same checkout. For a reproducible 5.0.0 walkthrough, use the `v5.0.0` tag once published.
+
+```sh
+go build -o ./bin/forti-demo ./examples/demo
+```
+
+Add this entry to your client’s MCP configuration, replace the path with the absolute binary path and reconnect. Use a separate session with only this server enabled. The client starts and stops the demo.
 
 ```json
 {
@@ -23,44 +48,58 @@ The test runs the investigation without a model. To ask your own questions, add 
 }
 ```
 
-Start with this prompt.
+## The synthetic network
 
-> Use the synthetic demo to investigate why 10.0.0.42 can’t reach 203.0.113.50. Call `investigate_traffic` with source_ip 10.0.0.42, destination_ip 203.0.113.50, protocol tcp, destination_port 443 and detail compact. Then use `inventory_status` to check the package assignment. Explain what remains unverified.
+![Client 10.1.0.10 connects over HTTPS. Branch policy 44 changes the source to 172.16.0.1. Core policy 9 denies the request before the server.](../../docs/traffic-flow.svg)
 
-The demo exposes only `inventory_status` and `investigate_traffic`. Use the exact flow arguments shown below. You may omit `detail`, request `full` or add `source_port` 54321. Other flows and extra investigation options are rejected before lookup. The live lookup error is intentional. No FortiGate or FortiAnalyzer is connected.
+The diagram follows client A. Client B (`10.1.0.11`) shares the translated address on port `45001`. An exception based on the address alone could include both clients.
+
+The branch routes `10.30.0.0/24` through `172.16.0.2`. The core routes `10.1.0.0/24` through `172.16.0.1`. Each firewall evaluates its own package from top to bottom.
+
+| Package | Policy | Source | Destination | Service | Action |
+| --- | --- | --- | --- | --- | --- |
+| `branch-policy` | 44 · Application access | `branch-clients` | `app-server` | HTTPS | Allow with outgoing interface NAT |
+| `branch-policy` | 45 · Default deny | All | All | All | Deny |
+| `core-policy` | 8 · Approved client | `client-a` | `app-server` | HTTPS | Allow |
+| `core-policy` | 9 · Protect application | All | `app-server` | All | Deny |
 
 ## Recorded investigation
 
-On 2026-12-21, Codex (GPT-6) answered these scripted questions using a local JSON-RPC client (`codex-stdio` version 1) over stdio against the `dev` demo. The assistant issued the calls through a temporary client in the coding session. This verifies the synthetic exchange only. Timestamps and assistant wording will vary.
+A local JSON-RPC client (`demo-replay` version 1) exercised the compiled demo over stdio on 2026-12-24. The following calls reproduce the evidence. Both log searches share one server-generated window. The demo replays four events just before the last whole minute in that window, so event times change between runs.
 
-> **Why can’t `10.0.0.42` reach `203.0.113.50` over TCP/443?**
->
-> Policy 1 in package `pkg` is the likely cause. On `fgt/root`, the configured route goes from `lan` to `wan`, and the first matching policy denies the flow. The demo has no live lookup or traffic logs, so I can’t confirm a packet was blocked. The return path was not checked.
-
-<details>
-<summary>First call · investigate_traffic</summary>
+**1. Discover the source port.** Call `get_firewall_sessions` with the client and server.
 
 ```json
-{"source_ip":"10.0.0.42","destination_ip":"203.0.113.50","protocol":"tcp","destination_port":443,"detail":"compact"}
+{"device":"Branch-FW","source_ip":"10.1.0.10","destination_ip":"10.30.0.20","destination_port":443,"protocol":"tcp"}
 ```
 
-In `hops[0].policy.decisions[0]`, the server returned `policy_id` 1, `action` `deny` and `confidence` `likely`. The match came from configured policy. Coverage reported logs as `not requested` and the return path as `not checked`.
+The single matching session supplies `sport` 54321. Search again without `source_ip` and with `policy_id` 44 to compare the two clients.
 
-</details>
+| Original source | Source after NAT | Destination |
+| --- | --- | --- |
+| `10.1.0.10:54321` | `172.16.0.1:45000` | `10.30.0.20:443` |
+| `10.1.0.11:54322` | `172.16.0.1:45001` | `10.30.0.20:443` |
 
-> **Which inventory supports that answer, and how could I confirm the block?**
->
-> The `fmg` inventory snapshot at `2026-12-21T11:02:20.468417+01:00` shows `pkg` assigned to `fgt/root` in `test-adom-primary`. Assignment alone doesn’t prove installation. For a real incident, check the installed policy and look for a matching deny log on that device at the time of the attempt.
-
-<details>
-<summary>Second call · inventory_status</summary>
+**2. Trace the attempt.** Pass the discovered port to `investigate_traffic`.
 
 ```json
-{}
+{"source_ip":"10.1.0.10","source_port":54321,"destination_ip":"10.30.0.20","destination_port":443,"protocol":"tcp","trace_nat":true,"per_hop_logs":true,"detail":"compact"}
 ```
 
-The snapshot's `generated_at` matched the investigation's inventory timestamp. The device's `package_targets` included package `pkg` for VDOM `root`.
+- `hops[0].route.translation` shows the change to `172.16.0.1:45000`. Check `reported_fields` for the source address and port and `assumed_unchanged` for fields the session omitted. The branch’s configured match is tentative because it relies on configured routing. The simulated device lookup agrees with policy 44. The branch accept log records the translation at `2026-12-24T10:07:56Z`.
+- `hops[1].logs.records` shows the same translated source, server and TCP port under policy 9 at `2026-12-24T10:07:57Z`. The core’s session sample is empty. Its deny log establishes the block. The configured route reaches the server network, but the firewall blocked this attempt before forwarding it.
+- Repeat with `trace_nat` and `per_hop_logs` omitted. The core now evaluates the original address against policy 8 and warns that upstream NAT is unresolved. This is a prediction.
 
-</details>
+**3. Inspect the rules.** Use `list_firewall_policies` with `{"adom":"test-adom-primary","include_raw":true}`. Policy 44 has `nat` enabled and `ippool` disabled. Use `inventory_status` with `{"include_interfaces":true}` to check the branch’s `transit` address. Use `list_policy_objects` with `{"device":"Core-FW","object_type":"firewall/address"}` to see that `client-a` is `10.1.0.10/32`.
 
-[Prepare a handoff](../../docs/handoff.md)
+**4. Check the alternative.** Call `lookup_firewall_policy` twice, changing only `source_ip` from `10.1.0.10` to `172.16.0.1`. The first lookup selects policy 8 and the second selects policy 9.
+
+```json
+{"device":"Core-FW","source_interface":"transit","source_ip":"10.1.0.10","destination_ip":"10.30.0.20","destination_port":443,"protocol":"tcp"}
+```
+
+Check `resolve_route` with `{"device":"Core-FW","vdom":"root","ip":"10.1.0.10","live":true}`. The result reports `comparison.status` as `match`. Use `get_package_install_status` with `{"device":"Core-FW"}` to see the manager’s stored `installed` status. Neither check proves that a reply arrived or that the application works.
+
+The demo limits calls to these synthetic devices and flows. It rejects hostnames, URLs, custom log windows and unsupported options before dispatch. Consult the advertised input schemas for exact arguments. For a real deployment, see the [full tool catalog](../../docs/tools/README.md) and [investigation guide](../../docs/use-cases.md).
+
+[Prepare an incident handoff](../../docs/handoff.md)
