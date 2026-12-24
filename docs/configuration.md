@@ -360,7 +360,7 @@ Tool results can contain network inventory, user identities, and traffic logs. G
 
 ## Container release checks
 
-The [container workflow](../.github/workflows/publish.yml) uses the event commit for a release tag push. A manual run checks out the selected tag once and records its commit. Both [CI jobs](../.github/workflows/ci.yml) and the publishing job check out that same commit, even if the tag moves later.
+The [container workflow](../.github/workflows/publish.yml) uses the event commit for a release tag push. A manual run checks out the selected tag once and records its commit. Both [CI jobs](../.github/workflows/ci.yml) and the publishing job check out that same commit, even if the tag moves later. The resolver generates the image tags from the release version and sets the `org.opencontainers.image.revision` label to the resolved commit. This works with a detached checkout and when the workflow runs from a newer branch.
 
 **Registry access**
 
@@ -370,7 +370,8 @@ The [container workflow](../.github/workflows/publish.yml) uses the event commit
 **Verification and publication**
 
 - Pull requests and ordinary branch builds explicitly use the pinned Distroless base without registry secrets. Pushes to `synit-io/forti-intelligence` on `main` and verification of new release tags use DHI. A release must pass the DHI identity check before publication.
-- To verify without publishing, run **Publish container** from the branch containing this workflow, select an existing tag including its `v` prefix and leave `publish_image` unchecked. Confirm the resolved commit. Verification of a DHI tag still signs in for the base pull. Historical tags such as `v4.1.0` can be verified on their original base. This workflow blocks publication of those older builds.
+- To verify without publishing, run **Publish container** from the branch containing this workflow, select an existing tag including its `v` prefix and leave `publish_image` unchecked. Confirm the resolved commit, image version, full version tag and revision label in the **resolve** job. Verification of a DHI tag still signs in for the base pull. Historical tags such as `v4.1.0` can be verified on their original base. This workflow blocks publication of those older builds.
 - Pushing a release tag publishes automatically after verification. Deleting a tag skips the release jobs. A manual run requires `publish_image` to publish and resolves the tag again. Buildx uses the hardened runtime for both `linux/amd64` and `linux/arm64` and pushes to the existing Docker Hub repository.
+- To recover from a workflow failure after tagging, start a new manual run from the branch with the fix and select the original tag. Keep the Git tag in place. Verify the commit and check which Docker Hub tags will move before enabling `publish_image`. A stable release also updates its major.minor tag and `latest`.
 
 CI runs the race suite, vet, the [catalog and result fixtures](mcp-evaluation.md) and the [Prometheus rule tests](../examples/monitoring/README.md). On the runner architecture it checks the runtime UID and `--version`, then starts the HTTP server with a read-only filesystem, no Linux capabilities, no privilege escalation and external networking disabled. A synthetic FortiAnalyzer profile loads the image's certificate bundle and `Europe/Berlin` time zone. The authenticated `--healthcheck=auto` probe must reach `/ready`. This check covers startup on one architecture and makes no live appliance requests.

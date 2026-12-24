@@ -85,6 +85,43 @@ func TestReleaseUsesVerifiedCommit(t *testing.T) {
 	}
 }
 
+// The checkout is detached on tag pushes. On manual runs the workflow SHA
+// can also differ from the selected release SHA.
+func TestReleaseMetadataUsesResolvedCommit(t *testing.T) {
+	jobs := readWorkflow(t, "publish").Jobs
+	resolve := jobs["resolve"]
+	var meta, build workflowStep
+	for _, step := range resolve.Steps {
+		if strings.HasPrefix(step.Uses, "docker/metadata-action@") {
+			meta = step
+		}
+	}
+	for _, step := range jobs["publish"].Steps {
+		if strings.HasPrefix(step.Uses, "docker/build-push-action@") {
+			build = step
+		}
+	}
+	if meta.Uses == "" || meta.If != "" || meta.With["context"] != "workflow" {
+		t.Fatal("generate image metadata on verification runs without inferring a ref from detached HEAD")
+	}
+	for _, pattern := range []string{"{{version}}", "{{major}}.{{minor}}"} {
+		if !slices.Contains(strings.Split(meta.With["tags"], "\n"), "type=semver,pattern="+pattern+",value=v${{ steps.release.outputs.version }}") {
+			t.Errorf("missing resolved release version for tag pattern %s", pattern)
+		}
+	}
+	if !strings.Contains(meta.With["labels"], "org.opencontainers.image.revision=${{ steps.release.outputs.sha }}") {
+		t.Error("manual releases must label the image with the selected tag's commit")
+	}
+	for _, field := range []string{"tags", "labels"} {
+		if resolve.Outputs[field] != "${{ steps.meta.outputs."+field+" }}" || build.With[field] != "${{ needs.resolve.outputs."+field+" }}" {
+			t.Errorf("publish must reuse the checked image %s", field)
+		}
+	}
+	if !strings.Contains(build.With["build-args"], "VERSION=${{ needs.resolve.outputs.version }}") {
+		t.Error("binary must use the verified version")
+	}
+}
+
 // Pull requests build Distroless, so also check the release base before merge.
 func TestDockerfileDefaultsToPinnedDHI(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("..", "..", "Dockerfile"))
