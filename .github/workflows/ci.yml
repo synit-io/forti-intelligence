@@ -9,6 +9,22 @@ on:
         description: Git ref to verify before publishing
         required: false
         type: string
+      version:
+        description: Expected container version
+        type: string
+        default: dev
+      hardened:
+        description: Verify the release on Docker Hardened Images
+        type: boolean
+        default: false
+    secrets:
+      DOCKERHUB_USERNAME:
+        required: true
+      DOCKERHUB_TOKEN:
+        required: true
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -17,16 +33,83 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.ref }}
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
       - run: go test -race ./...
       - run: go vet ./...
+      - name: Exercise catalog and result fixtures
+        run: scripts/evaluate-mcp.sh "$RUNNER_TEMP/forti-evaluation"
+      - name: Test Prometheus alert rules
+        run: |
+          docker run --rm --network none --entrypoint /bin/promtool \
+            -v "$PWD/examples/monitoring:/rules:ro" -w /rules \
+            prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996 \
+            test rules test.yml
 
   image:
     runs-on: ubuntu-latest
+    env:
+      # Only releases and the upstream default branch may use the registry login.
+      RUNTIME: >-
+        ${{ (inputs.hardened ||
+             (github.event_name == 'push' && github.repository == 'synit-io/forti-intelligence' &&
+              github.ref == 'refs/heads/main')) && 'hardened' || 'distroless' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.ref }}
-      - run: docker build -t forti-intelligence:ci .
+          persist-credentials: false
+      - name: Log in to Docker Hardened Images
+        if: env.RUNTIME == 'hardened'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: dhi.io
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Build and smoke-test the container
+        env:
+          VERSION: ${{ inputs.version || 'dev' }}
+        run: |
+          set -euo pipefail
+          image=$(docker build --quiet --build-arg "VERSION=$VERSION" --build-arg "RUNTIME=$RUNTIME" .)
+          if [[ "$RUNTIME" == hardened ]]; then
+            base=$(docker image inspect --format '{{ index .Config.Labels "com.docker.dhi.name" }}' "$image")
+            if [[ "$base" != dhi/static ]]; then
+              echo "::error::The image is missing the expected dhi/static base label."
+              exit 1
+            fi
+          fi
+          test "$(docker image inspect --format '{{.Config.User}}' "$image" | cut -d: -f1)" = 65532
+          image_version=$(docker run --rm --network none "$image" --version)
+          test "$image_version" = "Forti Intelligence MCP Server version $VERSION"
+          cfg=$(mktemp "$RUNNER_TEMP/forti-smoke.XXXXXX")
+          container=
+          trap '
+            rm -f "$cfg"
+            if [[ -n "$container" ]]; then docker rm -f "$container" >/dev/null; fi
+          ' EXIT
+          cat > "$cfg" <<'YAML'
+          server:
+            listen_address: "0.0.0.0:8080"
+            http_bearer_token: synthetic
+          profiles:
+            - name: test-analyzer
+              product: fortianalyzer
+              url: https://analyzer.invalid
+              api_key: synthetic
+              timezone: Europe/Berlin
+              ca_file: /etc/ssl/certs/ca-certificates.crt
+          YAML
+          chmod 644 "$cfg"
+          container=$(docker run -d --read-only --network none --cap-drop ALL --security-opt no-new-privileges -v "$cfg:/etc/forti-intelligence/config.yaml:ro" "$image")
+          for attempt in {1..15}; do
+            if docker exec "$container" /forti-intelligence --healthcheck=auto; then
+              echo "$image_version is ready (attempt $attempt)"
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs "$container"
+          exit 1

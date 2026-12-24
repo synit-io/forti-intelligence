@@ -7,9 +7,14 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing release tag to publish (e.g. v0.1.0)
+        description: Existing release tag to verify (e.g. v0.1.0)
         required: true
         type: string
+      publish_image:
+        description: Publish to Docker Hub after verification
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -19,18 +24,60 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  resolve:
+    if: github.event_name != 'push' || !github.event.deleted
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.release.outputs.sha }}
+      version: ${{ steps.release.outputs.version }}
+      hardened: ${{ steps.release.outputs.hardened }}
+    steps:
+      - name: Validate release tag
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event_name == 'push' && github.sha || format('refs/tags/{0}', inputs.tag) }}
+          persist-credentials: false
+      - name: Record release commit and version
+        id: release
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          PUBLISH: ${{ github.event_name == 'push' || inputs.publish_image }}
+        run: |
+          sha=$(git rev-parse --verify 'HEAD^{commit}')
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "Verifying $TAG at $sha"
+          # Keep verification available for historical tags with a Distroless Dockerfile.
+          if grep -q '^FROM dhi[.]io/static:' Dockerfile; then
+            echo 'hardened=true' >> "$GITHUB_OUTPUT"
+          elif [[ "$PUBLISH" == true ]]; then
+            echo "::error::This revision predates the hardened runtime and can only be verified."
+            exit 1
+          fi
+
   verify:
+    needs: resolve
     uses: ./.github/workflows/ci.yml
     with:
-      ref: refs/tags/${{ inputs.tag || github.ref_name }}
+      ref: ${{ needs.resolve.outputs.sha }}
+      version: ${{ needs.resolve.outputs.version }}
+      hardened: ${{ needs.resolve.outputs.hardened == 'true' }}
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
 
   publish:
-    needs: verify
+    if: github.event_name == 'push' || inputs.publish_image
+    needs: [resolve, verify]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          ref: ${{ needs.resolve.outputs.sha }}
           persist-credentials: false
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
@@ -47,7 +94,14 @@ jobs:
         env:
           IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
           IMAGE_VERSION: ${{ steps.meta.outputs.version }}
-        run: test -n "$IMAGE_TAGS" && test -n "$IMAGE_VERSION"
+          VERIFIED_VERSION: ${{ needs.resolve.outputs.version }}
+        run: test -n "$IMAGE_TAGS" && test "$IMAGE_VERSION" = "$VERIFIED_VERSION"
+      - name: Log in to Docker Hardened Images
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: dhi.io
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Log in to Docker Hub
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
@@ -59,7 +113,9 @@ jobs:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
-          build-args: VERSION=${{ steps.meta.outputs.version }}
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            RUNTIME=hardened
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=publish-container

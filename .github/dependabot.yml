@@ -1,5 +1,12 @@
 version: 2
 
+registries:
+  dhi:
+    type: docker-registry
+    url: https://dhi.io
+    username: ${{secrets.DHI_USERNAME}}
+    password: ${{secrets.DHI_READ_TOKEN}}
+
 # Stable pins keep Dependabot on stable releases; do not introduce prerelease pins.
 updates:
   - package-ecosystem: gomod
@@ -12,6 +19,8 @@ updates:
 
   - package-ecosystem: docker
     directory: /
+    registries:
+      - dhi
     schedule:
       interval: daily
     open-pull-requests-limit: 10
