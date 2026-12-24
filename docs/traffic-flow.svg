@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1152" height="384" viewBox="0 0 1152 384" role="img" aria-labelledby="title description">
+  <title id="title">Why the HTTPS request stopped at the core</title>
+  <desc id="description">The client at 10.1.0.10 started an HTTPS request. Branch rule 44 allowed it and changed its source address to 172.16.0.1. Core rule 9 denied it. Delivery to 10.30.0.20 is unverified.</desc>
+  <defs>
+    <pattern id="stars" width="186" height="105" patternUnits="userSpaceOnUse">
+      <path fill="#638ab2" d="M25 25h4v4h-4zM94 69h3v3h-3zM145 36h3v3h-3zM44 94h2v2h-2z"/>
+      <path fill="#b9daef" d="M172 82h3v3h-3zM83 11h2v2h-2z"/>
+    </pattern>
+    <g id="tree"><path fill="#152b43" d="M0 0h8v12h8v12h8v12h-8v8h8v8h8v12H12v12H-4V64h-20V52h8v-8h8v-8h-8V24h8V12h8z"/><path fill="#376077" d="M0 0h8v12H0v12h-8v12h-8V24h8V12h8zM-8 40h8v8h-8v8h-12v-8h12z"/></g>
+    <g id="island">
+      <path fill="#101d32" d="M-112 0h224v20H88v12H64v8H44v12H24v-8H-8v16h-24V44h-32V32h-24V20h-24z"/>
+      <path fill="#46627b" d="M-104 4h208v12H80v12H60V16H44v20H16V24H0v8h-32v12h-12V28h-28V16h-32z"/>
+      <path fill="#738da4" d="M-100 8h32v8h-32zM-44 12h16v12h-16zM12 12h20v12H12zM64 12h12v8H64z"/>
+      <path fill="#408878" d="M-112 0h224v12H76v4H60v-4h-96v4h-20v-4h-56z"/>
+      <path fill="#a3e6ab" d="M-112 0h224v5h-224zM-96 4h16v5h-16zM52 4h24v4H52z"/>
+    </g>
+    <g id="fort">
+      <path fill="#101d32" d="M-4 0h8v60h-8zM0 0h44v8h12v32H16v-8H0z"/>
+      <path fill="currentColor" d="M4 5h36v8h10v20H20v-8H4z"/>
+      <path fill="#fff" opacity=".55" d="M4 5h32v5H4z"/>
+      <path fill="#101d32" d="M-68 48h32v16h20V48h32v16h20V48h32v48H56v60h8v12H-64v-12h8V96h-12z"/>
+      <path fill="#65839f" d="M-48 84h96v72h-96zM-60 56h16v16h36V56H8v16h36V56h16v32H-60z"/>
+      <path fill="#b0d7e9" d="M-60 56h16v16h36V56H8v16h36V56h16v24H-60zM-48 96h96v16h-96zM-48 120h16v32h-16zM32 120h16v32H32z"/>
+      <path fill="#e1f4fe" d="M-60 56h16v6h-16zM-8 56H8v6H-8zM44 56h16v6H44zM-48 96h20v16h-20zM-48 120h8v28h-8z"/>
+      <path fill="#182639" d="M-24 112h48v48h-48zM-16 104h32v12h-32zM-40 76h8v8h-8zM32 76h8v8h-8z"/>
+      <path fill="currentColor" d="M-16 120h32v32h-32z"/>
+    </g>
+    <g id="packet"><path fill="#0b2936" d="M-18-14h36v28h-36z"/><path fill="#d2ffce" d="M-14-10h28v20h-28z"/><path fill="#42a081" d="M-14-10h6v5h-6zM-8-5h5v5h-5zM-3 0h6v5h-6zM3-5h5v5H3zM8-10h6v5H8z"/></g>
+    <g id="rack"><path fill="#101d32" d="M0 0h116v40H0z"/><path fill="#6c8caa" d="M6 4h104v30H6z"/><path fill="#a6c1d9" d="M6 4h104v6H6z"/><path fill="#20354b" d="M14 16h48v10H14zM78 16h8v10h-8zM92 16h8v10h-8z"/></g>
+  </defs>
+  <g shape-rendering="crispEdges">
+    <path fill="#172438" d="M12 0h1128v8h12v368h-12v8H12v-8H0V8h12z"/>
+    <path fill="#253b5a" d="M8 16h1136v218H8z"/>
+    <path fill="url(#stars)" d="M8 16h1136v218H8z"/>
+    <path fill="#304e6c" d="M8 148h40v-20h36v24h64v16h76v14h60v-32h36v-14h40v-24h44v32h28v20h76v28h60v-20h44v-18h40v-32h88v32h44v18h44v16h56v-32h36v-16h52v-24h40v24h68v24h64v76H8z"/>
+    <path fill="#426680" d="M8 208h44v-16h44v-8h56v20h64v12h80v-16h64v-8h56v-24h56v24h56v16h72v-12h72v-16h60v20h40v8h92v-16h60v12h64v-24h68v24h48v-16h40v52H8z"/>
+    <path fill="#ffd67a" d="M1046 28h20v8h8v8h8v24h-8v8h-8v8h-24v-8h-8v-8h-8V48h8v12h8v8h16v-8h8V44h-8v-8h-12z"/>
+    <use xlink:href="#tree" transform="translate(48 169)"/><use xlink:href="#tree" transform="translate(230 183) scale(.8)"/>
+    <use xlink:href="#tree" transform="translate(343 177) scale(.9)"/><use xlink:href="#tree" transform="translate(500 190) scale(.7)"/>
+    <use xlink:href="#tree" transform="translate(798 173) scale(.95)"/><use xlink:href="#tree" transform="translate(1088 175) scale(.95)"/>
+    <path fill="#16293f" d="M8 228h1136v50H8z"/>
+    <path stroke="#a9f4b4" stroke-width="8" d="M190 156H370M492 156H660"/>
+    <path stroke="#afc2d7" stroke-width="6" stroke-dasharray="14 12" d="M780 156H950"/>
+    <path fill="#a9f4b4" d="M334 140h8v8h8v16h-8v8h-8zM622 140h8v8h8v16h-8v8h-8z"/>
+    <use xlink:href="#packet" x="274" y="156"/><use xlink:href="#packet" x="567" y="156"/>
+    <use xlink:href="#island" x="144" y="232"/><use xlink:href="#island" x="432" y="232"/>
+    <use xlink:href="#island" x="720" y="232"/><use xlink:href="#island" x="1008" y="232"/>
+    <path fill="#101d32" d="M78 104h132v96h-44v16h28v16H94v-16h28v-16H78z"/>
+    <path fill="#a2c6de" d="M86 112h116v80H86zM130 200h28v16h-28zM102 220h84v6h-84z"/>
+    <path fill="#183d4f" d="M94 120h100v60H94z"/>
+    <path fill="#9cedba" d="M108 132h8v8h8v8h8v8h-8v8h-8v8h-8v-10h8v-8h4v-4h-4v-8h-8zM140 160h32v8h-32zM186 184h8v4h-8z"/>
+    <use xlink:href="#fort" x="432" y="64" color="#a7ef89"/>
+    <path fill="#163a3c" d="M420 196h6v6h6v-6h6v-6h6v10h-6v6h-6v6h-6v-6h-6z"/>
+    <use xlink:href="#fort" x="720" y="64" color="#ff8678"/>
+    <path fill="#722f44" d="M708 188h8v8h8v-8h8v8h-8v8h8v8h-8v-8h-8v8h-8v-8h8v-8h-8z"/>
+    <g opacity=".87"><use xlink:href="#rack" x="950" y="112"/><use xlink:href="#rack" x="950" y="152"/><use xlink:href="#rack" x="950" y="192"/></g>
+    <path fill="#ff8678" d="M792 132h8v48h-8zM804 132h8v48h-8z"/>
+  </g>
+  <g text-anchor="middle" font-family="Menlo,Consolas,monospace" font-size="21" font-weight="bold">
+    <g fill="#c5ffcf"><text x="274" y="116">HTTPS</text><text x="570" y="116">172.16.0.1</text></g>
+    <text fill="#d3e2f1" x="876" y="116">Unverified</text>
+    <g fill="#f3f8ff" font-size="27">
+      <text x="144" y="319">Client</text><text x="432" y="319">Branch-FW</text>
+      <text x="720" y="319">Core-FW</text><text x="1008" y="319">Server</text>
+    </g>
+    <g font-size="23">
+      <text x="144" y="355" fill="#bcd4eb">10.1.0.10</text><text x="432" y="355" fill="#a7ef89">44 ALLOW</text>
+      <text x="720" y="355" fill="#ff978a">9 DENY</text><text x="1008" y="355" fill="#bcd4eb">10.30.0.20</text>
+    </g>
+  </g>
+</svg>

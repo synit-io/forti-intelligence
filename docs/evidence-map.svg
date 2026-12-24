@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1152" height="424" viewBox="0 0 1152 424" role="img" aria-labelledby="title description">
+  <title id="title">How a question reaches the network</title>
+  <desc id="description">Your MCP client communicates with the model you choose and queries Forti Intelligence. The server reads FortiManager for configuration and proxied FortiGate data. It can also read existing incident logs from FortiAnalyzer.</desc>
+  <defs>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse"><path fill="#35516a" d="M0 0h3v3H0z"/></pattern>
+    <g id="plug" fill="#8de0c2"><path d="M-12-10H8v4h6V6H8v4h-20z"/><path fill="#163445" d="M-8-4H2v8H-8z"/></g>
+  </defs>
+  <g shape-rendering="crispEdges">
+    <path fill="#172438" d="M8 0h1136v8h8v408h-8v8H8v-8H0V8h8z"/>
+    <path fill="url(#grid)" d="M0 0h1152v424H0z"/>
+    <path fill="#233952" d="M24 24h260v376H24z"/>
+    <path stroke="#52758f" stroke-width="4" stroke-dasharray="8 8" d="M308 28v368M598 28v368"/>
+    <g fill="none" stroke="#88d5ba" stroke-width="8">
+      <path d="M152 140v100M206 278h120v-72h72M506 206h70V92h120M576 206v94h120M796 92h174"/>
+    </g>
+    <path fill="none" stroke="#efba61" stroke-width="6" stroke-dasharray="10 10" d="M1020 208v92H808"/>
+    <path fill="#efba61" d="M808 300l18-14v28z"/>
+    <use href="#plug" x="262" y="278"/><use href="#plug" x="576" y="206"/><use href="#plug" x="890" y="92"/>
+    <!-- Model and chat terminal -->
+    <path fill="#101d32" d="M92 60h16V44h88v16h16v56h-16v12h-88v-12H92z"/>
+    <path fill="#bcacf4" d="M100 68h16V52h72v16h16v40h-16v12h-72v-12h-16z"/>
+    <path fill="#e2dcff" d="M116 52h68v8h-68zM100 68h16v8h-16z"/>
+    <path fill="#233952" d="M116 72h72v28h-72zM140 108h24v4h-24z"/>
+    <path fill="#aff7e0" d="M128 78h8v14h-8zM168 78h8v14h-8z"/>
+    <path fill="#233952" d="M36 126h228v39H36z"/>
+    <path fill="#101d32" d="M92 232h120v76h12v16H80v-16h12z"/>
+    <path fill="#90b5d5" d="M100 240h104v68H100zM88 308h128v8H88z"/>
+    <path fill="#213e4d" d="M108 248h88v50h-88z"/>
+    <path fill="#adf8d3" d="M120 260h56v6h-56zM120 274h40v6h-40zM168 274h16v6h-16z"/>
+    <!-- Search lens over a circuit board -->
+    <path fill="#101d32" d="M382 142h144v128H382z"/>
+    <path fill="#3c8878" d="M390 150h128v112H390z"/>
+    <path fill="#88d5ba" d="M390 150h128v8H390zM400 190h72v6h-72zM400 212h28v6h-28zM408 236h6v16h-6zM422 236h6v16h-6zM494 172h12v12h-12z"/>
+    <path fill="#14273d" d="M420 154h44v8h12v12h8v44h-8v8h12v12h12v12h12v20h-22v-12h-12v-12h-12v-12h-46v-8h-12v-12h-8v-40h8v-12h12z"/>
+    <path fill="#efba61" d="M424 162h36v8h10v10h6v30h-6v10h-10v6h-36v-6h-10v-10h-6v-30h6v-10h10zM470 230h12v12h12v12h10v8h-12v-10h-12v-12h-10z"/>
+    <path fill="#b9e8ff" d="M424 172h36v8h8v28h-8v8h-36v-8h-8v-28h8z"/>
+    <path fill="#fff" d="M428 180h16v8h-12v8h-8v-12h4z"/>
+    <!-- Manager console -->
+    <path fill="#101d32" d="M692 48h108v84H692z"/>
+    <path fill="#a2c6de" d="M700 56h92v68h-92z"/><path fill="#f1fbff" d="M700 56h92v8h-92z"/>
+    <path fill="#193647" d="M708 70h76v46h-76z"/>
+    <path fill="#89dcbd" d="M716 78h60v4h-60zM716 91h60v4h-60zM716 104h60v4h-60z"/>
+    <path fill="#ffd47f" d="M728 74h8v12h-8zM758 87h8v12h-8zM742 100h8v12h-8z"/>
+    <!-- Device -->
+    <path fill="#101d32" d="M964 42h32v14h10V42h28v14h10V42h32v52h-8v42h-96V94h-8z"/>
+    <path fill="#91b5d1" d="M972 50h16v14h26V50h12v14h26V50h16v36h-96zM980 94h80v34h-80z"/>
+    <path fill="#d2edff" d="M972 50h16v8h-16zM1014 50h12v8h-12zM1052 50h16v8h-16zM972 66h96v8h-96z"/>
+    <path fill="#14273d" d="M1000 104h40v24h-40zM1008 98h24v8h-24z"/>
+    <path fill="#a7ef89" d="M1010 114h4v10h-4zM1018 114h4v10h-4zM1026 114h4v10h-4z"/>
+    <!-- Analyzer -->
+    <path fill="#101d32" d="M692 252h108v86H692z"/>
+    <path fill="#91b5d1" d="M700 260h92v70h-92z"/><path fill="#20354b" d="M708 268h76v54h-76z"/>
+    <path fill="#93d9cb" d="M716 300h12v14h-12zM732 282h12v32h-12zM748 290h12v24h-12z"/>
+    <path fill="#ffb766" d="M764 274h12v40h-12z"/>
+  </g>
+  <g text-anchor="middle" font-family="Menlo,Consolas,monospace" font-size="24" font-weight="bold" fill="#f6faff">
+    <text x="152" y="152">Chosen model</text><text x="152" y="358">MCP client</text>
+    <text x="444" y="308" font-size="22">Forti Intelligence</text>
+    <text x="746" y="166">FortiManager</text><text x="1020" y="166">FortiGates</text>
+    <text x="746" y="370">FortiAnalyzer</text>
+    <g fill="#b3d2e7" font-size="19" font-weight="normal">
+      <text x="152" y="384">Your question</text><text x="444" y="338">Read-only tools</text>
+      <text x="746" y="193">Configuration</text><text x="1020" y="193">Live state</text>
+      <text x="746" y="398">Optional logs</text>
+    </g>
+    <text fill="#ffda97" x="908" y="280" font-size="19">Log forwarding</text>
+  </g>
+</svg>
