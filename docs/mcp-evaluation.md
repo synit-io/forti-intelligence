@@ -36,7 +36,9 @@ git diff -- tools.json
 
 Publishing a GitHub release or prerelease starts [Prepare MCPRush tools](../.github/workflows/mcprush-release.yml). Pushing a tag alone runs the [container workflow](../.github/workflows/publish.yml). The MCPRush workflow waits up to ten minutes for a successful branch CI or container push run on the release commit. Both check the manifest against the default MCP session.
 
-The workflow attaches `mcprush-tools.json` to the release. It contains only the default tool array from the tagged `tools.json`, ready to paste into Studio. The release notes and Actions summary compare it with the most recently published stable release before this one. Changes to descriptions, schemas or annotations count. Reordering tools or JSON object keys has no effect. For `v5.0.1`, the workflow uses the [verified catalog recorded after that release](https://github.com/synit-io/forti-intelligence/blob/09692d256695330c1335d1c97d605fc1258bf54b/tools.json).
+Starting with [v5.0.2](https://github.com/synit-io/forti-intelligence/releases/tag/v5.0.2), the workflow attaches `mcprush-tools.json` to each release. It contains only the default tool array from the tagged `tools.json`, ready to paste into Studio.
+
+The release notes and Actions summary compare the tools with the previous stable release. Changes to descriptions, schemas or annotations count. Reordering tools or JSON object keys has no effect. Because `v5.0.1` predates the attachment, the first comparison uses the [verified catalog recorded after that release](https://github.com/synit-io/forti-intelligence/blob/09692d256695330c1335d1c97d605fc1258bf54b/tools.json).
 
 Before publishing that version in [MCPRush Studio](https://mcprush.com/studio#servers), check the **MCPRush** section of the GitHub release.
 
