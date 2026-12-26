@@ -32,7 +32,21 @@ go test ./internal/mcpserver -run '^TestCatalogMeasurements$' -update-tools
 git diff -- tools.json
 ```
 
-MCPRush preserves a manually declared tool list on GitHub refetch. When the published tools change, use **Paste tools/list output** with `catalog-default.json` from the released revision's fixtures. Verify the names and count on the [public listing](https://mcprush.com/synit-io/forti-intelligence-mcp#tools).
+## Update MCPRush for a release
+
+Publishing a GitHub release or prerelease starts [Prepare MCPRush tools](../.github/workflows/mcprush-release.yml). Pushing a tag alone runs the [container workflow](../.github/workflows/publish.yml). The MCPRush workflow waits up to ten minutes for a successful branch CI or container push run on the release commit. Both check the manifest against the default MCP session.
+
+The workflow attaches `mcprush-tools.json` to the release. It contains only the default tool array from the tagged `tools.json`, ready to paste into Studio. The release notes and Actions summary compare it with the most recently published stable release before this one. Changes to descriptions, schemas or annotations count. Reordering tools or JSON object keys has no effect. For `v5.0.1`, the workflow uses the [verified catalog recorded after that release](https://github.com/synit-io/forti-intelligence/blob/09692d256695330c1335d1c97d605fc1258bf54b/tools.json).
+
+Before publishing that version in [MCPRush Studio](https://mcprush.com/studio#servers), check the **MCPRush** section of the GitHub release.
+
+- **Manual MCPRush update required** lists added, removed and changed tools. Download `mcprush-tools.json`, open **Manage → Tool surface → Paste tools/list output**, paste the file contents and select **Use this list**. Verify the names and count on the [public listing](https://mcprush.com/synit-io/forti-intelligence-mcp#tools).
+- **No manual MCPRush update required** means the tools match the previous stable release. You can skip the paste if Studio already has that catalog.
+- **Manual review required** means there was no previous stable catalog to compare. Check Studio against the asset and update it if needed.
+
+The [MCPRush publisher API](https://mcprush.com/for-publishers) is read-only. GitHub refetches preserve the manually declared list. This workflow uses the GitHub Actions token and makes no changes in Studio.
+
+If verification is still pending when the workflow times out, rerun it after CI passes. A retry reuses a matching asset and updates only the marked section of the release notes. A conflicting asset or moved tag stops the run. Check the release commit and asset before retrying. To test the release helper locally, run `python3 -B -m unittest discover -s scripts` with Python 3.11 or newer.
 
 ## Example: denied HTTPS flow
 

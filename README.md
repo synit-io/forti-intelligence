@@ -208,6 +208,8 @@ docker build -t forti-intelligence:local .
 
 [CI](.github/workflows/ci.yml) also runs the [MCP fixtures](docs/mcp-evaluation.md), [monitoring tests](examples/monitoring/README.md) and a container startup check without external networking. The [release workflow](.github/workflows/publish.yml) uses one commit for verification and publication. A manual run verifies the requested tag by default. See [release checks](docs/configuration.md#container-release-checks) for details.
 
+Each new GitHub release includes `mcprush-tools.json` and a summary of tool changes. Check the [MCPRush release instructions](docs/mcp-evaluation.md#update-mcprush-for-a-release) to see when to update the listing in Studio.
+
 ## License
 
 Forti Intelligence's original code and documentation are licensed under the [Apache License, Version 2.0](LICENSE). Dependency licenses and attribution notices are preserved in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Include both files with redistributed binaries and container images.
