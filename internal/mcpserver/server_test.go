@@ -44,6 +44,9 @@ func TestStreamableHTTPNegotiatesMCP20260728AndListsTools(t *testing.T) {
 			t.Errorf("advertised instructions omit %q", guidance)
 		}
 	}
+	if strings.Contains(instructions, "internet-facing FortiGate in one call") {
+		t.Fatal("advertised instructions assume the last managed device is the Internet edge")
+	}
 	tools, err := session.ListTools(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -51,6 +54,9 @@ func TestStreamableHTTPNegotiatesMCP20260728AndListsTools(t *testing.T) {
 	byName := make(map[string]*mcp.Tool, len(tools.Tools))
 	for _, tool := range tools.Tools {
 		byName[tool.Name] = tool
+	}
+	if byName["lookup_web_filter"] != nil || byName["rate_url"] == nil || byName["check_web_filter"] == nil {
+		t.Fatal("rate_url and check_web_filter must replace lookup_web_filter")
 	}
 	for name, fields := range map[string][]string{
 		"resolve_route":          {"source_port", "vdom", "live"},
