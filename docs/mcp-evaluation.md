@@ -46,9 +46,17 @@ Before publishing that version in [MCPRush Studio](https://mcprush.com/studio#se
 
 The [MCPRush publisher API](https://mcprush.com/for-publishers) is read-only. GitHub refetches preserve the manually declared list. This workflow uses the GitHub Actions token and makes no changes in Studio.
 
-Keep published tags on their original commits. The workflow checks the release and tag before comparison, immediately before upload and again before editing the notes. If the last check fails, it tries to remove only the asset ID returned by that upload. It leaves pre-existing assets alone and withholds the success summary. GitHub handles these requests separately. If a run fails or is interrupted, check the tag commit and attached file before using it.
+### Verify and recover a release
 
-If verification times out, rerun the workflow after CI passes. A retry reuses a matching asset and updates only the marked section of the release notes. A conflicting asset stops the run. To test the release helper locally, run `python3 -B -m unittest discover -s scripts` with Python 3.11 or newer.
+Keep published tags on their original commits. Use `mcprush-tools.json` only after **Prepare MCPRush tools** succeeds. The workflow uploads under a temporary name, downloads the file and compares the full catalog before renaming it. GitHub displays the release ID, workflow run and attempt, and asset ID in the file label. The download filename stays `mcprush-tools.json`.
+
+Before editing the notes and again before reporting success, the workflow checks the tag commit and then reads the release. A missing, incomplete, relabeled or replaced asset fails the run. The workflow keeps the label so recovery can identify a failed upload even after the notes change. Only a successful workflow attempt qualifies a labeled catalog for reuse. If GitHub cannot confirm that attempt, the workflow requests manual review for a previous catalog or stops before reusing a current one.
+
+If publication fails, cleanup retries up to three times. After a failed or cancelled run, [Recover unfinished MCPRush uploads](../.github/workflows/mcprush-recovery.yml) runs separately from the default branch. It looks for a GitHub Actions upload marked with that release ID, run ID and attempt. After the rename, the label must also match the asset ID. Recovery leaves completed files and other attempts alone.
+
+If both workflows fail, inspect the release and rerun recovery before retrying publication. Verify the tag and file if anyone edited the release during publication. GitHub handles uploads, note edits and cleanup separately, so a failed run can leave notes in place. Retrying publication reuses a matching completed file and updates only the marked section of the notes. A conflicting file stops the run. If CI timed out, retry after CI passes.
+
+To test the release helper locally, run `python3 -B -m unittest discover -s scripts` with Python 3.11 or newer.
 
 ## Example: denied HTTPS flow
 
