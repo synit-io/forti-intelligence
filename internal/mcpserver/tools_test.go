@@ -9,11 +9,15 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/synit-io/forti-intelligence/internal/config"
+	"github.com/synit-io/forti-intelligence/internal/inventory"
+	"github.com/synit-io/forti-intelligence/internal/service"
 )
 
 func TestToolSchemasCarryFieldDescriptionsAndResultsAreCompact(t *testing.T) {
 	t.Parallel()
-	session := httpSession(t, nil)
+	cfg := config.Default()
+	session := memorySession(t, New(service.New(cfg, inventory.NewStore(nil, 0, 1), nil, nil), cfg.Server, nil))
 	ctx := t.Context()
 	tools, err := session.ListTools(ctx, nil)
 	if err != nil {
