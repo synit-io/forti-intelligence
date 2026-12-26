@@ -149,6 +149,10 @@ def pending_name(release_id, run_id, attempt):
     return f"mcprush-pending-{release_id}-{run_id}-{attempt}.json"
 
 
+def pending_label(pending, asset_id):
+    return f"{pending} (asset {asset_id})"
+
+
 def upload_label(pending, asset_id):
     # Retain attribution after the rename, including when a runner stops mid-request.
     release, run, attempt = pending.removeprefix("mcprush-pending-").removesuffix(".json").split("-")
@@ -184,7 +188,10 @@ def upload_catalog(release_id, name, tools):
         file.write_text(json.dumps(tools, separators=(",", ":")) + "\n")
         result = subprocess.check_output(["gh", "api", url, "--method", "POST",
                                           "-H", "Content-Type: application/json", "--input", str(file)])
-    return json.loads(result)["id"]
+    item = json.loads(result)
+    if item["name"] != name or not uploaded_by_actions(item):
+        raise ValueError("Unexpected temporary catalog name or uploader")
+    return item["id"]
 
 
 def cleanup(release_id, asset_id, pending):
@@ -203,16 +210,19 @@ def cleanup(release_id, asset_id, pending):
             time.sleep(2 ** attempt)
 
 
+def uploaded_by_actions(item):
+    return (item.get("uploader") or {}).get("login") == "github-actions[bot]"
+
+
 def owned_upload(item, pending):
-    if (item.get("uploader") or {}).get("login") != "github-actions[bot]":
+    if not uploaded_by_actions(item):
         return False
-    return item["name"] == pending or (
-        item["name"] == ASSET and item.get("label") == upload_label(pending, item["id"])
-    )
+    if item["name"] == pending:
+        return item.get("label") == pending_label(pending, item["id"])
+    return item["name"] == ASSET and item.get("label") == upload_label(pending, item["id"])
 
 
 def recover(run):
-    # An interrupted runner may never have received the upload response.
     if not run.get("conclusion") or run["conclusion"] == "success":
         return
     pages = api("releases?per_page=100", "--paginate", "--slurp")
@@ -222,6 +232,9 @@ def recover(run):
             for item in release["assets"]:
                 if owned_upload(item, pending):
                     cleanup(release["id"], item["id"], pending)
+                elif item["name"] == pending and uploaded_by_actions(item):
+                    print(f"::warning::Cannot verify temporary asset {item['id']} on release "
+                          f"{release['id']}. Left it in place for manual review.")
 
 
 def publish_notes(event, sha, asset_id, label, report):
@@ -262,9 +275,12 @@ def publish(event, tools):
         label = upload_label(pending, asset_id)
     try:
         if pending:
+            # Other workflows share the bot account. Bind the name to the ID from our POST.
+            api(f"releases/assets/{asset_id}", "--method", "PATCH", "--input", "-",
+                body={"label": pending_label(pending, asset_id)})
             staged = check_asset(verified_release(event, sha), asset_id, pending)
             if not owned_upload(staged, pending):
-                raise ValueError("Unexpected catalog uploader")
+                raise ValueError("Cannot verify temporary catalog ownership")
         if read_catalog(asset_id) != current:
             raise ValueError(f"{ASSET} differs from the release catalog")
         if pending:

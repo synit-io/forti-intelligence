@@ -48,11 +48,13 @@ The [MCPRush publisher API](https://mcprush.com/for-publishers) is read-only. Gi
 
 ### Verify and recover a release
 
-Keep published tags on their original commits. Use `mcprush-tools.json` only after **Prepare MCPRush tools** succeeds. The workflow uploads under a temporary name, downloads the file and compares the full catalog before renaming it. GitHub displays the release ID, workflow run and attempt, and asset ID in the file label. The download filename stays `mcprush-tools.json`.
+Keep published tags on their original commits. Use `mcprush-tools.json` only after **Prepare MCPRush tools** succeeds. The workflow uploads under a temporary name and adds the asset ID returned by GitHub to the temporary label. It downloads the file and compares the full catalog before renaming it. GitHub displays the release ID, workflow run and attempt, and asset ID in the final label. The download filename stays `mcprush-tools.json`.
 
 Before editing the notes and again before reporting success, the workflow checks the tag commit and then reads the release. A missing, incomplete, relabeled or replaced asset fails the run. The workflow keeps the label so recovery can identify a failed upload even after the notes change. Only a successful workflow attempt qualifies a labeled catalog for reuse. If GitHub cannot confirm that attempt, the workflow requests manual review for a previous catalog or stops before reusing a current one.
 
-If publication fails, cleanup retries up to three times. After a failed or cancelled run, [Recover unfinished MCPRush uploads](../.github/workflows/mcprush-recovery.yml) runs separately from the default branch. It looks for a GitHub Actions upload marked with that release ID, run ID and attempt. After the rename, the label must also match the asset ID. Recovery leaves completed files and other attempts alone.
+If publication fails, cleanup retries up to three times. After a failed or cancelled run, [Recover unfinished MCPRush uploads](../.github/workflows/mcprush-recovery.yml) runs separately from the default branch. Before and after the rename, cleanup requires a GitHub Actions upload whose name and label match the release, run, attempt and asset ID. Recovery leaves completed files and other attempts alone.
+
+If the upload stops before GitHub saves the temporary label, or another workflow uses the same temporary name, recovery leaves the unverified file in place and warns in Actions. Check the release and asset IDs in the warning against the uploading workflow before removing any file. If ownership is unclear, leave the file in place. A new publication attempt uses a different temporary name.
 
 If both workflows fail, inspect the release and rerun recovery before retrying publication. Verify the tag and file if anyone edited the release during publication. GitHub handles uploads, note edits and cleanup separately, so a failed run can leave notes in place. Retrying publication reuses a matching completed file and updates only the marked section of the notes. A conflicting file stops the run. If CI timed out, retry after CI passes.
 
