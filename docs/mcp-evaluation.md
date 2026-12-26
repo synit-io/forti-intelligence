@@ -21,6 +21,19 @@ Use a separate output directory for each revision you compare. The script writes
 | `logs-*.json` | Check `task_complete` and `page_readable` separately for empty, unfinished and complete pages. Verify the recovery offset on overflow. |
 | `measurements.txt` | Test results and byte counts for the serialized catalog, instructions, and results. For overflow, compare the attempted and returned sizes. |
 
+## Keep the public tool list current
+
+The root [tools.json](../tools.json) lets repository readers inspect the default server name, instructions and tool definitions without starting the server. [server.json](../server.json) holds registry metadata. CI compares `tools.json` with an in-memory MCP session using the default configuration, without a dedicated rating device.
+
+After changing the default catalog or instructions, run these commands from the repository root and include the reviewed manifest in the same commit.
+
+```sh
+go test ./internal/mcpserver -run '^TestCatalogMeasurements$' -update-tools
+git diff -- tools.json
+```
+
+MCPRush preserves a manually declared tool list on GitHub refetch. When the published tools change, use **Paste tools/list output** with `catalog-default.json` from the released revision's fixtures. Verify the names and count on the [public listing](https://mcprush.com/synit-io/forti-intelligence-mcp#tools).
+
 ## Example: denied HTTPS flow
 
 The synthetic deny fixture investigates TCP/443 from `10.0.0.42` to `203.0.113.50`. The output below summarizes the fixture; it is not raw JSON or a capture from a live firewall.
