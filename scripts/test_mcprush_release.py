@@ -3,6 +3,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
@@ -103,7 +104,7 @@ class PublishTests(unittest.TestCase):
         self.tools = [tool("a")]
         self.contents = self.tools
         self.pending = "mcprush-pending-2-51-2.json"
-        self.run = {"id": 51, "run_attempt": 2}
+        self.run = {"id": 51, "run_attempt": 2, "conclusion": "failure"}
         self.deletes = []
         self.delete_failures = 0
         self.edits = []
@@ -134,15 +135,20 @@ class PublishTests(unittest.TestCase):
                 self.current.update(body)
                 if "notes" in self.hooks:
                     self.hooks["notes"]()
-            return self.current
+            # HTTP responses are snapshots, not references to later edits.
+            return deepcopy(self.current)
+        if path == "actions/runs/51/attempts/2":
+            return deepcopy(self.run)
         if path == "commits/refs/tags/v1.0.2":
+            if "tag" in self.hooks:
+                self.hooks["tag"]()
             if self.sha is None:
                 raise subprocess.CalledProcessError(1, "gh")
             return {"sha": self.sha}
         if path == "releases?per_page=100":
             if "compare" in self.hooks:
                 self.hooks["compare"]()
-            return self.pages
+            return deepcopy(self.pages)
         if path == f"contents/tools.json?ref={m.FIRST_MANIFEST}":
             return {"tools": self.tools}
         if path.startswith("releases/assets/"):
@@ -161,7 +167,7 @@ class PublishTests(unittest.TestCase):
             else:
                 if "read" in self.hooks:
                     self.hooks["read"]()
-                return self.contents
+                return deepcopy(self.contents)
             return None
         self.fail(f"Unexpected GitHub request {path}")
 
@@ -181,7 +187,11 @@ class PublishTests(unittest.TestCase):
         self.assertIn("Verify MCPRush Studio", report)
         self.assertEqual(self.edits, [m.update_notes("Edited notes", report)])
         item = m.find_asset(self.current)
-        self.assertEqual((item["id"], item["label"]), (42, ""))
+        self.assertEqual(item["label"], "mcprush-tools.json (release 2, run 51.2, asset 42)")
+        self.run["conclusion"] = "success"
+        self.pages[0].append(self.current)
+        m.recover(self.run)
+        self.assertEqual(m.baseline(self.current), m.catalog(self.tools))
         m.publish(self.event, self.tools)
         self.upload.assert_called_once()
         self.assertEqual(len(self.edits), 1)
@@ -272,6 +282,55 @@ class PublishTests(unittest.TestCase):
             m.publish(self.event, self.tools)
         self.assertFalse(self.deletes or self.summary.exists())
 
+    def test_replacement_during_final_tag_lookup_blocks_success(self):
+        self.add_asset(12)
+        self.hooks["notes"] = lambda: self.hooks.update(tag=self.replace_asset)
+        with self.assertRaisesRegex(ValueError, "replaced"):
+            m.publish(self.event, self.tools)
+        self.assertFalse(self.deletes or self.summary.exists())
+
+    def test_failure_after_final_label_remains_recoverable(self):
+        self.hooks["notes"] = self.move_tag
+        self.delete_failures = 3
+        with self.assertRaises(subprocess.CalledProcessError):
+            m.publish(self.event, self.tools)
+        self.assertFalse(self.summary.exists())
+        self.assertIsNone(m.baseline(self.current))
+        self.pages = [[self.current]]
+        m.recover(self.run)
+        self.assertFalse(self.current["assets"])
+        self.assertEqual(self.deletes, [42] * 4)
+
+    def test_interrupted_after_notes_does_not_make_a_valid_baseline(self):
+        def stop():
+            raise SystemExit
+
+        self.hooks["notes"] = stop
+        with self.assertRaises(SystemExit):
+            m.publish(self.event, self.tools)
+        self.run["conclusion"] = "cancelled"
+        self.assertIsNone(m.baseline(self.current))
+        self.pages = [[self.current]]
+        m.recover(self.run)
+        self.assertEqual(self.deletes, [42])
+        self.assertFalse(self.summary.exists())
+
+    def test_unavailable_attempt_blocks_reuse_and_baseline(self):
+        self.add_asset(42, label=m.upload_label(self.pending, 42))
+        self.api.side_effect = subprocess.CalledProcessError(1, "gh")
+        self.assertIsNone(m.baseline(self.current))
+        self.api.side_effect = self.request
+        with self.assertRaisesRegex(ValueError, "Unverified"):
+            m.publish(self.event, self.tools)
+        self.assertFalse(self.edits or self.deletes or self.summary.exists())
+
+    def test_tag_move_at_rename_rolls_back_without_clearing_ownership(self):
+        self.hooks["rename"] = self.move_tag
+        with self.assertRaisesRegex(ValueError, "tag moved"):
+            m.publish(self.event, self.tools)
+        self.assertEqual(self.deletes, [42])
+        self.assertFalse(self.edits or self.summary.exists())
+
     def test_new_asset_replaced_during_notes_stays_untouched(self):
         self.hooks["notes"] = self.replace_asset
         with self.assertRaisesRegex(ValueError, "replaced"):
@@ -304,9 +363,9 @@ class PublishTests(unittest.TestCase):
         self.add_asset(1)
         self.add_asset(2, "mcprush-pending-2-51-1.json")
         self.add_asset(3, "mcprush-pending-2-52-2.json")
-        self.add_asset(4, label=m.pending_label(self.pending, 4), owner="other-user")
+        self.add_asset(4, label=m.upload_label(self.pending, 4), owner="other-user")
         self.add_asset(5, "mcprush-pending-3-51-2.json")
-        self.add_asset(6, label=m.pending_label(self.pending, 42))
+        self.add_asset(6, label=m.upload_label(self.pending, 42))
         m.recover(self.run)
         m.recover(self.run)
         self.assertEqual(self.deletes, [42])
@@ -318,7 +377,7 @@ class PublishTests(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             m.publish(self.event, self.tools)
         self.assertEqual(self.deletes, [42] * 3)
-        self.assertEqual(m.find_asset(self.current)["label"], m.pending_label(self.pending, 42))
+        self.assertEqual(m.find_asset(self.current)["label"], m.upload_label(self.pending, 42))
         self.pages = [[self.current]]
         m.recover(self.run)
         self.assertFalse(self.current["assets"])

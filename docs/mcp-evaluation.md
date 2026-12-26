@@ -48,7 +48,9 @@ The [MCPRush publisher API](https://mcprush.com/for-publishers) is read-only. Gi
 
 ### Verify and recover a release
 
-Keep published tags on their original commits. Use `mcprush-tools.json` only after **Prepare MCPRush tools** succeeds. The workflow uploads under a temporary name, downloads the file and compares the full catalog before renaming it. The pending label stays through the notes update. The workflow checks the release, tag commit, asset ID, filename and upload state before editing the notes and again before reporting success. A missing or replaced asset fails the run.
+Keep published tags on their original commits. Use `mcprush-tools.json` only after **Prepare MCPRush tools** succeeds. The workflow uploads under a temporary name, downloads the file and compares the full catalog before renaming it. GitHub displays the release ID, workflow run and attempt, and asset ID in the file label. The download filename stays `mcprush-tools.json`.
+
+Before editing the notes and again before reporting success, the workflow checks the tag commit and then reads the release. A missing, incomplete, relabeled or replaced asset fails the run. The workflow keeps the label so recovery can identify a failed upload even after the notes change. Only a successful workflow attempt qualifies a labeled catalog for reuse. If GitHub cannot confirm that attempt, the workflow requests manual review for a previous catalog or stops before reusing a current one.
 
 If publication fails, cleanup retries up to three times. After a failed or cancelled run, [Recover unfinished MCPRush uploads](../.github/workflows/mcprush-recovery.yml) runs separately from the default branch. It looks for a GitHub Actions upload marked with that release ID, run ID and attempt. After the rename, the label must also match the asset ID. Recovery leaves completed files and other attempts alone.
 
