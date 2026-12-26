@@ -18,6 +18,7 @@ import (
 // Exercise the packaged CLI path with synthetic FortiManager batch results,
 // a FortiGate proxy envelope and a synchronous FortiAnalyzer Log View page.
 func TestDeploymentApplianceFormats(t *testing.T) {
+	t.Parallel()
 	appliance := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
 			ID     any

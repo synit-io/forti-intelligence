@@ -165,6 +165,7 @@ func pilotClient(t *testing.T) *mcp.ClientSession {
 // Compare client-visible text under the same synthetic evidence, using a
 // separate cold session for each workflow. Elapsed time is descriptive only.
 func TestAdministratorPilots(t *testing.T) {
+	t.Parallel()
 	type args = map[string]any
 	scope := args{"profile": "fmg", "adom": "test-adom-fleet", "device": "edge-0000", "vdom": "root"}
 	scoped := func(a args) args { maps.Copy(a, scope); return a }
@@ -175,6 +176,10 @@ func TestAdministratorPilots(t *testing.T) {
 	for _, scenario := range []string{"history", "usage", "sdwan", "revision", "vpn", "health", "inspection", "local", "maintenance", "learned-route"} {
 		for _, manual := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/manual=%t", scenario, manual), func(t *testing.T) {
+				// Keep the recorded evaluation timings free of competing pilots.
+				if os.Getenv("FORTI_EVAL_DIR") == "" {
+					t.Parallel()
+				}
 				cs := pilotClient(t)
 				var calls, size int
 				var elapsed time.Duration

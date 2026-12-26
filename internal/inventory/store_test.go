@@ -17,6 +17,7 @@ import (
 )
 
 func TestDeviceReadFailureIsDeviceLevelNotProfileStale(t *testing.T) {
+	t.Parallel()
 	manager := &refreshTestManager{interfaceErr: errors.New("interface endpoint unavailable")}
 	store := NewStore(map[string]fortinet.Manager{"fmg": manager}, 0, 1)
 	snapshot := store.Refresh(context.Background())
@@ -101,13 +102,13 @@ func TestRefreshLogsUnderlyingApplianceError(t *testing.T) {
 }
 
 func TestRefreshRetainsLastKnownGoodDeviceDataAfterLaterFailure(t *testing.T) {
+	t.Parallel()
 	manager := &refreshTestManager{}
 	store := NewStore(map[string]fortinet.Manager{"fmg": manager}, 0, 1)
 	first := store.Refresh(context.Background())
 	if len(first.Devices) != 1 || len(first.Devices[0].Interfaces) != 1 {
 		t.Fatalf("first snapshot = %#v, want inventoried interface", first)
 	}
-	lastSuccess := first.Profiles[0].LastSuccess
 
 	manager.interfaceErr = errors.New("interface endpoint unavailable")
 	second := store.Refresh(context.Background())
@@ -117,7 +118,6 @@ func TestRefreshRetainsLastKnownGoodDeviceDataAfterLaterFailure(t *testing.T) {
 	if second.Profiles[0].Stale || second.Profiles[0].DeviceReadErrors != 1 || !second.Devices[0].DataAsOf.Equal(first.Devices[0].DataAsOf) || second.Devices[0].DataError != "list_interfaces" {
 		t.Fatalf("profile state = %#v device = %#v, want device-level retention with data_as_of from the first refresh", second.Profiles[0], second.Devices[0])
 	}
-	_ = lastSuccess
 	if len(second.Errors) != 1 || second.Errors[0].Stage != "list_interfaces" {
 		t.Fatalf("errors = %#v, want current refresh error", second.Errors)
 	}
