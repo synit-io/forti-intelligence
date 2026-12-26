@@ -17,6 +17,7 @@ type workflowStep struct {
 }
 
 type workflowJob struct {
+	Uses    string
 	If      string
 	Needs   any
 	With    map[string]string
@@ -27,9 +28,29 @@ type workflowJob struct {
 
 type workflow struct {
 	On map[string]struct {
-		Inputs map[string]struct{ Default any }
+		Branches, Tags []string
+		TagsIgnore     []string `yaml:"tags-ignore"`
+		Inputs         map[string]struct{ Default any }
 	}
 	Jobs map[string]workflowJob
+}
+
+func TestReleaseTagsUseOnlyPinnedVerification(t *testing.T) {
+	ci := readWorkflow(t, "ci")
+	publish := readWorkflow(t, "publish")
+	push := ci.On["push"]
+	if !slices.Equal(push.Branches, []string{"**"}) {
+		t.Error("CI must still verify all branch pushes")
+	}
+	if _, ok := ci.On["pull_request"]; !ok {
+		t.Error("CI must still verify pull requests")
+	}
+	if len(push.TagsIgnore) == 0 || !slices.Equal(push.TagsIgnore, publish.On["push"].Tags) {
+		t.Error("skip standalone tag CI only for tags verified by the release workflow")
+	}
+	if _, ok := ci.On["workflow_call"]; !ok || publish.Jobs["verify"].Uses != "./.github/workflows/ci.yml" {
+		t.Error("release tags must run the same CI checks before publication")
+	}
 }
 
 func readWorkflow(t *testing.T, name string) workflow {

@@ -2,6 +2,9 @@ name: CI
 
 on:
   push:
+    branches: ["**"]
+    # publish.yml calls this workflow for these tags at the resolved commit.
+    tags-ignore: ["v*.*.*"]
   pull_request:
   workflow_call:
     inputs:
@@ -25,6 +28,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:

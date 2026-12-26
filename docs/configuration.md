@@ -360,7 +360,7 @@ Tool results can contain network inventory, user identities, and traffic logs. G
 
 ## Container release checks
 
-The [container workflow](../.github/workflows/publish.yml) uses the event commit for a release tag push. A manual run checks out the selected tag once and records its commit. Both [CI jobs](../.github/workflows/ci.yml) and the publishing job check out that same commit, even if the tag moves later. The resolver generates the image tags from the release version and sets the `org.opencontainers.image.revision` label to the resolved commit. This works with a detached checkout and when the workflow runs from a newer branch.
+Standalone CI skips tags matching `v*.*.*`. The [container workflow](../.github/workflows/publish.yml) runs CI on the event commit after validating and resolving the release tag. Branch pushes and pull requests still run CI. A new run for the same pull request cancels the previous one. A manual run checks out the selected tag once and records its commit. Both [CI jobs](../.github/workflows/ci.yml) and the publishing job check out that same commit, even if the tag moves later. The resolver generates the image tags from the release version and sets the `org.opencontainers.image.revision` label to the resolved commit. This works with a detached checkout and when the workflow runs from a newer branch.
 
 **Registry access**
 
