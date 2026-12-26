@@ -200,22 +200,6 @@ var errPolicyBlocked = errors.New("request blocked by the read-only policy")
 // FortiManager. Its wording is the device's, not FortiManager's.
 var errRelayedFortiGate = errors.New("relayed FortiGate response")
 
-// markRelayedFortiGate records that a structured failure's message came from a
-// proxied FortiGate, so session detection does not read it as FortiManager's
-// own answer.
-func markRelayedFortiGate(err error) error {
-	var failure *rpcFailure
-	if !errors.As(err, &failure) {
-		return err
-	}
-	cause := failure.cause
-	if cause == nil || !errors.Is(cause, errRelayedFortiGate) {
-		cause = errors.Join(errRelayedFortiGate, cause)
-	}
-	info := failure.info
-	return &rpcFailure{info: info, cause: cause}
-}
-
 func errorWithRequest(err error, method, resource string) error {
 	if err == nil || resource == "" {
 		return err
@@ -279,8 +263,7 @@ func errorWithHint(err error, hint string) error {
 
 // shortErrorReason condenses an error to its deciding fact, for listing
 // several failed attempts without repeating whole payloads.
-func shortErrorReason(err error) string {
-	info := DescribeError(err)
+func shortErrorReason(info ErrorInfo) string {
 	switch {
 	case info.FortiGateStatus != 0:
 		return fmt.Sprintf("FortiGate HTTP %d", info.FortiGateStatus)
@@ -288,46 +271,16 @@ func shortErrorReason(err error) string {
 		return fmt.Sprintf("FortiManager code %d (%s)", info.Code, info.Kind)
 	case info.HTTPStatus != 0:
 		return fmt.Sprintf("HTTP %d (%s)", info.HTTPStatus, info.Kind)
-	case info.Kind != "":
+	default:
 		return string(info.Kind)
 	}
-	return truncate(err.Error(), 160)
 }
 
-// compactFailure builds one structured error for a multi-attempt operation:
-// the summary replaces the nested messages, while kind, code, statuses and
-// resource come from the last attempt. hint overrides the attempt's hint.
-func compactFailure(summary string, last error, hint string) error {
+// Keep the last attempt's classification and hint while summarizing all attempts.
+func compactFailure(summary string, last error) error {
 	info := DescribeError(last)
 	info.Message = summary
-	if hint != "" {
-		info.Hint = hint
-	}
 	return &rpcFailure{info: info, cause: last}
-}
-
-func errorWithFortiGateStatus(err error, status int) error {
-	var failure *rpcFailure
-	if !errors.As(err, &failure) {
-		return err
-	}
-	info := failure.info
-	info.FortiGateStatus = status
-	return &rpcFailure{info: info, cause: failure.cause}
-}
-
-// errorWithDetail appends diagnostic detail to a structured error message.
-func errorWithDetail(err error, detail string) error {
-	if err == nil || detail == "" {
-		return err
-	}
-	var failure *rpcFailure
-	if !errors.As(err, &failure) {
-		return fmt.Errorf("%w (%s)", err, detail)
-	}
-	info := failure.info
-	info.Message = strings.TrimSpace(info.Message + " (" + detail + ")")
-	return &rpcFailure{info: info, cause: failure.cause}
 }
 
 // DeviceUnavailable reports a DVMDB state that means a managed FortiGate

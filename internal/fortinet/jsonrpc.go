@@ -19,7 +19,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/synit-io/forti-intelligence/internal/config"
 )
@@ -27,12 +26,10 @@ import (
 const (
 	defaultMaxResponseBytes = 32 << 20
 	defaultHTTPTimeout      = 90 * time.Second
-	// backgroundRequestTimeout bounds one background (inventory) request on
-	// the wire, so an interactive call never waits longer than this for the
-	// serial lane.
+	// This limits one background request on the wire. An interactive
+	// request can still wait for other work queued on the same lane.
 	backgroundRequestTimeout = 20 * time.Second
-	// slowRequestThreshold logs requests that take longer than this.
-	slowRequestThreshold = 5 * time.Second
+	slowRequestThreshold     = 5 * time.Second
 )
 
 type rpcClient struct {
@@ -48,7 +45,7 @@ type rpcClient struct {
 	// FortiManager answers overlapping requests of one API key or session
 	// with spurious "code -11: No permission" results for random ADOMs, so
 	// inventory, tools and background work all share this single lane;
-	// interactive requests are served before background ones.
+	// interactive requests normally take priority.
 	lane             requestLane
 	transientDenials atomic.Int64
 	// policy is the allowlist every request must pass before it is sent;
@@ -65,7 +62,6 @@ type rpcResponse struct {
 type rpcError struct {
 	Code    json.RawMessage `json:"code,omitempty"`
 	Message string          `json:"message,omitempty"`
-	Data    json.RawMessage `json:"data,omitempty"`
 }
 
 func newRPCClient(profile config.ProfileConfig) (*rpcClient, error) {
@@ -135,16 +131,11 @@ func newTLSHTTPClient(name, caFile string, insecureSkipVerify bool) (*http.Clien
 	}, nil
 }
 
-// productName names the appliance in messages and hints.
 func (c *rpcClient) productName() string {
 	if c.profile.Product == config.ProductFortiAnalyzer {
 		return "FortiAnalyzer"
 	}
 	return "FortiManager"
-}
-
-func (c *rpcClient) nextID() uint64 {
-	return c.requestID.Add(1)
 }
 
 func (c *rpcClient) currentSession() string {
@@ -157,10 +148,6 @@ func (c *rpcClient) setSession(session string) {
 	c.sessionMu.Lock()
 	c.session = session
 	c.sessionMu.Unlock()
-}
-
-func (c *rpcClient) clearSession() {
-	c.setSession("")
 }
 
 func (c *rpcClient) invalidateSession(session string) {
@@ -177,11 +164,8 @@ const (
 	rpcRetryMaximum  = 2 * time.Second
 )
 
-// call sends one JSON-RPC request with bounded retries for transient
-// transport failures. Session expiry is renewed once inside callOnce.
-// permissionRecheckDelay separates a read that was denied from its single
-// re-check. A denial that disappears on the re-check came from overlapping
-// use of the same credential (for example a second server process).
+// A successful re-check can indicate contention but cannot establish
+// why the first read was denied.
 var permissionRecheckDelay = 500 * time.Millisecond
 
 func (c *rpcClient) call(ctx context.Context, method string, params []map[string]any) (any, error) {
@@ -193,9 +177,8 @@ func (c *rpcClient) call(ctx context.Context, method string, params []map[string
 // pause; batch verification passes false because its isolated re-read
 // already is that re-check.
 func (c *rpcClient) callWith(ctx context.Context, method string, params []map[string]any, recheckPermission bool) (any, error) {
-	var lastErr error
 	permissionRechecked := !recheckPermission
-	for attempt := 1; attempt <= rpcRetryAttempts; attempt++ {
+	for attempt := 1; ; attempt++ {
 		result, err := c.callOnce(ctx, method, params)
 		if err == nil {
 			return result, nil
@@ -220,16 +203,11 @@ func (c *rpcClient) callWith(ctx context.Context, method string, params []map[st
 			// appliance became unavailable): treat it like any other attempt.
 			err = recheckErr
 		}
-		lastErr = err
-		if attempt == rpcRetryAttempts || ctx.Err() != nil || !retryableRPC(method, err) {
-			return nil, withReadAttempts(err, attempt)
-		}
-		if waitErr := waitRPCRetry(ctx, attempt); waitErr != nil {
+		if attempt == rpcRetryAttempts || ctx.Err() != nil || !retryableRPC(method, err) || waitRPCRetry(ctx, attempt) != nil {
 			return nil, withReadAttempts(err, attempt)
 		}
 		recordRetry(ctx)
 	}
-	return nil, lastErr
 }
 
 // recheckDenied repeats a denied read once after a short pause. The lane is
@@ -345,14 +323,7 @@ func waitRPCRetry(ctx context.Context, attempt int) error {
 	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= delay {
 		return context.DeadlineExceeded
 	}
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return sleepContext(ctx, delay)
 }
 
 func (c *rpcClient) callOnce(ctx context.Context, method string, params []map[string]any) (any, error) {
@@ -618,10 +589,8 @@ func (c *rpcClient) postBatch(ctx context.Context, method string, params []map[s
 			}, err)
 			continue
 		}
-		if itemErr := resultStatusError(value); itemErr != nil {
-			if index < len(params) {
-				itemErr = errorWithRequest(itemErr, method, firstRPCResource([]map[string]any{params[index]}))
-			}
+		if itemErr := statusError(value, false); itemErr != nil {
+			itemErr = errorWithRequest(itemErr, method, firstRPCResource(params[index:index+1]))
 			items[index].Err = fmt.Errorf("%s API result: %w", c.profile.Name, itemErr)
 			continue
 		}
@@ -647,7 +616,7 @@ func (c *rpcClient) postResponse(ctx context.Context, method string, params []ma
 		}, errPolicyBlocked)
 	}
 	payload := map[string]any{
-		"id":     c.nextID(),
+		"id":     c.requestID.Add(1),
 		"method": method,
 		"params": params,
 	}
@@ -800,7 +769,7 @@ func (c *rpcClient) logout(ctx context.Context) error {
 		return nil
 	}
 	_, err := c.post(ctx, "exec", []map[string]any{{"url": "/sys/logout"}}, c.currentSession())
-	c.clearSession()
+	c.setSession("")
 	return err
 }
 
@@ -832,10 +801,6 @@ func sessionMessage(message string) bool {
 	return false
 }
 
-func resultStatusError(result any) error {
-	return statusError(result, false)
-}
-
 func statusError(result any, proxied bool) error {
 	var walk func(any, bool) error
 	walk = func(value any, relayed bool) error {
@@ -855,11 +820,10 @@ func statusError(result any, proxied bool) error {
 				if code != 0 {
 					message := stringValueValue(field(status, "message", "msg"))
 					info := applianceError(code, message)
-					failure := newRPCFailure(info, nil)
 					if relayed {
-						return relayedFailure(failure, typed)
+						return relayedFailure(info, typed)
 					}
-					return failure
+					return newRPCFailure(info, nil)
 				}
 			}
 			if proxied && relayed {
@@ -871,7 +835,7 @@ func statusError(result any, proxied bool) error {
 						info.Kind = ErrorKindInvalid
 					}
 					info.HTTPStatus = 0
-					return relayedFailure(newRPCFailure(info, nil), typed)
+					return relayedFailure(info, typed)
 				}
 			}
 			// A target wraps its FortiOS response. Stop at that envelope:
@@ -898,23 +862,6 @@ func firstRPCResource(params []map[string]any) string {
 		return ""
 	}
 	return diagnosticPath(fmt.Sprint(params[0]["url"]))
-}
-
-func collectStatusMaps(value any, statuses *[]map[string]any) {
-	switch typed := value.(type) {
-	case []any:
-		for _, child := range typed {
-			collectStatusMaps(child, statuses)
-		}
-	case map[string]any:
-		for key, child := range typed {
-			if strings.EqualFold(key, "status") {
-				if status, ok := child.(map[string]any); ok {
-					*statuses = append(*statuses, status)
-				}
-			}
-		}
-	}
 }
 
 func sessionFromResult(result any) string {
@@ -1110,21 +1057,20 @@ func fortiOSStatusHint(status int) string {
 
 // Read the device HTTP status only from the failed target or its direct
 // response. Other targets and observed monitor rows have independent statuses.
-func relayedFailure(err error, item map[string]any) error {
-	err = markRelayedFortiGate(err)
+func relayedFailure(info ErrorInfo, item map[string]any) error {
 	response, _ := field(item, "response").(map[string]any)
 	status := intValue(field(response, "http_status"))
 	if status == 0 {
 		status = intValue(field(item, "http_status"))
 	}
 	if status != 0 {
-		err = errorWithFortiGateStatus(err, status)
-		err = errorWithDetail(err, fmt.Sprintf("FortiGate response HTTP %d", status))
+		info.FortiGateStatus = status
+		info.Message += fmt.Sprintf(" (FortiGate response HTTP %d)", status)
 		if hint := fortiOSStatusHint(status); hint != "" {
-			err = errorWithHint(err, hint)
+			info.Hint = hint
 		}
 	}
-	return err
+	return newRPCFailure(info, errRelayedFortiGate)
 }
 
 func diagnosticPath(resource string) string {
@@ -1153,15 +1099,4 @@ func applianceError(code int, message string) ErrorInfo {
 		info.Message = "Appliance rejected the JSON-RPC request"
 	}
 	return info
-}
-
-func truncate(value string, max int) string {
-	if max <= 0 || len(value) <= max {
-		return value
-	}
-	cut := max
-	for cut > 0 && !utf8.RuneStart(value[cut]) {
-		cut--
-	}
-	return value[:cut] + "..."
 }

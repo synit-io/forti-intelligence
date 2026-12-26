@@ -33,12 +33,6 @@ func constrainToolSchema(tool string, schema *jsonschema.Schema) {
 		p.Minimum = &zero
 	}
 	switch tool {
-	case "rate_url", "check_web_filter":
-		schema.Properties["profile"].Description = "FortiManager profile. The ADOM or device must identify one manager when omitted. Without either selector the default applies."
-	case "get_firewall_sessions", "get_policy_inspection", "compare_configuration_revisions", "resolve_address_identity", "get_vpn_status", "get_ha_status", "get_routing_neighbors", "get_sdwan_status", "get_policy_usage":
-		schema.Properties["profile"].Description = "FortiManager profile. Omit only when the device scope identifies one manager."
-	}
-	switch tool {
 	case "get_routing_neighbors":
 		schema.Properties["family"].Enum = []any{"ipv4", "ipv6"}
 		schema.Properties["prefix"].MinLength = new(1)

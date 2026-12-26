@@ -18,7 +18,7 @@ func TestSDWANEvidence(t *testing.T) {
 	d.SDWAN[0].Rules[0].Dst = []string{"all"}
 	m.devices[d.ADOM] = []fortinet.Device{d}
 	m.interfaces[d.ADOM+"/fgt"] = d.Interfaces
-	app.store = inventory.NewStore(map[string]fortinet.Manager{"fmg": &routeInventoryManager{fakeManager: m.fakeManager, device: d}}, 0, 1)
+	app.store = inventory.NewStore(map[string]fortinet.Manager{"fmg": &multiRouteManager{fakeManager: m.fakeManager, routed: map[string]fortinet.Device{d.Name: d}}}, 0, 1)
 	app.store.Refresh(t.Context())
 	scope := DeviceScope{"fmg", d.ADOM, "fgt", "root"}
 	current := ""

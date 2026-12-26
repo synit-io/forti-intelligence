@@ -3,6 +3,7 @@ package fortinet
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -426,7 +427,7 @@ func TestDeniedDeviceReadIsRereadInItsADOM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	results, err := client.ListRoutesBatch(ctxBackground, "test-adom-secondary", []RouteTarget{{Device: "test-device-route", VDOM: "root"}})
+	results, err := client.ListRoutesBatch(context.Background(), "test-adom-secondary", []RouteTarget{{Device: "test-device-route", VDOM: "root"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,16 +448,15 @@ func TestDeniedDeviceReadIsRereadInItsADOM(t *testing.T) {
 	}
 }
 
-var ctxBackground = context.Background()
-
 func TestProxyHTTP400ExplainsParameterRejection(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		request, _ := decodeRPC(t, r)
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": []any{map[string]any{
 			"status": map[string]any{"code": 0}, "url": "/sys/proxy/json",
 			"data": []any{map[string]any{
-				"response": map[string]any{"build": 2878, "http_method": "GET", "http_status": 400, "name": "policy-lookup", "path": "firewall", "status": "error", "vdom": "root", "version": "v7.4.11"},
-				"status":   map[string]any{"code": -6, "message": "Invalid url"}, "target": "test-device-proxy",
+				"http_status": 500,
+				"response":    map[string]any{"build": 2878, "http_method": "GET", "http_status": 400, "name": "policy-lookup", "path": "firewall", "status": "error", "vdom": "root", "version": "v7.4.11"},
+				"status":      map[string]any{"code": -6, "message": "Invalid url"}, "target": "test-device-proxy",
 			}},
 		}}})
 	}))
@@ -467,7 +467,8 @@ func TestProxyHTTP400ExplainsParameterRejection(t *testing.T) {
 	}
 	_, err = client.PolicyLookup(context.Background(), "test-adom-tenant-internal", "test-device-proxy", "root", PolicyLookupRequest{SourceIP: "10.49.0.7", DestinationIP: "10.0.7.3", DestinationPort: 88, Protocol: "tcp", SourceInterface: "z_ad_clients"})
 	info := DescribeError(err)
-	if err == nil || info.Kind != ErrorKindInvalid || !strings.Contains(info.Hint, "srcintf must be an interface name") || info.FortiGateStatus != 400 || strings.Contains(err.Error(), "v7.4.11") {
+	if !errors.Is(err, errRelayedFortiGate) || info.Kind != ErrorKindInvalid || info.Code != -6 || info.FortiGateStatus != 400 ||
+		!strings.Contains(info.Hint, "srcintf must be an interface name") || !strings.Contains(info.Message, "FortiGate response HTTP 400") || strings.Contains(err.Error(), "v7.4.11") {
 		t.Fatalf("error = %v hint = %q", err, info.Hint)
 	}
 }

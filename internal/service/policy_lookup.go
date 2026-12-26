@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -338,11 +339,6 @@ func (s *Service) LookupPolicies(ctx context.Context, input PolicyLookupInput) (
 				},
 			})
 		}
-	}
-	if len(candidates) == 0 {
-		return output, fmt.Errorf("inventory could not identify a FortiGate/interface for source %s and destination %s", input.SourceIP, input.DestinationIP)
-	}
-	if allFallback(candidates) {
 		output.Warnings = append(output.Warnings, "Neither IP matched a known interface subnet; policies were evaluated across all inventoried FortiGates.")
 	}
 	if len(candidates) > 1 {
@@ -355,7 +351,7 @@ func (s *Service) LookupPolicies(ctx context.Context, input PolicyLookupInput) (
 	output.CandidateDevices = make([]PolicyCandidate, 0, len(candidates))
 	for i := range candidates {
 		candidate := &candidates[i]
-		s.routeCandidate(ctx, candidate, sourceIP, destinationIPs, input, snapshot.GeneratedAt)
+		s.routeCandidate(ctx, candidate, sourceIP, destinationIPs, input)
 		for _, warning := range candidate.candidate.Warnings {
 			output.Warnings = append(output.Warnings, fmt.Sprintf("%s/%s/%s: %s", candidate.device.ADOM, candidate.device.Name, candidate.device.VDOMs[0], warning))
 		}
@@ -386,10 +382,6 @@ func (s *Service) LookupPolicies(ctx context.Context, input PolicyLookupInput) (
 			output.Warnings = append(output.Warnings, fmt.Sprintf("The request budget ended before %s/%s was evaluated; repeat the lookup, the reads made so far are cached.", candidate.device.ADOM, candidate.device.Name))
 			continue
 		}
-		vdoms := candidate.device.VDOMs
-		if len(vdoms) == 0 {
-			vdoms = []string{"root"}
-		}
 		// FortiOS evaluates a live policy lookup against the ingress
 		// interface; srcintf must name an interface, never a zone (FortiOS
 		// answers HTTP 400 for a zone). Zones are used for static matching.
@@ -413,16 +405,16 @@ func (s *Service) LookupPolicies(ctx context.Context, input PolicyLookupInput) (
 			_, reason := fortinet.DeviceUnavailable(candidate.device)
 			output.Warnings = append(output.Warnings, fmt.Sprintf("%s/%s is offline (%s): the live policy lookup was skipped and the FortiManager policy configuration was evaluated instead.", candidate.device.ADOM, candidate.device.Name, reason))
 		case len(liveInterfaces) > 0:
-			liveTargets = append(liveTargets, liveTarget{candidate: candidate, manager: manager, vdoms: vdoms, interfaces: liveInterfaces})
+			liveTargets = append(liveTargets, liveTarget{candidate: candidate, manager: manager, interfaces: liveInterfaces})
 		default:
 			output.Warnings = append(output.Warnings, fmt.Sprintf("No source interface was resolved for %s/%s; live policy lookup was skipped and package policies were used.", candidate.device.ADOM, candidate.device.Name))
 		}
 
-		selectedVDOM := selectedVDOMForCandidate(candidate, input.SourceInterface)
+		selectedVDOM := candidate.device.VDOMs[0]
 		gap := policyEvidenceGap(candidate.device, selectedVDOM)
 		if gap != "" {
 			output.Complete = false
-			appendUniqueWarnings(&output, gap)
+			appendUniqueStrings(&output.Warnings, gap)
 		}
 		packages := packageNamesForCandidate(candidate.device, selectedVDOM)
 		scopeUnavailable := packageScopeUnavailable(snapshot, candidate.device.Profile, candidate.device.ADOM)
@@ -485,9 +477,9 @@ func (s *Service) LookupPolicies(ctx context.Context, input PolicyLookupInput) (
 			output.Evaluated.Policies += len(policies)
 			objects, read := objectReads[objectKey]
 			if !read {
-				objects = s.policyObjects(ctx, manager, candidate.device.ADOM, ipv6, true, output.SnapshotAt)
+				objects = s.policyObjects(ctx, manager, candidate.device.ADOM, ipv6, true)
 				objectReads[objectKey] = objects
-				appendUniqueWarnings(&output, objects.warnings...)
+				appendUniqueStrings(&output.Warnings, objects.warnings...)
 				output.Errors = append(output.Errors, objects.errors...)
 				output.Evaluated.AddressObjects += len(objects.addresses)
 				output.Evaluated.ServiceObjects += len(objects.services)
@@ -569,7 +561,6 @@ type packageListing struct {
 type liveTarget struct {
 	candidate  candidateState
 	manager    fortinet.Manager
-	vdoms      []string
 	interfaces []string
 }
 
@@ -609,9 +600,6 @@ func (s *Service) cachedPolicyLookup(ctx context.Context, key string, lookup fun
 		}
 		s.cacheMu.Lock()
 		if s.cacheWriteAllowed(epoch) {
-			if s.liveLookupCache == nil {
-				s.liveLookupCache = make(map[string]liveLookupEntry)
-			}
 			evictOlderThan(s.liveLookupCache, liveLookupTTL, func(entry liveLookupEntry) time.Time { return entry.created })
 			if len(s.liveLookupCache) >= maxLiveLookupEntries {
 				var oldestKey string
@@ -649,13 +637,10 @@ func (s *Service) runLiveLookups(ctx context.Context, output *PolicyLookupOutput
 	timedOut := make(map[string]bool)
 	for _, target := range targets {
 		device := target.candidate.device
+		vdom := device.VDOMs[0]
 		deviceKey := device.Profile + "\x00" + device.ADOM + "\x00" + device.Name
 		for _, protocol := range protocols {
 			for _, sourceInterface := range target.interfaces {
-				vdom := vdomForInterface(device.Interfaces, sourceInterface)
-				if vdom == "" {
-					vdom = target.vdoms[0]
-				}
 				for _, destinationIP := range destinationIPs {
 					if target.candidate.destinations[destinationScope{destinationIP.String(), protocol}].localTraffic() {
 						continue
@@ -894,7 +879,6 @@ func (s *Service) resolveDestination(ctx context.Context, value string) (resolve
 		return resolvedDestination{}, fmt.Errorf("destination_ip is required")
 	}
 	if ip := net.ParseIP(value); ip != nil {
-		ip = append(net.IP(nil), ip...)
 		return resolvedDestination{
 			info: DestinationResolution{Input: value, Resolver: "literal", Addresses: []string{ip.String()}},
 			ips:  []net.IP{ip},
@@ -904,7 +888,6 @@ func (s *Service) resolveDestination(ctx context.Context, value string) (resolve
 	if err := validateDestinationHostname(host); err != nil {
 		return resolvedDestination{}, err
 	}
-	// Use cached DNS lookups to reduce external DNS calls
 	addresses, err := s.lookupIPAddrWithCache(ctx, host)
 	if err != nil {
 		return resolvedDestination{}, fmt.Errorf("resolve destination hostname %q: %w", value, err)
@@ -934,12 +917,7 @@ func (s *Service) resolveDestination(ctx context.Context, value string) (resolve
 			canonicalName = canonical
 		}
 	}
-	resolved := resolvedDestination{info: DestinationResolution{Input: value, CanonicalName: canonicalName, Resolver: "system"}, ips: ips}
-	resolved.info.Addresses = make([]string, 0, len(ips))
-	for _, ip := range ips {
-		resolved.info.Addresses = append(resolved.info.Addresses, ip.String())
-	}
-	return resolved, nil
+	return resolvedDestination{info: DestinationResolution{Input: value, CanonicalName: canonicalName, Resolver: "system", Addresses: ipStrings(ips)}, ips: ips}, nil
 }
 
 func (d resolvedDestination) sameIPVersionAs(sourceIP net.IP) []net.IP {
@@ -995,11 +973,11 @@ func forwardingEvidenceGap(device fortinet.Device, vdom string) string {
 		case "list_interfaces":
 			missing = append(missing, "interfaces")
 		case "list_interface_zones":
-			if len(device.FailedZoneVDOMs) == 0 || containsString(device.FailedZoneVDOMs, vdom) {
+			if len(device.FailedZoneVDOMs) == 0 || slices.Contains(device.FailedZoneVDOMs, vdom) {
 				missing = append(missing, "zones")
 			}
 		case "list_routes":
-			if len(device.FailedRouteVDOMs) == 0 || containsString(device.FailedRouteVDOMs, vdom) {
+			if len(device.FailedRouteVDOMs) == 0 || slices.Contains(device.FailedRouteVDOMs, vdom) {
 				missing = append(missing, "routes")
 			}
 		}
@@ -1086,7 +1064,7 @@ func policyCandidate(device fortinet.Device, sourceIP net.IP, destinationIPs []n
 
 // Once a device is selected, even by fallback, every flow needs its own
 // forwarding decision. The aggregate is only for display.
-func (s *Service) routeCandidate(ctx context.Context, state *candidateState, sourceIP net.IP, destinationIPs []net.IP, input PolicyLookupInput, snapshotAt time.Time) {
+func (s *Service) routeCandidate(ctx context.Context, state *candidateState, sourceIP net.IP, destinationIPs []net.IP, input PolicyLookupInput) {
 	base := state.candidate
 	state.destinations = make(map[destinationScope]PolicyCandidate)
 	for _, destination := range destinationIPs {
@@ -1094,7 +1072,7 @@ func (s *Service) routeCandidate(ctx context.Context, state *candidateState, sou
 			flow := base
 			routeInput := input
 			routeInput.Protocol = protocol
-			s.routePolicyFlow(ctx, state.device, sourceIP, destination, routeInput, snapshotAt, &flow)
+			s.routePolicyFlow(ctx, state.device, sourceIP, destination, routeInput, &flow)
 			state.destinations[destinationScope{destination.String(), protocol}] = flow
 			state.candidate.DestinationInterfaces = append(state.candidate.DestinationInterfaces, flow.DestinationInterfaces...)
 			state.candidate.DestinationZones = append(state.candidate.DestinationZones, flow.DestinationZones...)
@@ -1148,7 +1126,7 @@ func (c PolicyCandidate) routeUncertain() bool {
 
 // Candidate selection is independent of forwarding. Only after selecting a
 // device do we apply the same route precedence as resolve_route.
-func (s *Service) routePolicyFlow(ctx context.Context, device fortinet.Device, src, dst net.IP, input PolicyLookupInput, snapshotAt time.Time, flow *PolicyCandidate) {
+func (s *Service) routePolicyFlow(ctx context.Context, device fortinet.Device, src, dst net.IP, input PolicyLookupInput, flow *PolicyCandidate) {
 	vdom := device.VDOMs[0]
 	tuple := routeTuple{srcPort: input.SourcePort, dstPort: input.DestinationPort, ingress: uniqueStrings(append(slices.Clone(flow.SourceInterfaces), flow.SourceZones...))}
 	tuple.src, _ = netip.AddrFromSlice(src)
@@ -1159,7 +1137,7 @@ func (s *Service) routePolicyFlow(ctx context.Context, device fortinet.Device, s
 		tuple.dst, tuple.dstPort = netip.MustParseAddr(f.DestinationIP), f.DestinationPort
 	}
 	var sink inventory.RouteResult
-	resolver, notes := s.routeResolver(ctx, device, vdom, tuple.dst.Is6(), snapshotAt, &sink)
+	resolver, notes := s.routeResolver(ctx, device, vdom, tuple.dst.Is6(), &sink)
 	decision := evaluateRouting(device, vdom, tuple, resolver)
 	decision.Protocol = input.Protocol
 	decision.Notes = append(decision.Notes, notes...)
@@ -1285,24 +1263,6 @@ func usableInterfaceNetwork(network *net.IPNet) bool {
 	return bits != 0 && ones != 0
 }
 
-func vdomForInterface(interfaces []fortinet.Interface, name string) string {
-	for _, iface := range interfaces {
-		if interfaceSelectorMatches(iface, name) {
-			return iface.VDOM
-		}
-	}
-	return ""
-}
-
-func allFallback(candidates []candidateState) bool {
-	for _, candidate := range candidates {
-		if candidate.candidate.Resolution != "fallback-all-inventory-devices" {
-			return false
-		}
-	}
-	return len(candidates) > 0
-}
-
 func matchingInventoryErrors(snapshot inventory.Snapshot, input PolicyLookupInput) []inventory.RefreshError {
 	result := make([]inventory.RefreshError, 0)
 	for _, refreshError := range snapshot.Errors {
@@ -1356,23 +1316,6 @@ func differenceIPStrings(all, included []net.IP) []string {
 	return result
 }
 
-func selectedVDOMForCandidate(candidate candidateState, explicitInterface string) string {
-	if explicitInterface != "" {
-		if vdom := vdomForInterface(candidate.device.Interfaces, explicitInterface); vdom != "" {
-			return vdom
-		}
-	}
-	for _, interfaceName := range candidate.candidate.SourceInterfaces {
-		if vdom := vdomForInterface(candidate.device.Interfaces, interfaceName); vdom != "" {
-			return vdom
-		}
-	}
-	if len(candidate.device.VDOMs) == 1 {
-		return candidate.device.VDOMs[0]
-	}
-	return ""
-}
-
 func packageNamesForCandidate(device fortinet.Device, vdom string) []string {
 	if len(device.PackageTargets) == 0 {
 		return uniqueStrings(device.Packages)
@@ -1386,15 +1329,6 @@ func packageNamesForCandidate(device fortinet.Device, vdom string) []string {
 	return uniqueStrings(packages)
 }
 
-func appendUniqueWarnings(output *PolicyLookupOutput, warnings ...string) {
-	for _, warning := range warnings {
-		if warning == "" || containsString(output.Warnings, warning) {
-			continue
-		}
-		output.Warnings = append(output.Warnings, warning)
-	}
-}
-
 func matchPolicy(policy fortinet.FirewallPolicy, candidate candidateState, packageName string, input PolicyLookupInput, sourceIP, destinationIP net.IP, addresses *addressResolver, services *serviceResolver) (bool, PolicyMatch) {
 	if strings.EqualFold(policy.Status, "disable") {
 		return false, PolicyMatch{}
@@ -1402,26 +1336,9 @@ func matchPolicy(policy fortinet.FirewallPolicy, candidate candidateState, packa
 	if policy.Device != "" && policy.Device != candidate.device.Name {
 		return false, PolicyMatch{}
 	}
-	if policy.VDOM != "" && len(candidate.device.VDOMs) > 0 && !containsString(candidate.device.VDOMs, policy.VDOM) {
+	matchVDOM := candidate.device.VDOMs[0]
+	if policy.VDOM != "" && policy.VDOM != matchVDOM {
 		return false, PolicyMatch{}
-	}
-
-	matchVDOM := policy.VDOM
-	if matchVDOM == "" {
-		for _, interfaceName := range append(append([]string{}, candidate.candidate.SourceInterfaces...), candidate.candidate.DestinationInterfaces...) {
-			interfaceVDOM := vdomForInterface(candidate.device.Interfaces, interfaceName)
-			if interfaceVDOM == "" {
-				continue
-			}
-			if matchVDOM != "" && matchVDOM != interfaceVDOM {
-				matchVDOM = ""
-				break
-			}
-			matchVDOM = interfaceVDOM
-		}
-	}
-	if matchVDOM == "" && len(candidate.device.VDOMs) == 1 {
-		matchVDOM = candidate.device.VDOMs[0]
 	}
 	match := PolicyMatch{
 		UncertainEgress: candidate.candidate.routeUncertain(),
@@ -1439,9 +1356,6 @@ func matchPolicy(policy fortinet.FirewallPolicy, candidate candidateState, packa
 		return false, PolicyMatch{}
 	}
 	match.Warnings = append(match.Warnings, candidate.candidate.Warnings...)
-	if match.VDOM == "" {
-		match.Warnings = append(match.Warnings, "VDOM could not be uniquely resolved from the policy and inventory.")
-	}
 
 	// FortiOS 6.4+ keeps IPv4 and IPv6 addresses (and internet services) of
 	// one policy in separate columns; only the flow's family applies.
@@ -2150,17 +2064,11 @@ func validateICMP(protocol string, icmpType, icmpCode *int) error {
 }
 
 func bytesCompare(left, right net.IP) int {
-	left = left.To16()
-	right = right.To16()
-	for i := 0; i < len(left) && i < len(right); i++ {
-		if left[i] < right[i] {
-			return -1
-		}
-		if left[i] > right[i] {
-			return 1
-		}
+	left, right = left.To16(), right.To16()
+	if left == nil || right == nil {
+		return 0
 	}
-	return 0
+	return bytes.Compare(left, right)
 }
 
 func uniqueStrings(values []string) []string {
@@ -2178,10 +2086,6 @@ func uniqueStrings(values []string) []string {
 	}
 	sort.Strings(result)
 	return result
-}
-
-func containsString(values []string, wanted string) bool {
-	return slices.Contains(values, wanted)
 }
 
 func containsFold(values []string, wanted string) bool {

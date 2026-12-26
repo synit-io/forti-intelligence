@@ -100,26 +100,21 @@ func parseWebFilterProfiles(result any) []WebFilterProfile {
 		}
 		profile := WebFilterProfile{
 			Name:           name,
-			Comment:        stringValueValue(field(record, "comment", "comments")),
 			InspectionMode: stringValueValue(field(record, "inspection-mode", "inspection_mode")),
 			FeatureSet:     stringValueValue(field(record, "feature-set", "feature_set")),
-			Raw:            record,
 		}
 		if ftgd := subObject(field(record, "ftgd-wf", "ftgd_wf")); ftgd != nil {
-			profile.FortiGuardOptions = stringSlice(field(ftgd, "options"))
-			for _, option := range profile.FortiGuardOptions {
+			for _, option := range stringSlice(field(ftgd, "options")) {
 				if strings.EqualFold(strings.TrimSpace(option), "ftgd-disable") {
 					profile.FortiGuardDisabled = true
 				}
 			}
 			for _, entry := range recordMaps(field(ftgd, "filters")) {
 				profile.Filters = append(profile.Filters, CategoryFilter{
-					ID:            intValue(field(entry, "id")),
-					Category:      categoryReferenceString(field(entry, "category")),
-					Action:        strings.ToLower(strings.TrimSpace(stringValueValue(field(entry, "action")))),
-					Log:           boolValue(field(entry, "log")),
-					WarningPrompt: stringValueValue(field(entry, "warning-prompt", "warning_prompt")),
-					AuthGroups:    stringSlice(field(entry, "auth-usr-grp", "auth_usr_grp")),
+					ID:       intValue(field(entry, "id")),
+					Category: categoryReferenceString(field(entry, "category")),
+					Action:   strings.ToLower(strings.TrimSpace(stringValueValue(field(entry, "action")))),
+					Log:      boolValue(field(entry, "log")),
 				})
 			}
 		}
@@ -155,9 +150,8 @@ func parseURLFilterTables(result any) []URLFilterTable {
 	tables := make([]URLFilterTable, 0, len(records))
 	for _, record := range records {
 		table := URLFilterTable{
-			ID:      intValue(field(record, "id")),
-			Name:    stringValueValue(field(record, "name", "mkey")),
-			Comment: stringValueValue(field(record, "comment", "comments")),
+			ID:   intValue(field(record, "id")),
+			Name: stringValueValue(field(record, "name", "mkey")),
 		}
 		if table.Name == "" && table.ID == 0 {
 			continue
@@ -201,10 +195,9 @@ func parseLocalRatings(result any) []LocalRating {
 			continue
 		}
 		ratings = append(ratings, LocalRating{
-			URL:     target,
-			Rating:  stringSlice(field(record, "rating")),
-			Status:  strings.ToLower(strings.TrimSpace(stringValueValue(field(record, "status")))),
-			Comment: stringValueValue(field(record, "comment", "comments")),
+			URL:    target,
+			Rating: stringSlice(field(record, "rating")),
+			Status: strings.ToLower(strings.TrimSpace(stringValueValue(field(record, "status")))),
 		})
 	}
 	return ratings
@@ -333,11 +326,7 @@ func (c *FortiManager) ReadWebFilterObjects(ctx context.Context, adom string) We
 	for index, entry := range tables {
 		value, itemErr := any(nil), batchErr
 		if itemErr == nil {
-			if index < len(items) {
-				value, itemErr = items[index].Value, items[index].Err
-			} else {
-				itemErr = newRPCFailure(ErrorInfo{Kind: ErrorKindResponse, Message: "FortiManager returned no batch item", Resource: entry.param["url"].(string)}, nil)
-			}
+			value, itemErr = items[index].Value, items[index].Err
 		}
 		if itemErr != nil && entry.stage == "list_profile_groups" && DescribeError(itemErr).Kind == ErrorKindInvalid && ctx.Err() == nil {
 			// Releases that reject the field projection answer the full read.
@@ -442,11 +431,6 @@ type ratingForm struct {
 	payload map[string]any
 }
 
-// ratingForms lists the FortiOS rating lookup request forms in preference
-// order. FortiOS 7.4 answers GET on .../utm/rating-lookup with HTTP 405
-// (no action); monitor reads use the "select" action. The GET forms work
-// with a read-only FortiManager JSON API account. POST needs an account that
-// may send request bodies through the proxy and is tried last.
 func ratingForms(target string) []ratingForm {
 	plain := url.Values{}
 	plain.Set("url", target)
@@ -485,7 +469,7 @@ func (c *FortiManager) LookupURLRating(ctx context.Context, adom, device, vdom, 
 	}
 	c.ratingMu.Unlock()
 	if blockedErr != nil {
-		return URLRating{URL: target}, compactFailure(fmt.Sprintf("FortiGuard rating through FortiManager is unavailable for this API account on this FortiGate (found %s ago, checked again after %s)", time.Since(blockedUntil.Add(-ratingBlockTTL)).Round(time.Second), blockedUntil.Format(time.RFC3339)), blockedErr, "")
+		return URLRating{URL: target}, compactFailure(fmt.Sprintf("FortiGuard rating through FortiManager is unavailable for this API account on this FortiGate (found %s ago, checked again after %s)", time.Since(blockedUntil.Add(-ratingBlockTTL)).Round(time.Second), blockedUntil.Format(time.RFC3339)), blockedErr)
 	}
 	forms := ratingForms(target)
 	order := make([]int, 0, len(forms))
@@ -533,7 +517,7 @@ func (c *FortiManager) LookupURLRating(ctx context.Context, adom, device, vdom, 
 		}
 		lastErr = err
 		info := DescribeError(err)
-		failures = append(failures, form.label+": "+shortErrorReason(err))
+		failures = append(failures, form.label+": "+shortErrorReason(info))
 		if form.action == "post" && info.Kind == ErrorKindPermission {
 			// A refusal relayed from one FortiGate says nothing about the
 			// FortiManager account. Try GET without changing other lookups.
@@ -578,7 +562,7 @@ func (c *FortiManager) LookupURLRating(ctx context.Context, adom, device, vdom, 
 		c.ratingMu.Unlock()
 		return URLRating{URL: target}, blocked
 	}
-	return URLRating{URL: target}, compactFailure(summary, lastErr, "")
+	return URLRating{URL: target}, compactFailure(summary, lastErr)
 }
 
 var ratingCategoryKeys = []string{"category", "categories", "cat", "category_id", "category-id", "categoryid", "rating", "ratings"}
@@ -592,7 +576,7 @@ var ratingNameKeys = []string{"categoryname", "category_name", "category-name", 
 // names but the static table does not know is kept as a name so the caller
 // can resolve it through the FortiGate's category list.
 func parseURLRating(target string, result ProxyResult) URLRating {
-	rating := URLRating{URL: target, Resource: result.Resource, Raw: result.Data}
+	rating := URLRating{URL: target, Resource: result.Resource}
 	ids := make(map[int]struct{})
 	names := make(map[string]struct{})
 	addName := func(value any) {

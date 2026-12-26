@@ -55,16 +55,16 @@ func TestAuditSyslogConfiguration(t *testing.T) {
 			}
 		})
 	}
-	for _, settings := range []string{
-		"      targte: tls://logs.example.net:6514",
-		"      target: tls://logs.example.net:6514\n      ca_file: " + path + ".missing",
-		"      target: tls://logs.example.net:6514\n      ca_file: " + path,
+	for _, tc := range []struct{ settings, want string }{
+		{"      targte: tls://logs.example.net:6514", "targte"},
+		{"      target: tls://logs.example.net:6514\n      ca_file: " + path + ".missing", "server.audit.syslog.ca_file:"},
+		{"      target: tls://logs.example.net:6514\n      ca_file: " + path, "server.audit.syslog.ca_file has no readable PEM certificates"},
 	} {
-		if err := os.WriteFile(path, []byte("server:\n  audit:\n    syslog:\n"+settings+"\n"), 0600); err != nil {
+		if err := os.WriteFile(path, []byte("server:\n  audit:\n    syslog:\n"+tc.settings+analyzerYAML), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := Load(path); err == nil {
-			t.Fatalf("accepted invalid settings: %s", settings)
+		if _, err := Load(path); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("Load() error = %v, want %q", err, tc.want)
 		}
 	}
 }
@@ -171,6 +171,11 @@ func TestLoadSelectsIndependentNamedProfiles(t *testing.T) {
 server:
   refresh_interval: 1m
 profiles:
+  - name: fmg-secondary
+    product: fortimanager
+    url: https://fmg-secondary.example.invalid
+    username: backup
+    password: backup-secret
   - name: fmg-primary
     product: fortimanager
     url: https://fmg.example.invalid
@@ -183,11 +188,6 @@ profiles:
     username: ${FAZ_USER}
     password: ${FAZ_PASS}
     default: true
-  - name: fmg-secondary
-    product: fortimanager
-    url: https://fmg-secondary.example.invalid
-    username: backup
-    password: backup-secret
 `)
 	if err := os.WriteFile(path, contents, 0o600); err != nil {
 		t.Fatal(err)
@@ -199,15 +199,34 @@ profiles:
 	}
 	fmg, err := cfg.Profile("", ProductFortiManager)
 	if err != nil || fmg.Name != "fmg-primary" || fmg.Username != "fmg-reader" || fmg.Password != "fmg-secret" {
-		t.Fatalf("default FMG profile = %#v, %v", fmg, err)
+		t.Fatalf("default FMG profile = %q, error = %v", fmg.Name, err)
 	}
 	faz, err := cfg.Profile("", ProductFortiAnalyzer)
 	if err != nil || faz.Name != "faz-primary" || faz.Username != "faz-reader" || faz.Password != "faz-secret" {
-		t.Fatalf("default FAZ profile = %#v, %v", faz, err)
+		t.Fatalf("default FAZ profile = %q, error = %v", faz.Name, err)
 	}
 	secondary, err := cfg.Profile("fmg-secondary", ProductFortiManager)
-	if err != nil || secondary.Username != "backup" {
-		t.Fatalf("named secondary profile = %#v, %v", secondary, err)
+	if err != nil || secondary.Name != "fmg-secondary" || secondary.Username != "backup" {
+		t.Fatalf("named secondary profile = %q, error = %v", secondary.Name, err)
+	}
+}
+
+func TestServerDurationValidationOrder(t *testing.T) {
+	cfg := Default()
+	cfg.Profiles = []ProfileConfig{{Name: "faz", Product: ProductFortiAnalyzer, URL: "https://faz.invalid", APIKey: "test"}}
+	cfg.Server.RefreshInterval, cfg.Server.RequestTimeout, cfg.Server.RefreshTimeout = "0", "bad", "-1s"
+	for _, tc := range []struct {
+		setting *string
+		want    string
+	}{
+		{&cfg.Server.RefreshInterval, "refresh_interval: must be greater than zero"},
+		{&cfg.Server.RequestTimeout, "request_timeout: time: invalid duration"},
+		{&cfg.Server.RefreshTimeout, "refresh_timeout: must be greater than zero"},
+	} {
+		if err := cfg.Validate(); err == nil || !strings.HasPrefix(err.Error(), tc.want) {
+			t.Fatalf("Validate() error = %v, want %q", err, tc.want)
+		}
+		*tc.setting = "1m"
 	}
 }
 

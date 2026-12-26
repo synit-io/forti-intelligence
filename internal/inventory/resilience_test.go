@@ -71,13 +71,13 @@ func TestInterfaceRetryBudget(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			results, _ := refreshInterfaceBatch(t.Context(), make(chan struct{}, 1), make(chan struct{}, 1), client, "test-adom-one", []string{"edge"})
+			results, _ := refreshInterfaceBatch(t.Context(), make(chan struct{}, 1), client, "test-adom-one", []string{"edge"})
 			row := results["edge"]
 			failure := row.InterfaceError
 			if tc.zones {
 				failure = row.ZoneError
 			}
-			if got := refreshErrorFrom("fmg", "test-adom-one", "edge", "", "read", failure, 1); got.Attempts != 3 {
+			if got := refreshErrorFrom("fmg", "test-adom-one", "edge", "read", failure, 1); got.Attempts != 3 {
 				t.Errorf("reported attempts=%d", got.Attempts)
 			}
 			if !tc.zones {

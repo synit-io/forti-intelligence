@@ -44,10 +44,6 @@ func TestInventoryUsesProfileKeyWhenRatingAccountIsConfigured(t *testing.T) {
 			}
 			result = append(result, item)
 		}
-		if len(result) == 1 {
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": result})
-			return
-		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": result})
 	}))
 	defer server.Close()

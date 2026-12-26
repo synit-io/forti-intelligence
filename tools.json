@@ -387,7 +387,7 @@
             "type": "boolean"
           },
           "profile": {
-            "description": "FortiManager profile name from the server configuration. The default profile is used when omitted.",
+            "description": "FortiManager profile. Omit only when the device scope identifies one manager.",
             "type": "string"
           },
           "vdom": {
@@ -424,7 +424,7 @@
             "type": "string"
           },
           "profile": {
-            "description": "FortiManager profile name from the server configuration. The default profile is used when omitted.",
+            "description": "FortiManager profile. Omit only when the device scope identifies one manager.",
             "type": "string"
           },
           "resource": {
@@ -577,7 +577,7 @@
             "type": "integer"
           },
           "profile": {
-            "description": "FortiManager profile name. The default profile is used when omitted.",
+            "description": "FortiManager profile. Omit only when the device scope identifies one manager.",
             "type": "string"
           },
           "source_ip": {
@@ -622,7 +622,7 @@
             "type": "string"
           },
           "profile": {
-            "description": "FortiManager profile name. The default profile is used when omitted.",
+            "description": "FortiManager profile. Omit only when the device scope identifies one manager.",
             "type": "string"
           },
           "vdom": {
@@ -659,7 +659,7 @@
             "type": "string"
           },
           "profile": {
-            "description": "FortiManager profile name. The default profile is used when omitted.",
+            "description": "FortiManager profile. Omit only when the device scope identifies one manager.",
             "type": "string"
           },
           "vdom": {
@@ -1018,7 +1018,7 @@
             "type": "string"
           },
           "device": {
-            "description": "FortiGate name, used only to find the ADOM when adom is omitted",
+            "description": "FortiGate name. Helps select one manager when profile is omitted and supplies the ADOM when adom is omitted.",
             "type": "string"
           },
           "name": {
@@ -1026,7 +1026,7 @@
             "type": "string"
           },
           "profile": {
-            "description": "FortiManager profile. The default profile is used when omitted.",
+            "description": "FortiManager profile. Omit only when the ADOM and any device supplied identify one manager.",
             "type": "string"
           }
         },
@@ -1462,7 +1462,7 @@
             "type": "integer"
           },
           "profile": {
-            "description": "FortiManager profile name from the server configuration. The default profile is used when omitted.",
+            "description": "FortiManager profile. Omit only when the ADOM and any device supplied identify one manager.",
             "type": "string"
           }
         },
@@ -1513,7 +1513,7 @@
             "type": "integer"
           },
           "profile": {
-            "description": "FortiManager profile name from the server configuration. The default profile is used when omitted.",
+            "description": "FortiManager profile. Omit only when the ADOM identifies one manager. A device can supply the ADOM.",
             "type": "string"
           }
         },

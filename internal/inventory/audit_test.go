@@ -24,7 +24,7 @@ func (r *zoneRetryReader) ListInterfacesBatch(context.Context, string, []string)
 
 func TestRetryRetainsInterfacesAfterZoneFailure(t *testing.T) {
 	reader := &zoneRetryReader{}
-	results, attempts := refreshInterfaceBatch(context.Background(), make(chan struct{}, 1), make(chan struct{}, 1), reader, "test-adom-primary", []string{"edge"})
+	results, attempts := refreshInterfaceBatch(context.Background(), make(chan struct{}, 1), reader, "test-adom-primary", []string{"edge"})
 	result := results["edge"]
 	if len(result.Interfaces) != 1 || result.InterfaceError != nil || result.ZoneError == nil || attempts["edge"] != 3 {
 		t.Fatalf("result=%+v attempts=%v", result, attempts)

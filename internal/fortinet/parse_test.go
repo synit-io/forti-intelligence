@@ -200,7 +200,7 @@ func TestParseInterfacesComputesNetworksAndZone(t *testing.T) {
 		t.Fatalf("interface = %#v, want primary network and zone", iface)
 	}
 	for _, want := range []string{"10.0.0.0/24", "10.0.1.0/24", "2001:db8:1::/64"} {
-		if !containsString(iface.Networks, want) {
+		if !slices.Contains(iface.Networks, want) {
 			t.Fatalf("interface networks = %#v, missing %q", iface.Networks, want)
 		}
 	}
@@ -245,32 +245,24 @@ func TestParseInterfacesHandlesFortiOSVDOMArraysAndUnconfiguredNetworks(t *testi
 }
 
 func TestParseInterfaceZonesMapsMembers(t *testing.T) {
-	interfaces := []Interface{{Name: "port1"}, {Name: "port2"}, {Name: "port3"}}
 	memberships := parseInterfaceZones([]any{map[string]any{
 		"status": map[string]any{"code": 0},
 		"data": []any{map[string]any{
 			"name": "inside", "interface": []any{"port1", "port2"},
 		}},
 	}})
-	applyInterfaceZones(interfaces, memberships)
-	if interfaces[0].Zone != "inside" || interfaces[1].Zone != "inside" || interfaces[2].Zone != "" {
-		t.Fatalf("interfaces = %#v, want port1/port2 in inside zone", interfaces)
+	if !slices.Equal(memberships, []interfaceZoneMembership{{"port1", "inside"}, {"port2", "inside"}}) {
+		t.Fatalf("memberships = %#v, want port1/port2 in inside zone", memberships)
 	}
 }
 
 func TestParseInterfaceZonesReadsMapKeyedMembers(t *testing.T) {
-	interfaces := []Interface{{Name: "port1"}}
 	memberships := parseInterfaceZones([]any{map[string]any{
 		"data": []any{map[string]any{"name": "inside", "interface": map[string]any{"port1": map[string]any{}}}},
 	}})
-	applyInterfaceZones(interfaces, memberships)
-	if interfaces[0].Zone != "inside" {
-		t.Fatalf("interfaces = %#v, want port1 in inside zone", interfaces)
+	if !slices.Equal(memberships, []interfaceZoneMembership{{"port1", "inside"}}) {
+		t.Fatalf("memberships = %#v, want port1 in inside zone", memberships)
 	}
-}
-
-func containsString(values []string, want string) bool {
-	return slices.Contains(values, want)
 }
 
 func TestParseRoutingInstances(t *testing.T) {

@@ -55,10 +55,7 @@ func buildOwnershipIndex(snapshot Snapshot) map[netip.Prefix][]OwnershipCandidat
 	index := make(map[netip.Prefix][]OwnershipCandidate)
 	for _, device := range snapshot.Devices {
 		for _, iface := range device.Interfaces {
-			vdom := iface.VDOM
-			if vdom == "" {
-				vdom = "root"
-			}
+			vdom := firstNonEmptyVDOM(iface.VDOM)
 			candidate := OwnershipCandidate{VRF: iface.VRF, Profile: device.Profile, ADOM: device.ADOM, Device: device.Name, Serial: device.Serial, VDOM: vdom, Interface: iface.Name, Zone: iface.Zone, InterfaceIP: iface.IP, ConnectionStatus: device.ConnectionStatus, InterfaceStatus: iface.Status, DataAsOf: device.DataAsOf}
 			for _, target := range device.PackageTargets {
 				if target.VDOM == "" || target.VDOM == vdom {

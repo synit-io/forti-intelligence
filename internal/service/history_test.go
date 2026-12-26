@@ -19,9 +19,6 @@ func TestIncidentHistory(t *testing.T) {
 			a := &focusAnalyzer{}
 			m := &deskManager{fakeManager: manager.fakeManager}
 			app := New(base.cfg, base.store, map[string]fortinet.Manager{"fmg": m}, map[string]fortinet.Analyzer{"faz": a})
-			m.proxyOverride = func(string) (any, error) {
-				return []any{map[string]any{"srcip": "10.1.0.10", "dstip": "10.30.0.20", "srcport": 54321, "dstport": 443, "proto": 6, "transip": "192.0.2.99", "transport": 60000}}, nil
-			}
 			scopes := []DeviceScope{{"fmg", adom, "fgt", "root"}, {"fmg", adom, "core", "root"}}
 			a.devices = []map[string]any{{"devname": "branch-log", "sn": "FGT123"}, {"devname": "core-log", "sn": "FGT456"}}
 			if scenario == "missing mapping" {
@@ -97,14 +94,15 @@ func TestIncidentHistory(t *testing.T) {
 
 func TestIncidentInputsAndDNAT(t *testing.T) {
 	app, _, _ := deskFixture(t)
-	in := InvestigateInput{SourceIP: "192.0.2.5", DestinationIP: "192.0.2.6", SourcePort: 54123, DestinationPort: 443, Protocol: "tcp"}
-	if _, err := app.InvestigateHistory(t.Context(), in, nil, ""); err == nil {
-		t.Fatal("missing window accepted")
+	in := InvestigateInput{SourceIP: "192.0.2.5", DestinationIP: "192.0.2.6", SourcePort: 54123, DestinationPort: 443, Protocol: "tcp", LogProfile: "faz", LogADOM: "test-adom-analyzer"}
+	hops := []DeviceScope{{"fmg", "test-adom-branch", "fgt", "root"}}
+	if _, err := app.InvestigateHistory(t.Context(), in, hops, ""); err == nil || !strings.Contains(err.Error(), "log_start before log_end") {
+		t.Fatalf("missing window: %v", err)
 	}
-	in.LogProfile, in.LogADOM, in.LogEnd = "faz", "test-adom-analyzer", time.Now()
+	in.LogEnd = time.Now()
 	in.LogStart = in.LogEnd.Add(-time.Minute)
-	if _, err := app.InvestigateHistory(t.Context(), in, nil, ""); err == nil {
-		t.Fatal("unscoped search accepted")
+	if _, err := app.InvestigateHistory(t.Context(), in, nil, ""); err == nil || !strings.Contains(err.Error(), "each historical hop requires") {
+		t.Fatalf("missing hop: %v", err)
 	}
 	f := WireFlow{SourceIP: in.SourceIP, DestinationIP: in.DestinationIP, SourcePort: in.SourcePort, DestinationPort: 443, Protocol: "tcp"}
 	row := map[string]any{"tranip": "10.0.0.1", "tranport": "8443"}

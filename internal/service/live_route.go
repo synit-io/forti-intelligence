@@ -3,9 +3,9 @@ package service
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -42,10 +42,7 @@ type LiveRouteNextHop struct {
 }
 
 func (s *Service) liveRoute(ctx context.Context, snapshot inventory.Snapshot, scope inventory.RouteQuery, dest netip.Addr) *LiveRouteEvidence {
-	resource := "/api/v2/monitor/router/ipv4"
-	if dest.Is6() {
-		resource = "/api/v2/monitor/router/ipv6"
-	}
+	resource := "/api/v2/monitor/router/" + routeFamily(dest)
 	evidence := &LiveRouteEvidence{
 		DeviceScope: DeviceScope{Profile: scope.Profile, ADOM: scope.ADOM, Device: scope.Device, VDOM: scope.VDOM}, VRF: scope.VRF,
 		Status: "unavailable", Resource: resource, Matches: []LiveRouteMatch{},
@@ -168,13 +165,8 @@ func readLiveRoute(proxy fortinet.ProxyResult, dest netip.Addr, evidence *LiveRo
 	if missingVRF {
 		partial("Some matching rows omit VRF. They are grouped separately and cannot establish equal-cost paths in a known routing instance.")
 	}
-	vrfs := make([]int, 0, len(best))
-	for vrf := range best {
-		vrfs = append(vrfs, vrf)
-	}
-	sort.Ints(vrfs)
 	unknownCost := false
-	for _, vrf := range vrfs {
+	for _, vrf := range slices.Sorted(maps.Keys(best)) {
 		match := best[vrf].match
 		hops := match.NextHops
 		type cost struct {

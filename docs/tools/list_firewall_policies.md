@@ -8,7 +8,7 @@ Review the policy rows behind a decision, including rule order, addresses, servi
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
-| `profile` | string | No | FortiManager profile name from the server configuration. The default profile is used when omitted. |
+| `profile` | string | No | FortiManager profile. Omit only when the ADOM and any device supplied identify one manager. |
 | `adom` | string | No | ADOM containing the policy package; taken from the inventory when device is given |
 | `package` | string | No | Policy package name or nested path such as folder/package; all packages of the ADOM (or of the device) when omitted |
 | `device` | string | No | Limit to packages assigned to this managed FortiGate |

@@ -47,7 +47,7 @@ func (s *Service) investigateLogs(ctx context.Context, input InvestigateInput, o
 		output.Warnings = append(output.Warnings, "logs: "+scopeNote)
 	}
 	logs, err := s.investigationSearch(ctx, input, output.Route, request, device.Serial, vdom)
-	if scopeNote != "" && logResultUsable(logs) {
+	if scopeNote != "" && LogResultUsable(logs) {
 		logs.Warnings = append(logs.Warnings, scopeNote)
 	}
 	return logs, err

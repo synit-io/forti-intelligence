@@ -77,7 +77,7 @@ func TestZonesUseInterfaceVDOMAndKeepPartialResults(t *testing.T) {
 }
 
 func TestSessionDetectionIgnoresDiagnosticHintAndResource(t *testing.T) {
-	err := newRPCFailure(ErrorInfo{Code: -11, Message: "No permission for the resource", Resource: "/session/status", Hint: "Verify the API session"}, nil)
+	err := newRPCFailure(ErrorInfo{Code: -11, Message: "No permission for the resource", Resource: "/session expired/status", Hint: "Check for an invalid session"}, nil)
 	if isSessionError(err) {
 		t.Fatal("permission error triggered session renewal")
 	}

@@ -212,13 +212,11 @@ func (s *Service) Investigate(ctx context.Context, input InvestigateInput) (Inve
 			ratingInput.Profile, ratingInput.ADOM, ratingInput.Device, ratingInput.VDOM = hop.Profile, hop.ADOM, hop.Device, hop.VDOM
 		}
 		rating, ratingErr := s.RateURL(ctx, ratingInput)
-		if ratingErr != nil && rating.Host == "" {
+		if ratingErr != nil {
 			output.Errors = append(output.Errors, "rating: "+ratingErr.Error())
-		} else {
+		}
+		if ratingErr == nil || rating.Host != "" {
 			output.Rating = &rating
-			if ratingErr != nil {
-				output.Errors = append(output.Errors, "rating: "+ratingErr.Error())
-			}
 		}
 		category := ""
 		if output.Rating != nil {
@@ -300,13 +298,11 @@ func (s *Service) Investigate(ctx context.Context, input InvestigateInput) (Inve
 		}
 	} else if input.IncludeLogs && ctx.Err() == nil {
 		logs, logErr := s.investigateLogs(ctx, input, &output)
-		if logErr != nil && !logResultUsable(logs) {
+		if logErr != nil {
 			output.Errors = append(output.Errors, "logs: "+logErr.Error())
-		} else {
+		}
+		if logErr == nil || LogResultUsable(logs) {
 			output.Logs = &logs
-			if logErr != nil {
-				output.Errors = append(output.Errors, "logs: "+logErr.Error())
-			}
 		}
 	}
 	if ctx.Err() != nil {
@@ -345,13 +341,9 @@ func investigateHopLabel(hop InvestigateHop) string {
 	return fmt.Sprintf("hop %d %s/%s/%s/%s to %s", hop.Route.Hop, hop.Route.Profile, hop.Route.ADOM, hop.Route.Device, hop.Route.VDOM, hop.DestinationIP)
 }
 
-// LogResultUsable exposes the investigation's usable-log criteria at the MCP
-// boundary, so execution errors retain only supported partial log results.
-func LogResultUsable(result fortinet.LogSearchResult) bool { return logResultUsable(result) }
-
-// logResultUsable reports whether a log search returned something worth
+// LogResultUsable reports whether a log search returned something worth
 // attaching. TaskID and Records are untyped appliance values.
-func logResultUsable(result fortinet.LogSearchResult) bool {
+func LogResultUsable(result fortinet.LogSearchResult) bool {
 	if result.Complete || result.PageReadable || result.TimedOut || result.Resumed || result.Count > 0 || result.TotalCount > 0 || result.Progress > 0 {
 		return true
 	}

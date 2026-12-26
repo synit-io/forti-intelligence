@@ -20,7 +20,7 @@ import (
 // DeviceScope names one managed FortiGate. adom is taken from the inventory
 // when it is omitted and device is known.
 type DeviceScope struct {
-	Profile string `json:"profile,omitempty" jsonschema:"FortiManager profile name. The default profile is used when omitted."`
+	Profile string `json:"profile,omitempty" jsonschema:"FortiManager profile. Omit only when the device scope identifies one manager."`
 	ADOM    string `json:"adom,omitempty" jsonschema:"ADOM that manages the FortiGate; taken from the inventory when omitted"`
 	Device  string `json:"device" jsonschema:"Managed FortiGate name as shown in inventory_status"`
 	VDOM    string `json:"vdom,omitempty" jsonschema:"VDOM; root when omitted"`
@@ -79,9 +79,9 @@ type PolicyUsageQuery struct {
 }
 
 type SSLProfileQuery struct {
-	Profile string `json:"profile,omitempty" jsonschema:"FortiManager profile. The default profile is used when omitted."`
+	Profile string `json:"profile,omitempty" jsonschema:"FortiManager profile. Omit only when the ADOM and any device supplied identify one manager."`
 	ADOM    string `json:"adom,omitempty" jsonschema:"ADOM that stores the profile; taken from the inventory when device is set"`
-	Device  string `json:"device,omitempty" jsonschema:"FortiGate name, used only to find the ADOM when adom is omitted"`
+	Device  string `json:"device,omitempty" jsonschema:"FortiGate name. Helps select one manager when profile is omitted and supplies the ADOM when adom is omitted."`
 	Name    string `json:"name" jsonschema:"ssl-ssh-profile name, as shown on the firewall policy"`
 }
 
@@ -161,16 +161,10 @@ func (s *Service) GetFirewallSessions(ctx context.Context, input SessionQuery) (
 	case "2":
 		filters.Set("protocol", "igmp")
 	}
-	portFilter := func(value int) string {
-		if value <= 0 {
-			return ""
-		}
-		return strconv.Itoa(value)
-	}
 	checks := []struct{ filter, field, want string }{
 		{"source", "src", input.SourceIP}, {"destination", "dst", input.DestinationIP},
-		{"sourceport", "sport", portFilter(input.SourcePort)}, {"destport", "dport", portFilter(input.DestinationPort)},
-		{"policyid", "policy_id", portFilter(policyID)}, {"protocol", "proto", protocol},
+		{"sourceport", "sport", filters.Get("sourceport")}, {"destport", "dport", filters.Get("destport")},
+		{"policyid", "policy_id", filters.Get("policyid")}, {"protocol", "proto", protocol},
 	}
 	query := maps.Clone(baseQuery)
 	maps.Copy(query, filters)
@@ -367,11 +361,7 @@ func (s *Service) GetHAStatus(ctx context.Context, input DeviceScope) (any, erro
 // GetPackageInstallStatus reads FortiManager's stored install state for one
 // device. vdom empty reads every inventoried VDOM, capped at 48.
 func (s *Service) GetPackageInstallStatus(ctx context.Context, input DeviceScope) (any, error) {
-	adom, err := s.scopeADOM(input.Profile, input.ADOM, input.Device)
-	if err != nil {
-		return nil, err
-	}
-	manager, err := s.managerForScope(input.Profile, adom, input.Device)
+	manager, adom, err := s.resolveDeviceScope(input.Profile, input.ADOM, input.Device)
 	if err != nil {
 		return nil, err
 	}
@@ -389,10 +379,7 @@ func (s *Service) GetPackageInstallStatus(ctx context.Context, input DeviceScope
 	}
 	members := make([]fortinet.PackageMember, 0, len(vdoms))
 	for _, vdom := range vdoms {
-		if vdom == "" {
-			vdom = "root"
-		}
-		members = append(members, fortinet.PackageMember{Device: input.Device, VDOM: vdom})
+		members = append(members, fortinet.PackageMember{Device: input.Device, VDOM: routeVDOM(vdom)})
 	}
 	truncated := false
 	if len(members) > maxPackageStatusReads {
@@ -412,9 +399,6 @@ func (s *Service) GetPackageInstallStatus(ctx context.Context, input DeviceScope
 }
 
 func (s *Service) packageInstallStatuses(ctx context.Context, reader fortinet.PackageStatusReader, profile, adom string, members []fortinet.PackageMember) (map[string]fortinet.PackageStatus, error) {
-	if s.webFilter == nil {
-		s.webFilter = newWebFilterCaches()
-	}
 	prefix := s.deviceCachePrefix() + profile + "\x00" + adom + "\x00"
 	epoch := s.cacheEpoch.Load()
 	statuses := make(map[string]fortinet.PackageStatus, len(members))
@@ -444,24 +428,21 @@ func (s *Service) packageInstallStatuses(ctx context.Context, reader fortinet.Pa
 	if err != nil {
 		return nil, err
 	}
-	read, _ := shared.(packageStatusRead)
+	read, _ := shared.(fortinet.PackageStatusResult)
 	now := time.Now()
 	s.webFilter.mu.Lock()
 	if s.cacheWriteAllowed(epoch) {
-		if s.webFilter.status == nil {
-			s.webFilter.status = map[string]packageStatusEntry{}
-		}
 		evictOlderThan(s.webFilter.status, webFilterConfigTTL, func(entry packageStatusEntry) time.Time { return entry.created })
 	}
 	for _, member := range missing {
 		key := member.Device + "/" + member.VDOM
-		if failure, failed := read.failures[key]; failed {
+		if failure, failed := read.Errors[key]; failed {
 			// A failed read says nothing about the installed package, so it
 			// is reported and not cached; the next call tries again.
 			statuses[key] = fortinet.PackageStatus{Device: member.Device, VDOM: member.VDOM, Status: "unknown", Error: failure.Error()}
 			continue
 		}
-		status, found := read.statuses[key]
+		status, found := read.Statuses[key]
 		if found {
 			statuses[key] = status
 		}
@@ -473,30 +454,15 @@ func (s *Service) packageInstallStatuses(ctx context.Context, reader fortinet.Pa
 	return statuses, nil
 }
 
-// packageStatusRead separates the stored package states that were read from
-// the targets whose read failed, so a failure is never cached as an absent
-// package.
-type packageStatusRead struct {
-	statuses map[string]fortinet.PackageStatus
-	failures map[string]error
-}
-
 // readPackageStatuses reads the stored installation state of several device
 // VDOMs in one batch, using the per-target error report when the Manager
 // provides it.
 func readPackageStatuses(ctx context.Context, reader fortinet.PackageStatusReader, adom string, members []fortinet.PackageMember) (any, error) {
 	if errorReader, ok := reader.(fortinet.PackageStatusErrorReader); ok {
-		result, err := errorReader.PackageStatusBatchWithErrors(ctx, adom, members)
-		if err != nil {
-			return nil, err
-		}
-		return packageStatusRead{statuses: result.Statuses, failures: result.Errors}, nil
+		return errorReader.PackageStatusBatchWithErrors(ctx, adom, members)
 	}
 	statuses, err := reader.PackageStatusBatch(ctx, adom, members)
-	if err != nil {
-		return nil, err
-	}
-	return packageStatusRead{statuses: statuses}, nil
+	return fortinet.PackageStatusResult{Statuses: statuses}, err
 }
 
 // CountFortiAnalyzerLogs submits a Log View search and then reads its count.
@@ -504,11 +470,11 @@ func readPackageStatuses(ctx context.Context, reader fortinet.PackageStatusReade
 func (s *Service) CountFortiAnalyzerLogs(ctx context.Context, input LogFocusQuery) (any, error) {
 	request := fortinet.LogSearchRequest{ADOM: input.ADOM, Filter: input.Filter, Device: input.Device, Limit: input.Limit}
 	var err error
-	request.StartTime, err = parseClock(input.Start)
+	request.StartTime, err = ParseLogTime(input.Start)
 	if err != nil {
 		return nil, err
 	}
-	request.EndTime, err = parseClock(input.End)
+	request.EndTime, err = ParseLogTime(input.End)
 	if err != nil {
 		return nil, err
 	}
@@ -516,15 +482,16 @@ func (s *Service) CountFortiAnalyzerLogs(ctx context.Context, input LogFocusQuer
 		return nil, err
 	}
 	if request.Limit <= 0 {
-		request.Limit = fortinet.MaxLogSearchLimit()
+		request.Limit = fortinet.MaxLogSearchLimit
 	}
 	search, err := s.SearchLogs(ctx, input.Profile, request)
-	if err != nil && !logResultUsable(search) {
+	if err != nil && !LogResultUsable(search) {
 		return nil, err
 	}
 	taskID := strings.TrimSpace(fmt.Sprint(search.TaskID))
 	if taskID == "" || taskID == "<nil>" {
-		return map[string]any{"search": searchWithoutRows(search), "note": "FortiAnalyzer returned no task id, so the count URL was not read."}, nil
+		search.Records = nil
+		return map[string]any{"search": search, "note": "FortiAnalyzer returned no task id, so the count URL was not read."}, nil
 	}
 	countResource := "/logview/adom/" + url.PathEscape(search.ADOM) + "/logsearch/count/" + url.PathEscape(taskID)
 	count, countErr := s.FortiAnalyzerRead(ctx, input.Profile, countResource, nil)
@@ -552,21 +519,11 @@ func (s *Service) CountFortiAnalyzerLogs(ctx context.Context, input LogFocusQuer
 // MapAnalyzerDevice matches an inventoried FortiGate to the FortiAnalyzer
 // device name used in log filters.
 func (s *Service) MapAnalyzerDevice(ctx context.Context, input AnalyzerDeviceQuery) (any, error) {
-	adom, err := s.scopeADOM(input.Profile, input.ADOM, input.Device)
+	manager, adom, err := s.resolveDeviceScope(input.Profile, input.ADOM, input.Device)
 	if err != nil {
 		return nil, err
 	}
-	manager, err := s.managerForScope(input.Profile, adom, input.Device)
-	if err != nil {
-		return nil, err
-	}
-	var device fortinet.Device
-	if s.store != nil {
-		matches := s.store.FindDevices(manager.Name(), adom, input.Device)
-		if len(matches) == 1 {
-			device = matches[0]
-		}
-	}
+	device, _ := s.scopeDevice(manager.Name(), adom, input.Device)
 	fazADOM, adomSource, err := s.resolveAnalyzerADOMField(input.AnalyzerProfile, input.AnalyzerADOM, "analyzer_adom")
 	if err != nil {
 		return nil, err
@@ -659,11 +616,7 @@ func (s *Service) GetRoutingNeighbors(ctx context.Context, input DeviceScope) (a
 // state, and the device config status. A revision list is included when
 // FortiManager answers the device revision get.
 func (s *Service) GetPackageHistory(ctx context.Context, input PackageHistoryQuery) (any, error) {
-	adom, err := s.scopeADOM(input.Profile, input.ADOM, input.Device)
-	if err != nil {
-		return nil, err
-	}
-	manager, err := s.managerForScope(input.Profile, adom, input.Device)
+	manager, adom, err := s.resolveDeviceScope(input.Profile, input.ADOM, input.Device)
 	if err != nil {
 		return nil, err
 	}
@@ -798,11 +751,7 @@ func (s *Service) GetSSLSSHProfile(ctx context.Context, input SSLProfileQuery) (
 	if name == "" {
 		return nil, fmt.Errorf("name is required")
 	}
-	adom, err := s.scopeADOM(input.Profile, input.ADOM, input.Device)
-	if err != nil {
-		return nil, err
-	}
-	manager, err := s.managerForScope(input.Profile, adom, input.Device)
+	manager, adom, err := s.resolveDeviceScope(input.Profile, input.ADOM, input.Device)
 	if err != nil {
 		return nil, err
 	}
@@ -914,7 +863,8 @@ func (s *Service) resolveAnalyzerADOMField(profile, requested, field string) (ad
 	return "", "", fmt.Errorf("%s is required; FortiAnalyzer profile %q has several ADOMs (%s)", field, analyzer.Name(), strings.Join(configured.ADOMs, ", "))
 }
 
-func parseClock(value string) (time.Time, error) {
+// ParseLogTime accepts an optional RFC3339 timestamp with an explicit time zone.
+func ParseLogTime(value string) (time.Time, error) {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return time.Time{}, nil
@@ -931,21 +881,15 @@ func applyLogFocus(request *fortinet.LogSearchRequest, focus string) error {
 	case "", "all":
 		return nil
 	case "deny":
-		if request.LogType == "" {
-			request.LogType = "traffic"
-		}
+		request.LogType = "traffic"
 		if filter := strings.TrimSpace(request.Filter); filter != "" {
 			request.Filter = "(" + filter + ")"
 		}
 		request.Filter = andFilter(request.Filter, `action="deny"`)
 	case "webfilter", "web-filter", "web_filter":
-		if request.LogType == "" {
-			request.LogType = "webfilter"
-		}
+		request.LogType = "webfilter"
 	case "ips", "attack":
-		if request.LogType == "" {
-			request.LogType = "attack"
-		}
+		request.LogType = "attack"
 	default:
 		return fmt.Errorf("focus %q is not supported; use all, deny, webfilter, or ips", focus)
 	}
@@ -958,11 +902,6 @@ func andFilter(existing, extra string) string {
 		return extra
 	}
 	return existing + " AND " + extra
-}
-
-func searchWithoutRows(result fortinet.LogSearchResult) fortinet.LogSearchResult {
-	result.Records = nil
-	return result
 }
 
 type monitorMetadata struct {
@@ -1107,9 +1046,6 @@ func recordsOf(value any) []map[string]any {
 }
 
 func fieldValue(record map[string]any, keys ...string) (any, bool) {
-	if record == nil {
-		return nil, false
-	}
 	for _, key := range keys {
 		if value, ok := record[key]; ok && value != nil {
 			return value, true
@@ -1124,10 +1060,7 @@ func fieldValue(record map[string]any, keys ...string) (any, bool) {
 }
 
 func firstField(record map[string]any, keys ...string) any {
-	value, ok := fieldValue(record, keys...)
-	if !ok {
-		return nil
-	}
+	value, _ := fieldValue(record, keys...)
 	return value
 }
 

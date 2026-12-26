@@ -8,7 +8,7 @@ Find configured central SNAT, IP pool, and VIP candidates for a flow.
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
-| `profile` | string | No | FortiManager profile name. The default profile is used when omitted. |
+| `profile` | string | No | FortiManager profile. Omit only when the device scope identifies one manager. |
 | `adom` | string | No | ADOM that manages the FortiGate; taken from the inventory when omitted |
 | `device` | string | Yes | Managed FortiGate name as shown in inventory_status |
 | `vdom` | string | No | VDOM; root when omitted |

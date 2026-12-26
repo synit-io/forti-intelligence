@@ -184,9 +184,6 @@ func (s *Store) logRefreshError(refreshError RefreshError) {
 	if refreshError.Device != "" {
 		attrs = append(attrs, "device", refreshError.Device)
 	}
-	if refreshError.Package != "" {
-		attrs = append(attrs, "package", refreshError.Package)
-	}
 	if refreshError.Kind != "" {
 		attrs = append(attrs, "kind", refreshError.Kind)
 	}
@@ -250,7 +247,6 @@ func (s *Store) backgroundRefresh(ctx context.Context) {
 	snapshotBefore := s.Snapshot()
 	s.Refresh(refreshCtx)
 	snapshotAfter := s.Snapshot()
-	// Log structured statistics about the refresh
 	s.logRefreshStatistics(snapshotBefore, snapshotAfter)
 	s.mu.RLock()
 	hook := s.afterRefresh
@@ -269,7 +265,6 @@ func (s *Store) recoverPanicLog(profile string, recovered any) {
 	}
 }
 
-// logRefreshStatistics logs structured statistics about inventory refresh results.
 func (s *Store) logRefreshStatistics(before, after Snapshot) {
 	s.loggerMu.RLock()
 	logger := s.logger
@@ -278,12 +273,10 @@ func (s *Store) logRefreshStatistics(before, after Snapshot) {
 		return
 	}
 
-	// Calculate changes
 	newDevices := len(after.Devices) - len(before.Devices)
 	newErrors := len(after.Errors) - len(before.Errors)
 	newUnavailable := len(after.UnavailableDevices) - len(before.UnavailableDevices)
 
-	// Count stale profiles
 	staleCount := 0
 	for _, profile := range after.Profiles {
 		if profile.Stale {
@@ -357,19 +350,10 @@ func (s *Store) Refresh(ctx context.Context) Snapshot {
 		return next
 	}
 
-	managerNames := make([]string, 0, len(s.managers))
-	for name := range s.managers {
-		managerNames = append(managerNames, name)
-	}
-	sort.Strings(managerNames)
+	managerNames := sortedKeys(s.managers)
 	results := make(chan profileRefreshResult, len(managerNames))
+	// Each profile has one serial worker. This limit applies across profiles.
 	callSem := make(chan struct{}, s.maxConcurrent)
-	profileSems := make(map[string]chan struct{}, len(managerNames))
-	for _, name := range managerNames {
-		// Bound appliance load independently for each profile. A permission
-		// response alone is not evidence of overload.
-		profileSems[name] = make(chan struct{}, 1)
-	}
 	var refreshWG sync.WaitGroup
 	for _, name := range managerNames {
 		name, manager := name, s.managers[name]
@@ -385,12 +369,11 @@ func (s *Store) Refresh(ctx context.Context) Snapshot {
 					result.devices = previousProfileDevices(previous, name)
 					result.unavailable = retainedNotices(previous, name, "")
 					result.state.LastSuccess = previousProfileState(previous, name).LastSuccess
-					result.state.ADOMCount, result.state.DeviceCount = len(result.adoms), len(result.devices)
 					s.recoverPanicLog(name, recovered)
 				}
 				results <- result
 			}()
-			result = s.refreshProfile(ctx, name, manager, previous, callSem, profileSems[name])
+			result = s.refreshProfile(ctx, name, manager, previous, callSem)
 		})
 	}
 	refreshWG.Wait()
@@ -403,6 +386,8 @@ func (s *Store) Refresh(ctx context.Context) Snapshot {
 		next.Devices = append(next.Devices, result.devices...)
 		next.Errors = append(next.Errors, result.errors...)
 		next.UnavailableDevices = append(next.UnavailableDevices, result.unavailable...)
+		result.state.ADOMCount = len(result.adoms)
+		result.state.DeviceCount = countDevices(result.devices, result.state.Profile)
 		result.state.UnavailableDevices = len(result.unavailable)
 		next.Profiles = append(next.Profiles, result.state)
 	}
@@ -477,51 +462,37 @@ type profileRefreshResult struct {
 	unavailable []DeviceNotice
 }
 
-func inventoryCallWithAttempts[T any](ctx context.Context, semaphore, profileSemaphore chan struct{}, call func() (T, error)) (T, error, int) {
+func inventoryCallWithAttempts[T any](ctx context.Context, semaphore chan struct{}, call func() (T, error)) (T, error, int) {
 	var zero T
-	var lastErr error
-	for attempt := 1; attempt <= inventoryRetryAttempts; attempt++ {
-		value, err := callWithSemaphores(ctx, semaphore, profileSemaphore, call)
+	for attempt := 1; ; attempt++ {
+		value, err := callWithSemaphore(ctx, semaphore, call)
 		if err == nil {
 			return value, nil, attempt
 		}
-		lastErr = err
 		// The Fortinet client already retried transient failures; another
 		// round here would only multiply requests to an appliance that is
 		// struggling. Other managers (tests, adapters) get the retry.
 		if ctx.Err() != nil || attempt == inventoryRetryAttempts || !fortinet.DescribeError(err).Retryable || fortinet.RetriedByClient(err) {
-			return zero, lastErr, attempt
+			return zero, err, attempt
 		}
 		if err := waitInventoryRetry(ctx, attempt); err != nil {
 			return zero, err, attempt
 		}
 	}
-	return zero, lastErr, inventoryRetryAttempts
 }
 
-func callWithSemaphores[T any](ctx context.Context, semaphore, profileSemaphore chan struct{}, call func() (T, error)) (T, error) {
-	var zero T
-	if !acquireSemaphore(ctx, profileSemaphore) {
-		return zero, ctx.Err()
-	}
-	if profileSemaphore != nil {
-		defer func() { <-profileSemaphore }()
-	}
+func callWithSemaphore[T any](ctx context.Context, semaphore chan struct{}, call func() (T, error)) (T, error) {
 	if !acquireSemaphore(ctx, semaphore) {
+		var zero T
 		return zero, ctx.Err()
 	}
-	if semaphore != nil {
-		defer func() { <-semaphore }()
-	}
+	defer func() { <-semaphore }()
 	return call()
 }
 
 func acquireSemaphore(ctx context.Context, semaphore chan struct{}) bool {
 	if ctx.Err() != nil {
 		return false
-	}
-	if semaphore == nil {
-		return true
 	}
 	select {
 	case semaphore <- struct{}{}:
@@ -547,7 +518,7 @@ func waitInventoryRetry(ctx context.Context, attempt int) error {
 	}
 }
 
-func refreshErrorFrom(profile, adom, device, packageName, stage string, err error, attempts int) RefreshError {
+func refreshErrorFrom(profile, adom, device, stage string, err error, attempts int) RefreshError {
 	info := fortinet.DescribeError(err)
 	message := "inventory stage failed"
 	if err != nil {
@@ -557,7 +528,6 @@ func refreshErrorFrom(profile, adom, device, packageName, stage string, err erro
 		Profile:    profile,
 		ADOM:       adom,
 		Device:     device,
-		Package:    packageName,
 		Stage:      stage,
 		Kind:       info.Kind,
 		Operation:  info.Operation,
@@ -569,6 +539,13 @@ func refreshErrorFrom(profile, adom, device, packageName, stage string, err erro
 		Message:    message,
 		Hint:       info.Hint,
 	}
+}
+
+// Preallocate for large inventories. The number of keys is already known.
+func sortedKeys[V any](m map[string]V) []string {
+	keys := slices.AppendSeq(make([]string, 0, len(m)), maps.Keys(m))
+	slices.Sort(keys)
+	return keys
 }
 
 func uniqueStrings(values []string) []string {
@@ -655,20 +632,18 @@ func retainedNotices(previous Snapshot, profile, adom string) []DeviceNotice {
 	return notices
 }
 
-func (s *Store) refreshProfile(ctx context.Context, name string, manager fortinet.Manager, previous Snapshot, callSem, profileSem chan struct{}) profileRefreshResult {
+func (s *Store) refreshProfile(ctx context.Context, name string, manager fortinet.Manager, previous Snapshot, callSem chan struct{}) profileRefreshResult {
 	previousState := previousProfileState(previous, name)
 	result := profileRefreshResult{state: ProfileState{Profile: name, LastAttempt: time.Now(), LastSuccess: previousState.LastSuccess}}
 	profileHadError := false
-	adoms, err, attempts := inventoryCallWithAttempts(ctx, callSem, profileSem, func() ([]fortinet.ADOM, error) { return manager.ListADOMs(ctx) })
+	adoms, err, attempts := inventoryCallWithAttempts(ctx, callSem, func() ([]fortinet.ADOM, error) { return manager.ListADOMs(ctx) })
 	if err != nil {
 		result.state.Error = err.Error()
 		result.state.Stale = true
-		result.errors = append(result.errors, refreshErrorFrom(name, "", "", "", "list_adoms", err, attempts))
+		result.errors = append(result.errors, refreshErrorFrom(name, "", "", "list_adoms", err, attempts))
 		result.adoms = previousProfileADOMs(previous, name)
 		result.devices = previousProfileDevices(previous, name)
 		result.unavailable = retainedNotices(previous, name, "")
-		result.state.ADOMCount = len(result.adoms)
-		result.state.DeviceCount = len(result.devices)
 		return result
 	}
 	if allowlist, ok := manager.(fortinet.ADOMAllowlist); ok {
@@ -700,7 +675,7 @@ func (s *Store) refreshProfile(ctx context.Context, name string, manager fortine
 			skippedADOMs[adom.Name] = true
 			continue
 		}
-		adomResult := s.refreshADOM(ctx, name, manager, previous, adom, callSem, profileSem)
+		adomResult := s.refreshADOM(ctx, name, manager, previous, adom, callSem)
 		result.adoms = append(result.adoms, adomResult.adom)
 		result.devices = append(result.devices, adomResult.devices...)
 		result.errors = append(result.errors, adomResult.errors...)
@@ -714,7 +689,7 @@ func (s *Store) refreshProfile(ctx context.Context, name string, manager fortine
 		if len(skipped) > 0 {
 			refreshErr = fmt.Errorf("the refresh budget ended before ADOMs %s were read; their data is kept from the previous refresh and they are read first next time: %w", strings.Join(skipped, ", "), ctx.Err())
 		}
-		result.errors = append(result.errors, refreshErrorFrom(name, "", "", "", "refresh", refreshErr, 1))
+		result.errors = append(result.errors, refreshErrorFrom(name, "", "", "refresh", refreshErr, 1))
 		// Failed device reads retain their own prior data. Only skipped ADOMs
 		// still need it. A completed list may have confirmed a deletion.
 		for _, record := range previous.ADOMs {
@@ -729,8 +704,6 @@ func (s *Store) refreshProfile(ctx context.Context, name string, manager fortine
 			}
 		}
 	}
-	result.state.ADOMCount = countADOMs(result.adoms, name)
-	result.state.DeviceCount = countDevices(result.devices, name)
 	result.state.DeviceReadErrors = deviceReadErrors
 	if profileHadError {
 		result.state.Stale = true
@@ -756,12 +729,12 @@ type adomRefreshResult struct {
 	deviceErrors int
 }
 
-func (s *Store) refreshADOM(ctx context.Context, name string, manager fortinet.Manager, previous Snapshot, adom fortinet.ADOM, callSem, profileSem chan struct{}) adomRefreshResult {
+func (s *Store) refreshADOM(ctx context.Context, name string, manager fortinet.Manager, previous Snapshot, adom fortinet.ADOM, callSem chan struct{}) adomRefreshResult {
 	result := adomRefreshResult{adom: ADOMRecord{Profile: name, ADOM: adom}}
-	devices, deviceErr, deviceAttempts := inventoryCallWithAttempts(ctx, callSem, profileSem, func() ([]fortinet.Device, error) { return manager.ListDevices(ctx, adom.Name) })
+	devices, deviceErr, deviceAttempts := inventoryCallWithAttempts(ctx, callSem, func() ([]fortinet.Device, error) { return manager.ListDevices(ctx, adom.Name) })
 	if deviceErr != nil {
 		result.hadError = true
-		result.errors = append(result.errors, refreshErrorFrom(name, adom.Name, "", "", "list_devices", deviceErr, deviceAttempts))
+		result.errors = append(result.errors, refreshErrorFrom(name, adom.Name, "", "list_devices", deviceErr, deviceAttempts))
 		result.devices = append(result.devices, previousADOMDevices(previous, name, adom.Name)...)
 		result.unavailable = retainedNotices(previous, name, adom.Name)
 		if previousRecord, ok := previousADOMRecord(previous, name, adom.Name); ok {
@@ -779,23 +752,23 @@ func (s *Store) refreshADOM(ctx context.Context, name string, manager fortinet.M
 		// contribute device groups, package scope, or interfaces.
 		return result
 	}
-	groups, groupErr, groupAttempts := inventoryCallWithAttempts(ctx, callSem, profileSem, func() ([]fortinet.DeviceGroup, error) { return manager.ListDeviceGroups(ctx, adom.Name) })
+	groups, groupErr, groupAttempts := inventoryCallWithAttempts(ctx, callSem, func() ([]fortinet.DeviceGroup, error) { return manager.ListDeviceGroups(ctx, adom.Name) })
 	groupsIncomplete := groupErr != nil
 	if groupErr != nil {
 		result.hadError = true
-		result.errors = append(result.errors, refreshErrorFrom(name, adom.Name, "", "", "list_device_groups", groupErr, groupAttempts))
+		result.errors = append(result.errors, refreshErrorFrom(name, adom.Name, "", "list_device_groups", groupErr, groupAttempts))
 	}
 	for _, group := range groups {
 		if group.MemberError != "" {
 			groupsIncomplete = true
 			result.hadError = true
-			result.errors = append(result.errors, refreshErrorFrom(name, adom.Name, "", "", "list_device_groups", errors.New(group.MemberError), groupAttempts))
+			result.errors = append(result.errors, refreshErrorFrom(name, adom.Name, "", "list_device_groups", errors.New(group.MemberError), groupAttempts))
 		}
 	}
-	packages, packageErr, packageAttempts := inventoryCallWithAttempts(ctx, callSem, profileSem, func() ([]fortinet.PolicyPackage, error) { return manager.ListPolicyPackages(ctx, adom.Name) })
+	packages, packageErr, packageAttempts := inventoryCallWithAttempts(ctx, callSem, func() ([]fortinet.PolicyPackage, error) { return manager.ListPolicyPackages(ctx, adom.Name) })
 	if packageErr != nil {
 		result.hadError = true
-		result.errors = append(result.errors, refreshErrorFrom(name, adom.Name, "", "", "list_policy_packages", packageErr, packageAttempts))
+		result.errors = append(result.errors, refreshErrorFrom(name, adom.Name, "", "list_policy_packages", packageErr, packageAttempts))
 		if previousRecord, ok := previousADOMRecord(previous, name, adom.Name); ok {
 			result.adom.Packages = clonePolicyPackages(previousRecord.Packages)
 			result.adom.PackagesKnown = previousRecord.PackagesKnown
@@ -825,7 +798,7 @@ func (s *Store) refreshADOM(ctx context.Context, name string, manager fortinet.M
 			offline[device.Name] = &notice
 		}
 	}
-	interfaceResults, interfaceAttempts := s.refreshInterfaces(ctx, manager, adom.Name, names, callSem, profileSem)
+	interfaceResults, interfaceAttempts := s.refreshInterfaces(ctx, manager, adom.Name, names, callSem)
 	// A failed read can leave fresh data intact. Mark reuse only when a
 	// previously observed interface or routing table is copied below.
 	markRetained := func(device string, asOf time.Time) {
@@ -852,7 +825,7 @@ func (s *Store) refreshADOM(ctx context.Context, name string, manager fortinet.M
 			// instead of a "deadline exceeded" entry per device.
 			return
 		}
-		result.errors = append(result.errors, refreshErrorFrom(name, adom.Name, device.Name, "", stage, err, attempts))
+		result.errors = append(result.errors, refreshErrorFrom(name, adom.Name, device.Name, stage, err, attempts))
 	}
 
 	// Group and package names are local to this ADOM. Index the edges once
@@ -923,7 +896,7 @@ func (s *Store) refreshADOM(ctx context.Context, name string, manager fortinet.M
 		result.devices = append(result.devices, *device)
 	}
 
-	routeResults, routeAttempts, routesSupported := s.refreshRoutes(ctx, manager, adom.Name, routeTargets, callSem, profileSem)
+	routeResults, routeAttempts, routesSupported := s.refreshRoutes(ctx, manager, adom.Name, routeTargets, callSem)
 	for index := range result.devices {
 		device := &result.devices[index]
 		previousDevice, hasPrevious := previousDevice(previous, *device)
@@ -1001,10 +974,7 @@ func (s *Store) refreshADOM(ctx context.Context, name string, manager fortinet.M
 func routeTargetsForDevice(device fortinet.Device) []fortinet.RouteTarget {
 	ipv6ByVDOM := make(map[string]bool)
 	for _, iface := range device.Interfaces {
-		vdom := iface.VDOM
-		if vdom == "" {
-			vdom = "root"
-		}
+		vdom := firstNonEmptyVDOM(iface.VDOM)
 		if _, seen := ipv6ByVDOM[vdom]; !seen {
 			ipv6ByVDOM[vdom] = false
 		}
@@ -1012,13 +982,8 @@ func routeTargetsForDevice(device fortinet.Device) []fortinet.RouteTarget {
 			ipv6ByVDOM[vdom] = true
 		}
 	}
-	vdoms := make([]string, 0, len(ipv6ByVDOM))
-	for vdom := range ipv6ByVDOM {
-		vdoms = append(vdoms, vdom)
-	}
-	sort.Strings(vdoms)
-	targets := make([]fortinet.RouteTarget, 0, len(vdoms))
-	for _, vdom := range vdoms {
+	targets := make([]fortinet.RouteTarget, 0, len(ipv6ByVDOM))
+	for _, vdom := range sortedKeys(ipv6ByVDOM) {
 		targets = append(targets, fortinet.RouteTarget{Device: device.Name, VDOM: vdom, IPv6: ipv6ByVDOM[vdom]})
 	}
 	return targets
@@ -1026,12 +991,12 @@ func routeTargetsForDevice(device fortinet.Device) []fortinet.RouteTarget {
 
 // refreshRoutes reads configured static routes through the optional
 // RouteBatchReader. Managers without it simply provide no route evidence.
-func (s *Store) refreshRoutes(ctx context.Context, manager fortinet.Manager, adom string, targets []fortinet.RouteTarget, callSem, profileSem chan struct{}) (map[string]fortinet.RouteBatchResult, int, bool) {
+func (s *Store) refreshRoutes(ctx context.Context, manager fortinet.Manager, adom string, targets []fortinet.RouteTarget, callSem chan struct{}) (map[string]fortinet.RouteBatchResult, int, bool) {
 	reader, ok := manager.(fortinet.RouteBatchReader)
 	if !ok || len(targets) == 0 {
 		return nil, 0, ok
 	}
-	results, err, attempts := inventoryCallWithAttempts(ctx, callSem, profileSem, func() (map[string]fortinet.RouteBatchResult, error) {
+	results, err, attempts := inventoryCallWithAttempts(ctx, callSem, func() (map[string]fortinet.RouteBatchResult, error) {
 		return reader.ListRoutesBatch(ctx, adom, targets)
 	})
 	if err != nil {
@@ -1043,17 +1008,14 @@ func (s *Store) refreshRoutes(ctx context.Context, manager fortinet.Manager, ado
 	return results, attempts, true
 }
 
-func (s *Store) refreshInterfaces(ctx context.Context, manager fortinet.Manager, adom string, devices []string, callSem, profileSem chan struct{}) (map[string]fortinet.InterfaceBatchResult, map[string]int) {
+func (s *Store) refreshInterfaces(ctx context.Context, manager fortinet.Manager, adom string, devices []string, callSem chan struct{}) (map[string]fortinet.InterfaceBatchResult, map[string]int) {
 	devices = uniqueStrings(devices)
 	results := make(map[string]fortinet.InterfaceBatchResult, len(devices))
 	attempts := make(map[string]int, len(devices))
-	if len(devices) == 0 {
-		return results, attempts
-	}
 	if batchReader, ok := manager.(fortinet.InterfaceBatchReader); ok {
 		for start := 0; start < len(devices); start += inventoryInterfaceBatch {
 			end := min(start+inventoryInterfaceBatch, len(devices))
-			batchResults, batchAttempts := refreshInterfaceBatch(ctx, callSem, profileSem, batchReader, adom, devices[start:end])
+			batchResults, batchAttempts := refreshInterfaceBatch(ctx, callSem, batchReader, adom, devices[start:end])
 			for device, batchResult := range batchResults {
 				results[device] = batchResult
 				attempts[device] = batchAttempts[device]
@@ -1066,7 +1028,7 @@ func (s *Store) refreshInterfaces(ctx context.Context, manager fortinet.Manager,
 	// fallback bounded and retry each device independently so one bad device
 	// cannot prevent the remaining devices from being inventoried.
 	for _, device := range devices {
-		interfaces, err, deviceAttempts := inventoryCallWithAttempts(ctx, callSem, profileSem, func() ([]fortinet.Interface, error) {
+		interfaces, err, deviceAttempts := inventoryCallWithAttempts(ctx, callSem, func() ([]fortinet.Interface, error) {
 			return manager.ListInterfaces(ctx, adom, device)
 		})
 		attempts[device] = deviceAttempts
@@ -1079,12 +1041,12 @@ func (s *Store) refreshInterfaces(ctx context.Context, manager fortinet.Manager,
 	return results, attempts
 }
 
-func refreshInterfaceBatch(ctx context.Context, callSem, profileSem chan struct{}, reader fortinet.InterfaceBatchReader, adom string, devices []string) (map[string]fortinet.InterfaceBatchResult, map[string]int) {
+func refreshInterfaceBatch(ctx context.Context, callSem chan struct{}, reader fortinet.InterfaceBatchReader, adom string, devices []string) (map[string]fortinet.InterfaceBatchResult, map[string]int) {
 	results := make(map[string]fortinet.InterfaceBatchResult, len(devices))
 	attempts := make(map[string]int, len(devices))
 	pending := append([]string(nil), devices...)
 	for attempt := 1; len(pending) > 0 && attempt <= inventoryRetryAttempts; attempt++ {
-		batch, err := callWithSemaphores(ctx, callSem, profileSem, func() (map[string]fortinet.InterfaceBatchResult, error) {
+		batch, err := callWithSemaphore(ctx, callSem, func() (map[string]fortinet.InterfaceBatchResult, error) {
 			return reader.ListInterfacesBatch(ctx, adom, pending)
 		})
 		for _, device := range pending {
@@ -1242,9 +1204,6 @@ func (s *Store) FindDevices(profile, adom, name string) []fortinet.Device {
 	}
 	matched := make([]fortinet.Device, 0, len(indexes))
 	for _, index := range indexes {
-		if index < 0 || index >= len(s.snapshot.Devices) {
-			continue
-		}
 		device := s.snapshot.Devices[index]
 		if profile != "" && device.Profile != profile {
 			continue
@@ -1255,37 +1214,6 @@ func (s *Store) FindDevices(profile, adom, name string) []fortinet.Device {
 		matched = append(matched, device)
 	}
 	return matched
-}
-
-func (s *Store) Manager(profile string) (fortinet.Manager, error) {
-	manager, ok := s.managers[profile]
-	if !ok {
-		return nil, fmt.Errorf("FortiManager profile %q not found", profile)
-	}
-	return manager, nil
-}
-
-func (s *Store) Managers() map[string]fortinet.Manager {
-	result := make(map[string]fortinet.Manager, len(s.managers))
-	maps.Copy(result, s.managers)
-	return result
-}
-
-func (s *Store) Close() error {
-	// Stop waits for the refresh that holds refreshGate. Draining the gate
-	// here would steal that permit and leave the refresh blocked on release.
-	s.Stop()
-	return s.closeManagers()
-}
-
-func (s *Store) closeManagers() error {
-	var firstErr error
-	for _, manager := range s.managers {
-		if err := manager.Close(); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-	return firstErr
 }
 
 // Stop cancels and waits for the background refresh loop without closing the
@@ -1427,19 +1355,13 @@ func intersectVDOM(a, b string) (string, bool) {
 
 func packageNamesForTargets(targets []fortinet.PackageTarget) []string {
 	result := make([]string, 0, len(targets))
-	seen := make(map[string]struct{}, len(targets))
 	for _, target := range targets {
-		if target.Package == "" {
-			continue
+		if target.Package != "" {
+			result = append(result, target.Package)
 		}
-		if _, exists := seen[target.Package]; exists {
-			continue
-		}
-		seen[target.Package] = struct{}{}
-		result = append(result, target.Package)
 	}
-	sort.Strings(result)
-	return result
+	// packageTargetsForDevice sorts by package, then VDOM.
+	return slices.Compact(result)
 }
 
 // MemberVDOMs intersects install-on scope with each path through nested groups.
@@ -1526,16 +1448,6 @@ func countDevices(devices []fortinet.Device, profile string) int {
 	count := 0
 	for _, device := range devices {
 		if device.Profile == profile {
-			count++
-		}
-	}
-	return count
-}
-
-func countADOMs(adoms []ADOMRecord, profile string) int {
-	count := 0
-	for _, adom := range adoms {
-		if adom.Profile == profile {
 			count++
 		}
 	}

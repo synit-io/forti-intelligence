@@ -6,9 +6,9 @@ import (
 	"time"
 )
 
-// requestLane admits one in-flight request per credential. Waiting requests
-// are served interactive-first: tool calls overtake queued background
-// inventory work, so a running refresh no longer delays answers.
+// requestLane admits one request per credential. Interactive reads normally
+// overtake queued background work. They must wait for the active read and
+// for background requests that have waited long enough to take priority.
 type requestLane struct {
 	mu   sync.Mutex
 	busy bool
@@ -163,11 +163,6 @@ func (s *RequestStats) Snapshot() RequestStatsSnapshot {
 		Requests: s.requests, Retries: s.retries, LaneFailures: s.laneFailures, LaneWait: s.laneWait, Wire: s.wire,
 		Slowest: s.slowest, SlowestResource: s.slowestResource,
 	}
-}
-
-// Requests returns the number of requests sent so far.
-func (s *RequestStats) Requests() int64 {
-	return s.Snapshot().Requests
 }
 
 func statsFrom(ctx context.Context) *RequestStats {

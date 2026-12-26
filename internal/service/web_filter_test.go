@@ -63,7 +63,7 @@ func (m *webFilterManager) ListFortiGuardCategories(context.Context, string) (ma
 	return nil, errors.New("not supported")
 }
 func (m *webFilterManager) ListFortiGateCategories(context.Context, string, string, string) (map[int]string, error) {
-	return map[int]string{52: "Information Technology", 37: "Social Networking"}, nil
+	return map[int]string{52: "Information Technology", 37: "Social Networking", 201: "Device category"}, nil
 }
 func (m *webFilterManager) ListIPv6Policies(_ context.Context, adom, pkg string) ([]fortinet.FirewallPolicy, error) {
 	policies, ok := m.policies6[adom+"/"+pkg]
@@ -220,8 +220,6 @@ func TestCheckWebFilterMapsPoliciesForCategoryAndURL(t *testing.T) {
 		t.Fatalf("summary counts = %#v", output.Summary)
 	}
 
-	// Configuration, global objects and package status are cached; the
-	// rating is fresh per lookup.
 	if _, err := app.CheckWebFilter(context.Background(), CheckWebFilterInput{Category: "52", URL: "www.example.com"}); err != nil {
 		t.Fatal(err)
 	}
@@ -507,12 +505,12 @@ func TestRateURLPrefersConfiguredRatingDevice(t *testing.T) {
 // FortiGate's category list resolves it, and "Unrated" maps to category 0.
 func TestRateURLResolvesNamedCategories(t *testing.T) {
 	app, manager := newWebFilterService(t)
-	manager.rating = fortinet.URLRating{CategoryNames: []string{"Social Networking"}}
-	output, err := app.RateURL(context.Background(), RateURLInput{URL: "jacob-tks.com", Device: "edge-1"})
+	manager.rating = fortinet.URLRating{CategoryNames: []string{"Device category"}}
+	output, err := app.RateURL(context.Background(), RateURLInput{URL: "device.example", Device: "edge-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(output.Rating.Categories) != 1 || output.Rating.Categories[0].ID != 37 || !strings.Contains(output.NextStep, `category "37"`) {
+	if len(output.Rating.Categories) != 1 || output.Rating.Categories[0].ID != 201 || output.Rating.Categories[0].NameSource != "fortigate" || !strings.Contains(output.NextStep, `category "201"`) {
 		t.Fatalf("categories = %#v next = %q", output.Rating.Categories, output.NextStep)
 	}
 	manager.rating = fortinet.URLRating{CategoryNames: []string{"Unrated"}}
@@ -901,7 +899,9 @@ func TestRatingOmitsQueryButLocalFilterKeepsIt(t *testing.T) {
 }
 
 func TestCategoryCatalogScope(t *testing.T) {
-	app, _ := newWebFilterService(t)
+	app, manager := newWebFilterService(t)
+	manager.devices["test-adom-primary"][1].VDOMs = []string{"root", "blue"}
+	app.store.Refresh(t.Context())
 	key := app.deviceCachePrefix() + ratingChoice{profile: "fmg-a", adom: "test-adom-primary", device: "edge-1", vdom: "root"}.key()
 	entry := fortiGateCategoryEntry{created: time.Now(), names: map[int]string{201: "Synthetic local"}}
 	app.webFilter.categories[key] = entry
@@ -917,8 +917,8 @@ func TestCategoryCatalogScope(t *testing.T) {
 			t.Errorf("category leaked to %q", device)
 		}
 	}
-	if err := check("edge-1", "blue"); err == nil {
-		t.Error("category leaked to blue")
+	if err := check("edge-1", "blue"); err == nil || !strings.Contains(err.Error(), "unknown FortiGuard category") {
+		t.Errorf("expected a category cache miss in blue, got %v", err)
 	}
 	entry.created = time.Now().Add(-2 * fortiGateCategoryTTL)
 	app.webFilter.categories[key] = entry

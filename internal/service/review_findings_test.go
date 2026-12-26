@@ -68,16 +68,16 @@ func TestInvestigateRejectsInputAndContinuesAfterStepError(t *testing.T) {
 }
 
 func TestLogResultUsable(t *testing.T) {
-	if logResultUsable(fortinet.LogSearchResult{}) {
+	if LogResultUsable(fortinet.LogSearchResult{}) {
 		t.Fatal("empty result looked usable")
 	}
-	if !logResultUsable(fortinet.LogSearchResult{TaskID: float64(12)}) {
+	if !LogResultUsable(fortinet.LogSearchResult{TaskID: float64(12)}) {
 		t.Fatal("numeric task id was ignored")
 	}
-	if !logResultUsable(fortinet.LogSearchResult{Records: []any{map[string]any{"srcip": "10.0.0.1"}}}) {
+	if !LogResultUsable(fortinet.LogSearchResult{Records: []any{map[string]any{"srcip": "10.0.0.1"}}}) {
 		t.Fatal("records were ignored")
 	}
-	if logResultUsable(fortinet.LogSearchResult{TaskID: "", Records: []any{}}) {
+	if LogResultUsable(fortinet.LogSearchResult{TaskID: "", Records: []any{}}) {
 		t.Fatal("empty task and records looked usable")
 	}
 }
@@ -149,8 +149,6 @@ func TestAnalyzerCacheSkipsLiveDevicePathsAndEvicts(t *testing.T) {
 type stubResolver struct {
 	addrs     []net.IPAddr
 	addrErr   error
-	cname     string
-	cnameErr  error
 	addrCalls int
 	failCtx   bool
 }
@@ -167,7 +165,7 @@ func (s *stubResolver) LookupIPAddr(ctx context.Context, host string) ([]net.IPA
 }
 
 func (s *stubResolver) LookupCNAME(context.Context, string) (string, error) {
-	return s.cname, s.cnameErr
+	return "", nil
 }
 
 func TestDNSCacheBoundsBothRecordTypes(t *testing.T) {

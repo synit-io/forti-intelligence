@@ -62,13 +62,6 @@ type RouteResult struct {
 
 const routeLimitation = "Configured routing from the FortiManager device database: connected networks, static routes, policy routes and SD-WAN rules. Dynamic routes (BGP/OSPF), SD-WAN health/SLA state and route health are not in the database; use get_fortigate_settings /api/v2/monitor/router/ipv4 on the FortiGate when they can change the decision. No candidate is not proof that the device lacks a route."
 
-// ResolveRoute returns, for every device VDOM in scope that has a matching
-// connected network or static route, the preferred route tier. It performs
-// no network I/O.
-func (s *Store) ResolveRoute(query RouteQuery) (RouteResult, error) {
-	return ResolveRouteIn(s.Snapshot(), query)
-}
-
 // ResolveRouteIn evaluates query against the given snapshot, so a caller
 // that reads further data from the same snapshot sees one consistent
 // inventory even when a refresh publishes a new one meanwhile.
@@ -84,7 +77,7 @@ func ResolveRouteIn(snapshot Snapshot, query RouteQuery) (RouteResult, error) {
 	query.IP = ip.String()
 	result := RouteResult{IP: ip.String(), Scope: query, GeneratedAt: snapshot.GeneratedAt, Ready: !snapshot.GeneratedAt.IsZero(), RefreshInProgress: snapshot.RefreshInProgress, Candidates: []RouteCandidate{}, Limitation: routeLimitation}
 	if !result.Ready {
-		result.Warnings = append(result.Warnings, notReadyMessage(snapshot))
+		result.Warnings = append(result.Warnings, NotReadyMessage(snapshot))
 	}
 	result.UnavailableDevices = scopedNotices(snapshot.UnavailableDevices, query.Profile, query.ADOM, query.Device)
 	groups := 0
@@ -155,13 +148,10 @@ func BestRoutes(device fortinet.Device, ip netip.Addr, vdom string) ([]RouteCand
 		return RouteCandidate{Profile: device.Profile, ADOM: device.ADOM, Device: device.Name, VDOM: routeVDOM}
 	}
 	for _, iface := range device.Interfaces {
-		if down[interfaceKey{firstNonEmptyVDOM(iface.VDOM), iface.Name}] {
+		ifaceVDOM := firstNonEmptyVDOM(iface.VDOM)
+		if down[interfaceKey{ifaceVDOM, iface.Name}] {
 			// An administratively down interface has no connected route.
 			continue
-		}
-		ifaceVDOM := iface.VDOM
-		if ifaceVDOM == "" {
-			ifaceVDOM = "root"
 		}
 		if vdom != "" && ifaceVDOM != vdom {
 			continue
@@ -188,10 +178,7 @@ func BestRoutes(device fortinet.Device, ip netip.Addr, vdom string) ([]RouteCand
 		wantFamily = "ipv6"
 	}
 	for _, route := range device.Routes {
-		routeVDOM := route.VDOM
-		if routeVDOM == "" {
-			routeVDOM = "root"
-		}
+		routeVDOM := firstNonEmptyVDOM(route.VDOM)
 		if vdom != "" && routeVDOM != vdom {
 			continue
 		}
@@ -211,7 +198,7 @@ func BestRoutes(device fortinet.Device, ip netip.Addr, vdom string) ([]RouteCand
 		if err != nil || !prefix.Contains(ip) {
 			continue
 		}
-		if down[interfaceKey{firstNonEmptyVDOM(route.VDOM), route.Interface}] {
+		if down[interfaceKey{routeVDOM, route.Interface}] {
 			// FortiOS does not install a route over a disabled interface.
 			continue
 		}
@@ -263,13 +250,8 @@ func BestRoutes(device fortinet.Device, ip netip.Addr, vdom string) ([]RouteCand
 		byVDOM[routeVDOM] = append(byVDOM[routeVDOM], candidate)
 	}
 
-	vdoms := make([]string, 0, len(byVDOM))
-	for name := range byVDOM {
-		vdoms = append(vdoms, name)
-	}
-	sort.Strings(vdoms)
 	result := make([]RouteCandidate, 0)
-	for _, name := range vdoms {
+	for _, name := range sortedKeys(byVDOM) {
 		matches := byVDOM[name]
 		sort.SliceStable(matches, func(i, j int) bool {
 			if matches[i].prefixBits != matches[j].prefixBits {
@@ -418,16 +400,10 @@ func SDWANZoneMembers(device fortinet.Device, vdom, zone string) []fortinet.SDWA
 	if strings.TrimSpace(zone) == "" {
 		return nil
 	}
-	if vdom == "" {
-		vdom = "root"
-	}
+	vdom = firstNonEmptyVDOM(vdom)
 	var members []fortinet.SDWANMember
 	for _, config := range device.SDWAN {
-		configVDOM := config.VDOM
-		if configVDOM == "" {
-			configVDOM = "root"
-		}
-		if configVDOM != vdom {
+		if firstNonEmptyVDOM(config.VDOM) != vdom {
 			continue
 		}
 		for _, member := range config.Members {
@@ -444,15 +420,9 @@ func SDWANZoneMembers(device fortinet.Device, vdom, zone string) []fortinet.SDWA
 
 // SDWANMemberZone returns the SD-WAN zone of an interface in vdom, or "".
 func SDWANMemberZone(device fortinet.Device, vdom, iface string) string {
-	if vdom == "" {
-		vdom = "root"
-	}
+	vdom = firstNonEmptyVDOM(vdom)
 	for _, config := range device.SDWAN {
-		configVDOM := config.VDOM
-		if configVDOM == "" {
-			configVDOM = "root"
-		}
-		if configVDOM != vdom {
+		if firstNonEmptyVDOM(config.VDOM) != vdom {
 			continue
 		}
 		for _, member := range config.Members {
@@ -467,10 +437,6 @@ func SDWANMemberZone(device fortinet.Device, vdom, iface string) string {
 // NotReadyMessage explains an empty inventory: still loading, or no
 // snapshot at all.
 func NotReadyMessage(snapshot Snapshot) string {
-	return notReadyMessage(snapshot)
-}
-
-func notReadyMessage(snapshot Snapshot) string {
 	if snapshot.RefreshInProgress {
 		return fmt.Sprintf("FortiGate inventory is still loading: the background refresh started at %s is running. Retry in a few seconds; calling refresh_inventory would only wait for the same refresh.", snapshot.RefreshStartedAt.Format(time.RFC3339))
 	}

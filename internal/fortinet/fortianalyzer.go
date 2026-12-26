@@ -41,8 +41,8 @@ type submittedSearch struct {
 }
 
 const (
-	// maxLogSearchLimit is the most records FortiAnalyzer returns per page.
-	maxLogSearchLimit = 500
+	// MaxLogSearchLimit is the most records FortiAnalyzer returns per page.
+	MaxLogSearchLimit = 500
 	// defaultLogSearchLimit keeps pages small: FortiAnalyzer finishes a
 	// search once it found the requested number of matches.
 	defaultLogSearchLimit = 25
@@ -59,9 +59,6 @@ const (
 	// ago instead of creating a second task for the same window.
 	identicalSearchReuse = 3 * time.Minute
 )
-
-// MaxLogSearchLimit is the most matches one Log View submit collects.
-func MaxLogSearchLimit() int { return maxLogSearchLimit }
 
 // logSearchTimeFormats are tried in order until the appliance accepts one:
 // RFC 3339 with the UTC offset, which FortiAnalyzer converts itself; the
@@ -205,9 +202,9 @@ func (c *FortiAnalyzer) SearchLogs(ctx context.Context, request LogSearchRequest
 	if request.Limit <= 0 {
 		request.Limit = defaultLogSearchLimit
 	}
-	if request.Limit > maxLogSearchLimit {
-		warnings = append(warnings, fmt.Sprintf("limit %d was lowered to %d, the most FortiAnalyzer returns per page; page further with offset.", request.Limit, maxLogSearchLimit))
-		request.Limit = maxLogSearchLimit
+	if request.Limit > MaxLogSearchLimit {
+		warnings = append(warnings, fmt.Sprintf("limit %d was lowered to %d, the most FortiAnalyzer returns per page; page further with offset.", request.Limit, MaxLogSearchLimit))
+		request.Limit = MaxLogSearchLimit
 	}
 	if request.Offset < 0 {
 		return LogSearchResult{}, fmt.Errorf("FortiAnalyzer log search offset must not be negative")
@@ -339,7 +336,6 @@ func (c *FortiAnalyzer) SearchLogs(ctx context.Context, request LogSearchRequest
 		result, timedOut, err := c.pollLogSearch(ctx, request.ADOM, taskID, request.Limit, request.Offset)
 		searchResult := logSearchResult(c.Name(), request, effectiveFilter, taskID, request.Offset, previous.request.Limit, result, timedOut, warnings)
 		searchResult.Resumed = true
-		setLogContinuation(&searchResult, request, previous.request.Offset, previous.request.Limit, true)
 		searchResult.ApplianceTimezone = previous.applianceZone
 		searchResult.TimeRangeSent = previous.timeRangeSent
 		if err != nil {
@@ -362,7 +358,7 @@ func (c *FortiAnalyzer) SearchLogs(ctx context.Context, request LogSearchRequest
 			c.timeFormat.Store(int32(index + 1))
 			break
 		}
-		if !timeFormatError(err) || ctx.Err() != nil {
+		if !timeFormatErrorInfo(DescribeError(err)) || ctx.Err() != nil {
 			// Only a rejected time format can be fixed by the next format; an
 			// invalid filter or log type would just create another search.
 			break
@@ -484,24 +480,8 @@ func logSearchResult(profile string, request LogSearchRequest, filter, taskID st
 	if !request.StartTime.IsZero() {
 		searchResult.Timezone = timezoneLabel(request.StartTime)
 	}
-	switch {
-	case timedOut && taskID != "":
-		searchResult.Hint = fmt.Sprintf("The search is still running on FortiAnalyzer (%d%%). Call search_fortianalyzer_logs again with task_id=%q, the same profile and adom, and optional offset to continue; %d records were returned so far. Do not treat the missing records as absence yet.", progress, taskID, count)
-	case complete && count == 0 && offset > 0:
-		if matchBudget > 0 && offset >= matchBudget {
-			searchResult.Hint = fmt.Sprintf("No records at offset %d. This task collected at most %d matches, the limit on the original submit, so the earlier pages of this task are complete. Further matches need a new search without task_id at offset %d, or one submit with a larger limit (up to %d) whose get is then paged with task_id.", offset, matchBudget, offset, maxLogSearchLimit)
-		} else {
-			searchResult.Hint = fmt.Sprintf("No records at offset %d: the search matched fewer records than that, so the earlier pages hold all of them.", offset)
-		}
-	case complete && count == 0:
+	if complete && count == 0 && offset == 0 {
 		searchResult.Hint = "Zero records matched under this ADOM, device selector, filter and time range. Before concluding that traffic did not occur, verify the FortiAnalyzer ADOM and logged device name (get_log_receipt or get_fortianalyzer_data /logview/adom/<adom>/logstats shows each device's last log time where the release provides it), the filter field names (see /logview/adom/<adom>/logfields), log retention, and the time zone of the range."
-	case complete && count >= request.Limit:
-		next := offset + count
-		if matchBudget > next {
-			searchResult.Hint = fmt.Sprintf("This page is full (%d records) and the task was submitted with a larger match budget. Fetch the next page with task_id=%q and offset=%d.", count, taskID, next)
-		} else {
-			searchResult.Hint = fmt.Sprintf("This page filled the search budget (%d records). More records may match. Submit a new search without task_id and offset=%d, or submit once with a larger limit (up to %d) and page that task with task_id.", count, next, maxLogSearchLimit)
-		}
 	}
 	setLogContinuation(&searchResult, request, request.Offset, matchBudget, true)
 	return searchResult
@@ -724,12 +704,6 @@ func needsRawLogSearchEnvelope(resource string) bool {
 	return !strings.Contains(lower, "/logsearch/count/")
 }
 
-// timeFormatError reports whether an invalid search submit is about the time
-// range, which the next time format may fix.
-func timeFormatError(err error) bool {
-	return timeFormatErrorInfo(DescribeError(err))
-}
-
 func timeFormatErrorInfo(info ErrorInfo) bool {
 	if info.Kind != ErrorKindInvalid {
 		return false
@@ -786,9 +760,4 @@ func taskID(result any) string {
 		record, _ = field(record, "data", "result", "payload").(map[string]any)
 	}
 	return ""
-}
-
-func countFromResult(result any) int {
-	rows, _, _, _, _ := logPage(result)
-	return len(rows)
 }

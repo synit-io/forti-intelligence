@@ -15,7 +15,6 @@ import (
 	"github.com/synit-io/forti-intelligence/internal/inventory"
 )
 
-// countingToolManager counts the FortiManager reads the list tools make.
 type countingToolManager struct {
 	*fakeManager
 	interfaceReads atomic.Int32
@@ -133,7 +132,7 @@ func TestListPoliciesPagesFiltersAndSharesTheCache(t *testing.T) {
 		t.Fatalf("ipv6 result = %#v policy reads = %d, want policy 5 from the cache", result, manager.policyReads.Load())
 	}
 	// The cached policies were not modified by the listing.
-	cached, _ := app.cachedPolicies(context.Background(), manager, "test-adom-branch", "pkg", false, app.store.Snapshot().GeneratedAt)
+	cached, _, _ := app.familyPolicies(context.Background(), manager, "test-adom-branch", "pkg", false, app.store.Snapshot().GeneratedAt)
 	if cached[0].Device != "" {
 		t.Fatalf("cached policy was changed: %#v", cached[0])
 	}
@@ -145,7 +144,8 @@ func TestListObjectsPagesOnFortiManagerAndOmitsMappings(t *testing.T) {
 		map[string]any{"name": "a", "dynamic_mapping": []any{map[string]any{"_scope": []any{}}}},
 		map[string]any{"name": "b"},
 	}
-	value, err := app.ListObjects(context.Background(), ObjectListInput{Device: "fgt", ObjectType: "firewall/address", Limit: 2, Offset: 4})
+	query := ObjectListInput{Device: "fgt", ObjectType: "firewall/address", Limit: 2, Offset: 4}
+	value, err := app.ListObjects(t.Context(), query)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,6 +156,11 @@ func TestListObjectsPagesOnFortiManagerAndOmitsMappings(t *testing.T) {
 	first := result["objects"].([]any)[0].(map[string]any)
 	if first["dynamic_mapping"] != nil || first["dynamic_mapping_omitted"] != true || result["truncated"] != true {
 		t.Fatalf("result = %#v", result)
+	}
+	result["objects"].([]any)[0] = nil
+	again, err := app.ListObjects(t.Context(), query)
+	if err != nil || len(manager.reads) != 1 || again.(map[string]any)["objects"].([]any)[0] == nil {
+		t.Fatalf("cached page changed or was read again: %v, %v, reads=%d", again, err, len(manager.reads))
 	}
 }
 
@@ -234,7 +239,6 @@ func TestFreshInterfaceWaiterRetriesCanceledRead(t *testing.T) {
 	})
 }
 
-// slowADOMManager holds the ADOM list until released.
 type slowRefreshManager struct {
 	*fakeManager
 	release chan struct{}
@@ -303,7 +307,6 @@ func TestRefreshInventoryOutlivesTheCaller(t *testing.T) {
 	}
 }
 
-// countingAnalyzer counts FortiAnalyzer reads.
 type countingAnalyzer struct {
 	reads atomic.Int32
 }

@@ -245,25 +245,14 @@ func (s *Service) readPolicyTables(ctx context.Context, manager fortinet.Manager
 	return reads
 }
 
-// cachedPolicies reads one package's firewall/policy table (ipv6 false) or
-// its legacy IPv6 table (ipv6 true) through the policy cache.
-func (s *Service) cachedPolicies(ctx context.Context, manager fortinet.Manager, adom, packageName string, ipv6 bool, snapshotAt time.Time) ([]fortinet.FirewallPolicy, error) {
-	table := "policy"
-	if ipv6 {
-		table = "policy6"
-	}
-	policies, errs := s.packagePolicies(ctx, manager, adom, packageName, []string{table}, snapshotAt)
-	return policies[table], errs[table]
-}
-
 // familyPolicies returns the policies that can match a flow of one IP
 // family: firewall/policy (IPv4 and, since FortiOS 6.4, IPv6) and for IPv6
 // also the legacy policy6 table of older ADOMs. The second return value
 // is the boundary between the two tables in evaluation order.
 func (s *Service) familyPolicies(ctx context.Context, manager fortinet.Manager, adom, packageName string, ipv6 bool, snapshotAt time.Time) ([]fortinet.FirewallPolicy, int, error) {
 	if !ipv6 {
-		policies, err := s.cachedPolicies(ctx, manager, adom, packageName, false, snapshotAt)
-		return policies, len(policies), err
+		tables, errs := s.packagePolicies(ctx, manager, adom, packageName, []string{"policy"}, snapshotAt)
+		return tables["policy"], len(tables["policy"]), errs["policy"]
 	}
 	tables, errs := s.packagePolicies(ctx, manager, adom, packageName, []string{"policy", "policy6"}, snapshotAt)
 	if err := errs["policy"]; err != nil {
@@ -285,7 +274,7 @@ type objectRead struct {
 	errors    []inventory.RefreshError
 }
 
-func (s *Service) cachedObjects(key string, snapshotAt time.Time) (objectCacheEntry, bool) {
+func (s *Service) cachedObjects(key string) (objectCacheEntry, bool) {
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
 	entry, ok := s.objectCache[key]
@@ -301,7 +290,7 @@ func (s *Service) cachedObjects(key string, snapshotAt time.Time) (objectCacheEn
 // family. Missing groups are read in one multiplexed request that
 // concurrent callers share. Failed tables are reported and never cached;
 // tables absent from the ADOM's schema count as empty.
-func (s *Service) policyObjects(ctx context.Context, manager fortinet.Manager, adom string, ipv6, withServices bool, snapshotAt time.Time) objectRead {
+func (s *Service) policyObjects(ctx context.Context, manager fortinet.Manager, adom string, ipv6, withServices bool) objectRead {
 	family := "ipv4"
 	if ipv6 {
 		family = "ipv6"
@@ -309,11 +298,11 @@ func (s *Service) policyObjects(ctx context.Context, manager fortinet.Manager, a
 	addressKey := "addresses\x00" + manager.Name() + "\x00" + adom + "\x00" + family
 	serviceKey := "services\x00" + manager.Name() + "\x00" + adom
 	var read objectRead
-	addressEntry, haveAddresses := s.cachedObjects(addressKey, snapshotAt)
+	addressEntry, haveAddresses := s.cachedObjects(addressKey)
 	read.addresses = addressEntry.addresses
 	needServices := false
 	if withServices {
-		serviceEntry, haveServices := s.cachedObjects(serviceKey, snapshotAt)
+		serviceEntry, haveServices := s.cachedObjects(serviceKey)
 		read.services = serviceEntry.services
 		needServices = !haveServices
 	}
@@ -322,7 +311,7 @@ func (s *Service) policyObjects(ctx context.Context, manager fortinet.Manager, a
 	}
 	flightKey := "objects\x00" + addressKey + "\x00" + strconv.FormatBool(!haveAddresses) + strconv.FormatBool(needServices)
 	value, _ := s.sharedRead(ctx, flightKey, func() (any, error) {
-		return s.readPolicyObjects(ctx, manager, adom, ipv6, !haveAddresses, needServices, snapshotAt, addressKey, serviceKey), ctx.Err()
+		return s.readPolicyObjects(ctx, manager, adom, ipv6, !haveAddresses, needServices, addressKey, serviceKey), ctx.Err()
 	})
 	fresh, ok := value.(objectRead)
 	if !ok {
@@ -341,7 +330,7 @@ func (s *Service) policyObjects(ctx context.Context, manager fortinet.Manager, a
 	return read
 }
 
-func (s *Service) readPolicyObjects(ctx context.Context, manager fortinet.Manager, adom string, ipv6, wantAddresses, wantServices bool, snapshotAt time.Time, addressKey, serviceKey string) objectRead {
+func (s *Service) readPolicyObjects(ctx context.Context, manager fortinet.Manager, adom string, ipv6, wantAddresses, wantServices bool, addressKey, serviceKey string) objectRead {
 	epoch := s.cacheEpoch.Load()
 	var read objectRead
 	var addressErr, serviceErr error
@@ -375,11 +364,7 @@ func (s *Service) readPolicyObjects(ctx context.Context, manager fortinet.Manage
 		}
 	} else {
 		if wantAddresses {
-			if familyReader, ok := manager.(fortinet.AddressFamilyReader); ok {
-				read.addresses, addressErr = familyReader.ListAddressesForFamily(ctx, adom, ipv6)
-			} else {
-				read.addresses, addressErr = manager.ListAddresses(ctx, adom)
-			}
+			read.addresses, addressErr = manager.ListAddresses(ctx, adom)
 		}
 		if wantServices {
 			read.services, serviceErr = manager.ListServices(ctx, adom)
@@ -391,9 +376,6 @@ func (s *Service) readPolicyObjects(ctx context.Context, manager fortinet.Manage
 	read.services = slices.Clone(read.services)
 	for index := range read.addresses {
 		read.addresses[index] = read.addresses[index].ForEvaluation()
-	}
-	for index := range read.services {
-		read.services[index].Raw = nil
 	}
 	now := time.Now()
 	store := func(key string, entry objectCacheEntry) {
@@ -410,7 +392,7 @@ func (s *Service) readPolicyObjects(ctx context.Context, manager fortinet.Manage
 			read.warnings = append(read.warnings, fmt.Sprintf("%s/%s address objects: %v", manager.Name(), adom, addressErr))
 			read.errors = append(read.errors, serviceRefreshError(manager.Name(), adom, "", "", "list_addresses", addressErr))
 		} else {
-			store(addressKey, objectCacheEntry{created: now, inventoryAt: snapshotAt, addresses: read.addresses})
+			store(addressKey, objectCacheEntry{created: now, addresses: read.addresses})
 		}
 	}
 	if wantServices {
@@ -418,7 +400,7 @@ func (s *Service) readPolicyObjects(ctx context.Context, manager fortinet.Manage
 			read.warnings = append(read.warnings, fmt.Sprintf("%s/%s service objects: %v", manager.Name(), adom, serviceErr))
 			read.errors = append(read.errors, serviceRefreshError(manager.Name(), adom, "", "", "list_services", serviceErr))
 		} else {
-			store(serviceKey, objectCacheEntry{created: now, inventoryAt: snapshotAt, services: read.services})
+			store(serviceKey, objectCacheEntry{created: now, services: read.services})
 		}
 	}
 	return read

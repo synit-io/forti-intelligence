@@ -140,8 +140,6 @@ func deskFixture(t *testing.T) (*Service, *deskManager, *focusAnalyzer) {
 	store := inventory.NewStore(map[string]fortinet.Manager{"fmg": manager}, 0, 1)
 	store.Refresh(context.Background())
 	manager.interfaceReads.Store(0)
-	manager.proxyCalls.Store(0)
-	manager.objectReads.Store(0)
 	return New(cfg, store, map[string]fortinet.Manager{"fmg": manager}, map[string]fortinet.Analyzer{"faz": analyzer}), manager, analyzer
 }
 

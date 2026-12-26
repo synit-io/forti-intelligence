@@ -176,14 +176,14 @@ func TestInventoryResultsOmitRawUnlessRequested(t *testing.T) {
 	store.Refresh(context.Background())
 	app := New(cfg, store, map[string]fortinet.Manager{"fmg-a": manager}, nil)
 
-	lean, err := app.ListFortiGates(context.Background(), "", "", true, false, false)
+	lean, err := app.InventoryStatus(InventoryQuery{IncludeInterfaces: true}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if lean.Devices[0].Raw != nil || lean.Devices[0].Interfaces[0].Raw != nil || lean.ADOMs[0].ADOM.Raw != nil {
 		t.Fatalf("raw retained: %#v", lean)
 	}
-	full, err := app.ListFortiGates(context.Background(), "", "", true, false, true)
+	full, err := app.InventoryStatus(InventoryQuery{IncludeInterfaces: true, IncludeRaw: true}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

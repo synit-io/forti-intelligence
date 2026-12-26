@@ -79,8 +79,8 @@ func TestBatchMatchesResources(t *testing.T) {
 				t.Fatalf("items=%v err=%v", items, err)
 			}
 			if mode == "missing" {
-				if items[0].Err == nil {
-					t.Fatal("missing item accepted")
+				if info := DescribeError(items[0].Err); info.Kind != ErrorKindResponse || info.Resource != "/a" {
+					t.Fatalf("missing item should retain its resource: %+v", info)
 				}
 			} else if items[0].Value.(map[string]any)["url"] != "/a" {
 				t.Fatal("wrong resource assigned")

@@ -61,8 +61,6 @@ func (s *Server) auditRequests(next mcp.MethodHandler) mcp.MethodHandler {
 			if syslog := s.audit.syslog; syslog != nil {
 				addr, _ := ctx.Value(http.LocalAddrContextKey).(net.Addr)
 				event.httpLocalIP = auditSocketIP(addr)
-				// The user header is only trustworthy when an authenticating
-				// proxy sets it; configuration requires http_trusted_proxy then.
 				event.user = s.audit.auditUser(extra.Header[syslog.userHeader])
 			}
 		}

@@ -29,11 +29,7 @@ func (s *Service) monitors(scope DeviceScope, global bool) (*monitorReads, error
 	if scope.Device == "" {
 		return nil, fmt.Errorf("device is required for a live monitor")
 	}
-	adom, err := s.scopeADOM(scope.Profile, scope.ADOM, scope.Device)
-	if err != nil {
-		return nil, err
-	}
-	manager, err := s.managerForScope(scope.Profile, adom, scope.Device)
+	manager, adom, err := s.resolveDeviceScope(scope.Profile, scope.ADOM, scope.Device)
 	if err != nil {
 		return nil, err
 	}

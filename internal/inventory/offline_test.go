@@ -148,7 +148,7 @@ func TestSnapshotReportsLoadingUntilFirstRefreshCompletes(t *testing.T) {
 	if err != nil || ownership.Ready || !ownership.RefreshInProgress {
 		t.Fatalf("ownership while loading = %+v, %v", ownership, err)
 	}
-	route, err := store.ResolveRoute(RouteQuery{IP: "10.0.0.1"})
+	route, err := ResolveRouteIn(snapshot, RouteQuery{IP: "10.0.0.1"})
 	if err != nil || route.Ready || !route.RefreshInProgress || !strings.Contains(strings.Join(route.Warnings, " "), "still loading") {
 		t.Fatalf("route while loading = %+v, %v", route, err)
 	}

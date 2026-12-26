@@ -61,6 +61,8 @@ func (*pilotManager) Read(_ context.Context, path string, _ map[string]any) (any
 		return []any{map[string]any{"name": "inner", "member": "leaf"}, map[string]any{"name": "outer", "member": "inner"}}, nil
 	case strings.HasSuffix(path, "/address"):
 		return []any{map[string]any{"name": "leaf"}}, nil
+	case strings.HasSuffix(path, "/address6"):
+		return []any{map[string]any{"name": "mapped", "dynamic_mapping": []any{map[string]any{"subnet": "2001:db8::/64"}}}}, nil
 	case strings.HasSuffix(path, "/vip"):
 		return []any{}, nil
 	}
@@ -160,6 +162,26 @@ func pilotClient(t *testing.T) *mcp.ClientSession {
 	store.Refresh(t.Context())
 	app := service.New(cfg, store, managers, map[string]fortinet.Analyzer{"faz": &pilotAnalyzer{&recoveryAnalyzer{}}})
 	return memorySession(t, New(app, cfg.Server, nil))
+}
+
+func TestObjectMappingOptInAfterCachedRead(t *testing.T) {
+	client := pilotClient(t)
+	args := map[string]any{"adom": "test-adom-fleet", "object_type": "firewall/address6"}
+	for _, include := range []bool{false, true, false} {
+		if include {
+			args["include_dynamic_mapping"] = true
+		} else {
+			delete(args, "include_dynamic_mapping")
+		}
+		call, err := client.CallTool(t.Context(), &mcp.CallToolParams{Name: "list_policy_objects", Arguments: args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw := call.Content[0].(*mcp.TextContent).Text
+		if call.IsError || strings.Contains(raw, "2001:db8::/64") != include || strings.Contains(raw, "dynamic_mapping_omitted") == include {
+			t.Fatalf("include_dynamic_mapping=%t: %s", include, raw)
+		}
+	}
 }
 
 // Compare client-visible text under the same synthetic evidence, using a
