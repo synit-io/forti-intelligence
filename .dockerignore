@@ -16,5 +16,6 @@ forti-intelligence.yaml
 *.p12
 *.pfx
 *.test
+**/*_test.go
 *.out
 *.log
