@@ -1,11 +1,12 @@
 import json
 import os
-import subprocess
 import tempfile
 import unittest
-from copy import deepcopy
+from http.client import IncompleteRead
+from io import BytesIO
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from urllib.error import HTTPError, URLError
 
 import mcprush_release as m
 
@@ -19,6 +20,12 @@ def release(number, **fields):
     return {"id": number, "published_at": f"2026-01-{number:02}T00:00:00Z",
             "draft": False, "prerelease": False, "tag_name": f"v1.0.{number}",
             "assets": [], "body": "Original notes", **fields}
+
+
+def response(data, links=""):
+    result = BytesIO(json.dumps(data).encode() if data is not None else b"")
+    result.headers = {"Link": links}
+    return result
 
 
 class CatalogTests(unittest.TestCase):
@@ -78,12 +85,63 @@ class CatalogTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             m.update_notes("Overview" + m.START, "new")
 
-    @patch.dict(os.environ, GITHUB_REPOSITORY="example/repo")
-    @patch.object(m.subprocess, "check_output", return_value=b"")
-    def test_asset_cleanup_accepts_empty_github_response(self, gh):
-        self.assertIsNone(m.api("releases/assets/42", "--method", "DELETE"))
-        gh.assert_called_once_with(["gh", "api", "repos/example/repo/releases/assets/42",
-                                    "--method", "DELETE"], input=None)
+
+@patch.dict(os.environ, GITHUB_REPOSITORY="example/repo", GH_TOKEN="fixture")
+class RequestTests(unittest.TestCase):
+    @patch.object(m.OPENER, "open")
+    def test_asset_cleanup_accepts_empty_github_response(self, send):
+        send.return_value = response(None)
+        self.assertIsNone(m.api("releases/assets/42", method="DELETE"))
+        request, = send.call_args.args
+        self.assertEqual(request.full_url, "https://api.github.com/repos/example/repo/releases/assets/42")
+        self.assertEqual(request.get_method(), "DELETE")
+        self.assertIsNone(request.data)
+
+    @patch.object(m.OPENER, "open")
+    def test_catalog_download_redirect_leaves_authorization_at_github(self, send):
+        send.return_value = response([tool("a")])
+        self.assertEqual(m.read_catalog(42), m.catalog([tool("a")]))
+        request, = send.call_args.args
+        self.assertEqual(request.get_header("Authorization"), "Bearer fixture")
+        self.assertEqual(request.get_header("Accept"), "application/octet-stream")
+        handler = next(h for h in m.OPENER.handlers if isinstance(h, m.DownloadRedirect))
+        redirected = handler.redirect_request(request, None, 302, "", {}, "https://assets.example.test/file")
+        self.assertFalse(redirected.has_header("Authorization"))
+        self.assertIsNone(handler.redirect_request(request, None, 302, "", {}, "http://assets.example.test/"))
+
+    @patch.object(m.OPENER, "open")
+    def test_upload_does_not_follow_redirects(self, send):
+        send.return_value = response({"id": 42, "name": "pending", "uploader": {"login": "github-actions[bot]"}})
+        m.upload_catalog(2, "pending", [tool("a")])
+        request, = send.call_args.args
+        handler = next(h for h in m.OPENER.handlers if isinstance(h, m.DownloadRedirect))
+        self.assertIsNone(handler.redirect_request(request, None, 302, "", {}, "https://assets.example.test/"))
+
+    @patch.object(m.OPENER, "open")
+    def test_pagination_follows_only_the_github_next_link(self, send):
+        url = "https://api.github.com/repositories/123/releases?per_page=100&page=2"
+        send.side_effect = [response([release(2)], f'<{url}>; rel="next", <{url}>; rel="last"'),
+                            response([release(1)], f'<{url}>; rel="prev"')]
+        self.assertEqual(m.release_pages(), [[release(2)], [release(1)]])
+        self.assertEqual(send.call_args.args[0].full_url, url)
+        self.assertEqual(send.call_args.args[0].get_header("Authorization"), "Bearer fixture")
+
+    @patch.object(m.OPENER, "open")
+    def test_refuse_pagination_to_another_host(self, send):
+        send.return_value = response([], '<https://api.github.com.example.test/page>; rel="next"')
+        with self.assertRaises(m.GitHubError):
+            m.release_pages()
+        send.assert_called_once()
+
+    @patch.object(m.OPENER, "open")
+    def test_failed_requests_do_not_print_download_details(self, send):
+        for error in [HTTPError("https://assets.example.test/private", 403, "private", {}, None),
+                      URLError("private"), TimeoutError("private"), IncompleteRead(b"private")]:
+            send.side_effect = error
+            with self.assertRaises(m.GitHubError) as caught:
+                m.read_catalog(42)
+            self.assertNotIn("private", str(caught.exception))
+            self.assertNotIn("fixture", str(caught.exception))
 
 
 class PublishTests(unittest.TestCase):
@@ -91,13 +149,13 @@ class PublishTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.summary = Path(directory.name) / "summary"
-        self.enterContext(patch.dict(os.environ, GITHUB_REPOSITORY="example/repo",
+        self.enterContext(patch.dict(os.environ, GITHUB_REPOSITORY="example/repo", GH_TOKEN="fixture",
                                      GITHUB_SHA="commit", GITHUB_STEP_SUMMARY=str(self.summary),
                                      GITHUB_RUN_ID="51", GITHUB_RUN_ATTEMPT="2"))
         self.verify = self.enterContext(patch.object(m, "wait_for_verification"))
-        self.upload = self.enterContext(patch.object(m.subprocess, "check_output", side_effect=self.post))
+        self.upload = Mock(side_effect=self.post)
         self.enterContext(patch.object(m.time, "sleep"))
-        self.api = self.enterContext(patch.object(m, "api", side_effect=self.request))
+        self.api = self.enterContext(patch.object(m.OPENER, "open", side_effect=self.request))
         self.event = release(2)
         self.current = release(2)
         self.sha = "commit"
@@ -117,48 +175,66 @@ class PublishTests(unittest.TestCase):
         self.current["assets"].append(item)
         return item
 
-    def post(self, command):
+    def post(self, request):
         url = f"https://uploads.github.com/repos/example/repo/releases/2/assets?name={self.pending}"
-        self.assertEqual(command[:3], ["gh", "api", url])
-        self.assertIn("POST", command)
-        self.assertEqual(command[-2], "--input")
-        self.assertEqual(json.loads(Path(command[-1]).read_bytes()), self.tools)
+        self.assertEqual(request.full_url, url)
+        self.assertEqual(request.get_method(), "POST")
+        self.assertEqual(request.data, (json.dumps(self.tools, separators=(",", ":")) + "\n").encode())
         item = self.add_asset(42, self.pending)
         if "upload" in self.hooks:
             self.hooks["upload"]()
-        return json.dumps(item).encode()
+        return response(item)
 
-    def request(self, path, *args, body=None):
+    def request(self, request, *, timeout):
+        self.assertGreater(timeout, 0)
+        self.assertEqual(request.get_header("Authorization"), "Bearer fixture")
+        if request.data is not None:
+            self.assertEqual(request.get_header("Content-type"), "application/json")
+        if request.host == "uploads.github.com":
+            return self.upload(request)
+        prefix = "https://api.github.com/repos/example/repo/"
+        self.assertTrue(request.full_url.startswith(prefix))
+        path = request.full_url.removeprefix(prefix)
+        method = request.get_method()
+        body = json.loads(request.data) if request.data is not None else None
+        if body is not None:
+            self.assertEqual(method, "PATCH")
+        elif method != "DELETE":
+            self.assertEqual(method, "GET")
         if path == "releases/2":
             if body is not None:
                 self.edits.append(body["body"])
                 self.current.update(body)
                 if "notes" in self.hooks:
                     self.hooks["notes"]()
-            # HTTP responses are snapshots, not references to later edits.
-            return deepcopy(self.current)
+            return response(self.current)
         if path == "actions/runs/51/attempts/2":
-            return deepcopy(self.run)
+            return response(self.run)
         if path == "commits/refs/tags/v1.0.2":
             if "tag" in self.hooks:
                 self.hooks["tag"]()
             if self.sha is None:
-                raise subprocess.CalledProcessError(1, "gh")
-            return {"sha": self.sha}
-        if path == "releases?per_page=100":
+                raise HTTPError(request.full_url, 404, "Tag missing", {}, None)
+            return response({"sha": self.sha})
+        if path.startswith("releases?per_page=100"):
             if "compare" in self.hooks:
                 self.hooks["compare"]()
-            return deepcopy(self.pages)
+            index = int(path.split("&page=")[1]) - 1 if "&page=" in path else 0
+            links = ""
+            if index + 1 < len(self.pages):
+                links = f'<{prefix}releases?per_page=100&page={index + 2}>; rel="next"'
+            return response(self.pages[index], links)
         if path == f"contents/tools.json?ref={m.FIRST_MANIFEST}":
-            return {"tools": self.tools}
+            self.assertEqual(request.get_header("Accept"), "application/vnd.github.raw+json")
+            return response({"tools": self.tools})
         if path.startswith("releases/assets/"):
             asset_id = int(path.rsplit("/", 1)[1])
             item = next(a for a in self.current["assets"] if a["id"] == asset_id)
-            if args == ("--method", "DELETE"):
+            if method == "DELETE":
                 self.deletes.append(asset_id)
                 if self.delete_failures:
                     self.delete_failures -= 1
-                    raise subprocess.CalledProcessError(1, "gh")
+                    raise URLError("Response lost")
                 self.current["assets"].remove(item)
             elif body is not None:
                 item.update(body)
@@ -167,8 +243,9 @@ class PublishTests(unittest.TestCase):
             else:
                 if "read" in self.hooks:
                     self.hooks["read"]()
-                return deepcopy(self.contents)
-            return None
+                self.assertEqual(request.get_header("Accept"), "application/octet-stream")
+                return response(self.contents)
+            return response(None)
         self.fail(f"Unexpected GitHub request {path}")
 
     def move_tag(self):
@@ -241,7 +318,7 @@ class PublishTests(unittest.TestCase):
 
         self.add_asset(11, name="other-file")
         self.hooks["upload"] = lose_tag
-        with self.assertRaises(subprocess.CalledProcessError):
+        with self.assertRaises(m.GitHubError):
             m.publish(self.event, self.tools)
         self.assertEqual(self.deletes, [42])
         self.assertFalse(self.edits or self.summary.exists())
@@ -292,7 +369,7 @@ class PublishTests(unittest.TestCase):
     def test_failure_after_final_label_remains_recoverable(self):
         self.hooks["notes"] = self.move_tag
         self.delete_failures = 3
-        with self.assertRaises(subprocess.CalledProcessError):
+        with self.assertRaises(m.GitHubError):
             m.publish(self.event, self.tools)
         self.assertFalse(self.summary.exists())
         self.assertIsNone(m.baseline(self.current))
@@ -317,7 +394,7 @@ class PublishTests(unittest.TestCase):
 
     def test_unavailable_attempt_blocks_reuse_and_baseline(self):
         self.add_asset(42, label=m.upload_label(self.pending, 42))
-        self.api.side_effect = subprocess.CalledProcessError(1, "gh")
+        self.api.side_effect = URLError("Unavailable")
         self.assertIsNone(m.baseline(self.current))
         self.api.side_effect = self.request
         with self.assertRaisesRegex(ValueError, "Unverified"):
@@ -362,8 +439,8 @@ class PublishTests(unittest.TestCase):
 
     def test_duplicate_temporary_name_does_not_authorize_recovery(self):
         other = self.add_asset(99, self.pending)
-        self.upload.side_effect = subprocess.CalledProcessError(1, "gh")
-        with self.assertRaises(subprocess.CalledProcessError):
+        self.upload.side_effect = URLError("Unavailable")
+        with self.assertRaises(m.GitHubError):
             m.publish(self.event, self.tools)
         self.assert_recovery_warning(99)
         self.assertFalse(self.deletes)
@@ -419,7 +496,7 @@ class PublishTests(unittest.TestCase):
     def test_recovery_after_rename_and_exhausted_cleanup(self):
         self.hooks["rename"] = self.move_tag
         self.delete_failures = 3
-        with self.assertRaises(subprocess.CalledProcessError):
+        with self.assertRaises(m.GitHubError):
             m.publish(self.event, self.tools)
         self.assertEqual(self.deletes, [42] * 3)
         self.assertEqual(m.find_asset(self.current)["label"], m.upload_label(self.pending, 42))

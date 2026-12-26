@@ -3,11 +3,12 @@
 import json
 import os
 import re
-import subprocess
-import tempfile
 import time
+from http.client import HTTPException
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import quote
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 ASSET = "mcprush-tools.json"
 START = "<!-- mcprush-tools:start -->"
@@ -16,13 +17,60 @@ END = "<!-- mcprush-tools:end -->"
 FIRST_MANIFEST = "09692d256695330c1335d1c97d605fc1258bf54b"
 
 
-def api(path, *args, body=None):
-    repo = os.environ["GITHUB_REPOSITORY"]
-    data = subprocess.check_output(
-        ["gh", "api", f"repos/{repo}/{path}", *args],
-        input=json.dumps(body).encode() if body is not None else None,
-    )
-    return json.loads(data) if data else None  # Deleting an asset returns HTTP 204.
+class GitHubError(RuntimeError):
+    """A failed request, without response bodies or signed download URLs."""
+
+
+class DownloadRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if req.get_method() != "GET" or not newurl.startswith("https://"):
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+OPENER = build_opener(DownloadRedirect)
+API = "https://api.github.com"
+UPLOADS = "https://uploads.github.com"
+
+
+def github_request(url, *, method="GET", body=None, accept="application/vnd.github+json"):
+    if not (url.startswith(API + "/") or (method == "POST" and url.startswith(UPLOADS + "/"))):
+        raise GitHubError("Unexpected GitHub request URL")
+    data = None if body is None else (json.dumps(body, separators=(",", ":")) + "\n").encode()
+    request = Request(url, method=method, data=data,
+                      headers={"Accept": accept, "User-Agent": "forti-intelligence-release"})
+    if data is not None:
+        request.add_header("Content-Type", "application/json")
+    # GitHub can redirect asset downloads to a signed URL on another host.
+    request.add_unredirected_header("Authorization", "Bearer " + os.environ["GH_TOKEN"])
+    try:
+        with OPENER.open(request, timeout=30) as response:
+            data = response.read()
+            return (json.loads(data) if data else None), response.headers.get("Link", "")
+    except HTTPError as exc:
+        exc.close()
+        raise GitHubError(f"GitHub {method} failed (HTTP {exc.code})") from None
+    except (OSError, HTTPException) as exc:
+        reason = getattr(exc, "reason", exc)
+        failure = reason if isinstance(reason, Exception) else exc
+        raise GitHubError(f"GitHub {method} failed ({type(failure).__name__})") from None
+
+
+def api(path, **kwargs):
+    data, _ = github_request(f"{API}/repos/{os.environ['GITHUB_REPOSITORY']}/{path}", **kwargs)
+    return data
+
+
+def release_pages():
+    url = f"{API}/repos/{os.environ['GITHUB_REPOSITORY']}/releases?per_page=100"
+    pages = []
+    while True:
+        page, links = github_request(url)
+        pages.append(page)
+        following = re.search(r'<([^>]+)>;\s*rel="next"', links)
+        if not following:
+            return pages
+        url = following[1]
 
 
 def wait_for_verification(sha):
@@ -79,7 +127,7 @@ def check_asset(release, asset_id, name=ASSET):
 
 
 def read_catalog(asset_id):
-    return catalog(api(f"releases/assets/{asset_id}", "-H", "Accept: application/octet-stream"))
+    return catalog(api(f"releases/assets/{asset_id}", accept="application/octet-stream"))
 
 
 def baseline(previous):
@@ -91,8 +139,7 @@ def baseline(previous):
             return None
         return read_catalog(item["id"])
     if previous["tag_name"] == "v5.0.1":
-        manifest = api(f"contents/tools.json?ref={FIRST_MANIFEST}", "-H",
-                       "Accept: application/vnd.github.raw+json")
+        manifest = api(f"contents/tools.json?ref={FIRST_MANIFEST}", accept="application/vnd.github.raw+json")
         return catalog(manifest["tools"])
     return None
 
@@ -174,7 +221,7 @@ def completed_asset(release, item):
         return False
     try:
         run = api(f"actions/runs/{run_id}/attempts/{attempt}")
-    except subprocess.CalledProcessError:
+    except GitHubError:
         # A previous run may no longer be available. Never infer a successful upload.
         return False
     return run["conclusion"] == "success"
@@ -182,13 +229,8 @@ def completed_asset(release, item):
 
 def upload_catalog(release_id, name, tools):
     repo = os.environ["GITHUB_REPOSITORY"]
-    url = f"https://uploads.github.com/repos/{repo}/releases/{release_id}/assets?name={name}"
-    with tempfile.TemporaryDirectory() as directory:
-        file = Path(directory) / ASSET
-        file.write_text(json.dumps(tools, separators=(",", ":")) + "\n")
-        result = subprocess.check_output(["gh", "api", url, "--method", "POST",
-                                          "-H", "Content-Type: application/json", "--input", str(file)])
-    item = json.loads(result)
+    url = f"{UPLOADS}/repos/{repo}/releases/{release_id}/assets?name={quote(name)}"
+    item, _ = github_request(url, method="POST", body=tools)
     if item["name"] != name or not uploaded_by_actions(item):
         raise ValueError("Unexpected temporary catalog name or uploader")
     return item["id"]
@@ -204,9 +246,9 @@ def cleanup(release_id, asset_id, pending):
                 # A replacement's ID belongs in the warning only. Never retarget DELETE.
                 warn_unverified_temporary(release_id, find_asset(release, pending))
                 return
-            api(f"releases/assets/{asset_id}", "--method", "DELETE")
+            api(f"releases/assets/{asset_id}", method="DELETE")
             return
-        except subprocess.CalledProcessError:
+        except GitHubError:
             if attempt == 2:
                 raise
             time.sleep(2 ** attempt)
@@ -233,8 +275,7 @@ def owned_upload(item, pending):
 def recover(run):
     if not run.get("conclusion") or run["conclusion"] == "success":
         return
-    pages = api("releases?per_page=100", "--paginate", "--slurp")
-    for page in pages:
+    for page in release_pages():
         for release in page:
             pending = pending_name(release["id"], run["id"], run["run_attempt"])
             for item in release["assets"]:
@@ -253,7 +294,7 @@ def publish_notes(event, sha, asset_id, label, report):
     body = latest["body"] or ""
     updated = update_notes(body, report)
     if updated != body:
-        api(f"releases/{event['id']}", "--method", "PATCH", "--input", "-", body={"body": updated})
+        api(f"releases/{event['id']}", method="PATCH", body={"body": updated})
     final = check_asset(verified_release(event, sha), asset_id)
     if final.get("label") != label:
         raise ValueError("Catalog upload marker changed during release note update")
@@ -265,7 +306,7 @@ def publish(event, tools):
     wait_for_verification(sha)
     release = verified_release(event, sha)
 
-    previous = previous_stable(release, api("releases?per_page=100", "--paginate", "--slurp"))
+    previous = previous_stable(release, release_pages())
     report = summary(current, previous, baseline(previous))
     release = verified_release(event, sha)
     existing = find_asset(release)
@@ -283,7 +324,7 @@ def publish(event, tools):
     try:
         if pending:
             # Other workflows share the bot account. Bind the name to the ID from our POST.
-            api(f"releases/assets/{asset_id}", "--method", "PATCH", "--input", "-",
+            api(f"releases/assets/{asset_id}", method="PATCH",
                 body={"label": pending_label(pending, asset_id)})
             staged = check_asset(verified_release(event, sha), asset_id, pending)
             if not owned_upload(staged, pending):
@@ -291,7 +332,7 @@ def publish(event, tools):
         if read_catalog(asset_id) != current:
             raise ValueError(f"{ASSET} differs from the release catalog")
         if pending:
-            api(f"releases/assets/{asset_id}", "--method", "PATCH", "--input", "-",
+            api(f"releases/assets/{asset_id}", method="PATCH",
                 body={"name": ASSET, "label": label})
         publish_notes(event, sha, asset_id, label, report)
     except (Exception, KeyboardInterrupt):

@@ -46,7 +46,7 @@ Before publishing that version in [MCPRush Studio](https://mcprush.com/studio#se
 - **Verify MCPRush Studio** means the tools match the previous stable GitHub release. Studio could still be behind. Skip the paste only if you can confirm Studio has the same definitions, including descriptions, schemas and annotations. If they differ or you cannot confirm a match, paste the release asset. Names and counts alone cannot confirm a match.
 - **Manual review required** means there was no previous stable catalog to compare. Check Studio against the asset and update it if needed.
 
-The [MCPRush publisher API](https://mcprush.com/for-publishers) is read-only. GitHub refetches preserve the manually declared list. This workflow uses the GitHub Actions token and makes no changes in Studio.
+The [MCPRush publisher API](https://mcprush.com/for-publishers) is read-only. GitHub refetches preserve the manually declared list. The release and recovery workflows call GitHub's REST API directly with the GitHub Actions token. They do not require the GitHub CLI or change the listing in Studio. The helper keeps the token out of redirected asset downloads.
 
 ### Verify and recover a release
 
