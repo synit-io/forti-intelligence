@@ -1,14 +1,18 @@
 # BuildKit skips the unused base. Forks can test with RUNTIME=distroless
 # without needing the registry login required for the release image.
 ARG RUNTIME=hardened
-FROM golang:1.27.5 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5 AS build
 
 WORKDIR /src
 COPY go.mod go.sum* ./
 RUN go mod download
-COPY . .
+COPY cmd/ ./cmd/
+COPY internal/ ./internal/
+ARG TARGETOS
+ARG TARGETARCH
 ARG VERSION=dev
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/synit-io/forti-intelligence/internal/mcpserver.ServerVersion=${VERSION}" -o /out/forti-intelligence ./cmd/forti-intelligence
+RUN --mount=type=cache,id=forti-intelligence-go-build,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w -X github.com/synit-io/forti-intelligence/internal/mcpserver.ServerVersion=${VERSION}" -o /out/forti-intelligence ./cmd/forti-intelligence
 
 # Both bases include trusted roots for HTTPS and IANA time zones for FortiAnalyzer.
 FROM gcr.io/distroless/base-debian13:nonroot@sha256:90ec1ffea069bc956aefca8e868eaf22db7126950e25fc63913c07a5c518ec75 AS distroless
