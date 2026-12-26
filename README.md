@@ -195,6 +195,8 @@ Use `audit_id` to find matching tool diagnostics. Set `server.audit.syslog.targe
 
 Issues and pull requests are welcome through [synit-io/forti-intelligence](https://github.com/synit-io/forti-intelligence). Describe the use case, affected versions, expected behavior, and a minimal reproduction. Update affected tool documentation when behavior changes. Use synthetic fixtures and anonymized examples. Keep credentials, customer identifiers, appliance captures, and sensitive topology out of commits and issues. Name ADOM fixtures `test-adom-*`, and use synthetic device names consistently in requests, mocked responses, and assertions.
 
+During development, run focused tests and reuse the Go build cache. If a sandbox blocks the default cache, set `GOCACHE` to one writable directory for the task. The tests need loopback sockets. If access is uncertain, check it first with `go test -count=1 -run '^TestHTTPStartupRejectsOccupiedAddress$' ./cmd/forti-intelligence`.
+
 Run the project checks before submitting code changes. For the default container build, sign in once with `docker login dhi.io` using a Docker ID. To run the same build as pull-request CI without a registry login, add `--build-arg RUNTIME=distroless` to the Docker command.
 
 ```sh
