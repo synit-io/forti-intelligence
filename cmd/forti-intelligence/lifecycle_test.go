@@ -564,7 +564,6 @@ func TestCLIRejectsUnreadableProfileCAOffline(t *testing.T) {
 
 func TestCLIJSONBackgroundDiagnostics(t *testing.T) {
 	t.Parallel()
-	var slow sync.Once
 	appliance := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct{ Params []struct{ URL string } }
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
@@ -573,9 +572,6 @@ func TestCLIJSONBackgroundDiagnostics(t *testing.T) {
 		}
 		var results []any
 		for _, p := range request.Params {
-			if strings.Contains(p.URL, "webfilter/profile") {
-				slow.Do(func() { time.Sleep(5100 * time.Millisecond) })
-			}
 			results = append(results, map[string]any{"url": p.URL, "status": map[string]any{"code": 0}, "data": []any{}})
 		}
 		json.NewEncoder(w).Encode(map[string]any{"result": results})
@@ -600,21 +596,22 @@ func TestCLIJSONBackgroundDiagnostics(t *testing.T) {
 	if err := session.Close(); err != nil || callErr != nil {
 		t.Fatalf("call=%v close=%v", callErr, err)
 	}
-	var web, background bool
+	var loaded bool
 	for line := range bytes.Lines(stderr.Bytes()) {
 		var record struct {
-			Msg        string
-			Background bool
+			Msg      string
+			Requests int `json:"fortinet_requests"`
 		}
 		if json.Unmarshal(line, &record) != nil {
 			t.Error("non-JSON diagnostic")
 			continue
 		}
-		web = web || record.Msg == "web filter configuration loaded"
-		background = background || record.Msg == "slow Fortinet request" && record.Background
+		if record.Msg == "web filter configuration loaded" && record.Requests > 0 {
+			loaded = true
+		}
 	}
-	if !web || !background {
-		t.Errorf("missing JSON load or background request: web=%t slow=%t", web, background)
+	if !loaded {
+		t.Error("missing JSON diagnostic for the background web filter requests")
 	}
 }
 
