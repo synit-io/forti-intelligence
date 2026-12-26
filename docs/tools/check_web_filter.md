@@ -8,7 +8,7 @@ Explain which configured web-filter profiles allow, block, exempt, or conditiona
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
-| `category` | string | No | FortiGuard category id or name from rate_url, for example 52 or Information Technology; several as a comma-separated list. Optional when url is given, then category actions are reported as unknown. |
+| `category` | string | No | Verified FortiGuard category ID or recognized name, for example 52 or Information Technology. Separate multiple values with commas. Omit unresolved categories and supply the original URL. |
 | `url` | string | No | The URL itself. Enables static URL filter entries and FortiGuard local rating overrides, which match the URL rather than its category. Pass it whenever the question is about a concrete site. |
 | `profile` | string | No | FortiManager profile. The ADOM or device must identify one manager when omitted. Without either selector the default applies. |
 | `adom` | string | No | Limit evaluation to one ADOM. All inventoried ADOMs of the profile are evaluated when omitted and no device is given. |
@@ -42,7 +42,7 @@ The identifiers and values below are fictional. Replace them with your verified 
 
 Static category names work across devices. A name learned from a FortiGate is available for one hour in the same profile, ADOM, device and VDOM (root for category lookup when omitted). Use numeric IDs when checking another scope. Policy install targets can narrow a device-wide package to a VDOM through nested groups.
 
-Local URL matching retains the query string. Use the original URL when checking query-dependent rules. The URL returned by `rate_url` omits the query string.
+A host wildcard matches only the hostname. An explicit path pattern is matched separately against the path and query string. Use the original URL when checking query-dependent rules. The URL returned by `rate_url` omits the query string.
 
 Supply `category`, `url` or both. For a known carrying rule, copy the same hop’s profile, ADOM, device, VDOM, `package`, `table` and `policy_id`. IDs can repeat even within a package. If several rules match, `policy_candidates` includes rules without a filter. Resolve the scope before attributing a profile to this flow. A package outside the device and VDOM assignment is rejected.
 
@@ -56,7 +56,7 @@ The check uses FortiManager configuration only.
    - `allow` and `monitor` continue to category filtering;
    - referrer conditions and uncompilable regexes are reported as unresolved.
 
-   A matching FortiGuard local rating override then replaces the category. Then the category action applies: for each category, the first filter entry that names it directly or through its category group (`g01`, `g02`, `g04`-`g07`, `g21`, `g22`) decides. A missing entry is an allow, and `ftgd-disable` turns category filtering off. Without `url`, the URL-specific steps are skipped. Without a supplied or locally resolved category, the category action stays unknown unless a prior rule or disabled category filtering settles the result.
+   A matching FortiGuard local rating override then replaces the category. Then the category action applies: for each category, the first filter entry that names it directly or through its category group (`g01`, `g02`, `g04`-`g07`, `g21`, `g22`) decides. An unknown or ambiguous local category name leaves the action unknown if it could change the decision. A missing entry is an allow, and `ftgd-disable` turns category filtering off. Without `url`, the URL-specific steps are skipped. Without a supplied or locally resolved category, the category action stays unknown unless a prior rule or disabled category filtering settles the result.
 4. Each profile is mapped to the enabled policies that reference it directly or through a profile group, with the device VDOMs from package scope or the policy's install-on list, FortiManager's stored package status (`_package/status`), and the device config and connection status.
 
 A device-wide assignment expands to the selected or inventoried VDOMs before reading installation state. Check `package_status` for each device and VDOM separately. This field describes the manager’s stored state. A response naming another package, or giving only a short name for a folder path, leaves installation of the requested package unverified. Proving enforcement requires running-state or log evidence. HTTPS paths also depend on deep inspection.

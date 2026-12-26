@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"sync"
@@ -13,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/synit-io/forti-intelligence/internal/config"
 	"github.com/synit-io/forti-intelligence/internal/fortinet"
 )
 
@@ -456,11 +459,41 @@ func (m *deniedDeviceListManager) ListDevices(context.Context, string) ([]fortin
 	return nil, errors.New("fmg API result: code -11: No permission for the resource")
 }
 
-func TestEveryDeviceListDeniedNamesTheAccount(t *testing.T) {
+func TestEveryDeviceListDeniedLeavesCauseOpen(t *testing.T) {
 	store := NewStore(map[string]fortinet.Manager{"fmg": &deniedDeviceListManager{}}, 0, 1)
 	snapshot := store.Refresh(context.Background())
-	if len(snapshot.Profiles) != 1 || !snapshot.Profiles[0].Stale || !strings.Contains(snapshot.Profiles[0].Error, "account itself is refused") {
+	if len(snapshot.Profiles) != 1 || !snapshot.Profiles[0].Stale || !strings.Contains(snapshot.Profiles[0].Error, "every ADOM") || strings.Contains(snapshot.Profiles[0].Error, "account itself is refused") {
 		t.Fatalf("profile = %#v", snapshot.Profiles)
+	}
+}
+
+func TestEveryDeviceListForbiddenReportsHTTPStatus(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+	manager, err := fortinet.NewFortiManager(config.ProfileConfig{
+		Name: "fmg", URL: server.URL, Product: config.ProductFortiManager, APIKey: "test",
+		AllowInsecureHTTP: true, ADOMs: []string{"test-adom-primary", "test-adom-secondary"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := NewStore(map[string]fortinet.Manager{"fmg": manager}, 0, 1)
+	var logs bytes.Buffer
+	store.SetLogger(slog.New(slog.NewTextHandler(&logs, nil)))
+	snapshot := store.Refresh(t.Context())
+	if len(snapshot.Errors) != 2 || len(snapshot.Profiles) != 1 || !snapshot.Profiles[0].Stale {
+		t.Fatalf("unexpected snapshot: %+v", snapshot)
+	}
+	for _, failure := range snapshot.Errors {
+		if failure.Stage != "list_devices" || failure.Kind != fortinet.ErrorKindPermission || failure.HTTPStatus != http.StatusForbidden || failure.Code != 0 {
+			t.Fatalf("device list failure = %+v", failure)
+		}
+	}
+	summary := snapshot.Profiles[0].Error
+	if !strings.Contains(summary, "HTTP 403") || strings.Contains(summary, "-11") || strings.Contains(summary, "account itself is refused") || strings.Contains(logs.String(), "account denied") {
+		t.Fatalf("misleading permission denial: %s", summary)
 	}
 }
 

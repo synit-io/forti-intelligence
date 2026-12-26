@@ -100,7 +100,7 @@ Policy lookups still evaluate offline devices against their FortiManager configu
 
 Appliance diagnostics use fixed messages and numeric status codes. HTTP error pages, raw appliance exceptions and response excerpts are omitted. Use the operation, resource path, status, retry hint and audit ID to investigate. Successful evidence may still contain sensitive network data.
 
-Interface and zone read envelopes contain at most eight requests, including multi-VDOM devices. Batch results are matched by resource URL when supplied; missing results remain errors rather than being assigned to another device. Ambiguous responses are rejected. Expired sessions in read-batch items permit one session renewal; ordinary permission denials do not.
+Interface and zone read envelopes contain at most eight requests, including multi-VDOM devices. Batch results are matched by resource URL when supplied; missing results remain errors rather than being assigned to another device. Ambiguous responses are rejected. An expired session allows one renewal. When only some reads report expiry, the server retries those reads and keeps the other results even if renewal fails. An ordinary permission denial does not trigger renewal.
 
 ## Requests, caching, and diagnosis
 

@@ -30,7 +30,7 @@ The identifiers and values below are fictional. Replace them with your verified 
 
 ## Behavior and limits
 
-Returns profile, ADOM, device, device configuration status, `install_status`, and `truncated`. An empty `vdom` reads every inventoried VDOM, capped at 48; unlike most device monitor tools, it does not restrict the read to `root`.
+Returns profile, ADOM, device, `config_status`, `install_status` and `truncated`. The device-wide `config_status` remains available when you select one VDOM. An empty `vdom` reads every inventoried VDOM, capped at 48; unlike most device monitor tools, it does not restrict the read to `root`.
 
 Rows naming a different device or VDOM, conflicting target labels and transport-only success messages cannot establish this target’s status. This is stored installation state, not the FortiGate's running checksum. An assigned package does not establish that its current revision is installed.
 

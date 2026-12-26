@@ -16,20 +16,20 @@ import (
 	"github.com/synit-io/forti-intelligence/internal/config"
 )
 
+type ratingTarget struct {
+	adom, device, vdom string
+}
+
 type FortiManager struct {
 	rpc *rpcClient
-	// ratingPostDenied remembers that this account may not send action=post
-	// through the proxy (read-only JSON API), so later rating lookups skip it.
-	ratingPostDenied atomic.Bool
-	// ratingForm remembers which rating request form last succeeded
-	// (index+1 into ratingForms; 0 = unknown) so it is tried first.
-	ratingForm atomic.Int32
-	// ratingBlocked caches the finding that no proxy form can rate URLs for
-	// this account (GET rejected by FortiOS, POST refused by FortiManager),
-	// so lookups do not repeat known-impossible calls for ratingBlockTTL.
-	ratingMu           sync.Mutex
-	ratingBlockedUntil time.Time
-	ratingBlockedErr   error
+	// Only the FortiManager POST refusal applies across targets. Remember
+	// the last successful form and the last GET refusal in their own scopes.
+	ratingMu            sync.Mutex
+	ratingForm          int // index + 1, zero if unknown
+	ratingFormTarget    ratingTarget
+	ratingBlockedUntil  time.Time
+	ratingBlockedTarget ratingTarget
+	ratingBlockedErr    error
 	// batchRereadDenied remembers that this FortiManager denies multi-item
 	// re-reads of denied items, so they are re-read one by one directly.
 	batchRereadDenied atomic.Bool
@@ -60,7 +60,7 @@ func NewFortiManagerRatingClient(profile config.ProfileConfig) (*FortiManager, e
 }
 
 // TransientDenials reports reads that FortiManager denied once and allowed
-// on the re-check, a sign that another client shares this API credential.
+// on the re-check. This can indicate contention but cannot prove its cause.
 func (c *FortiManager) TransientDenials() int64 {
 	return c.rpc.TransientDenials()
 }
@@ -734,7 +734,7 @@ func (c *FortiManager) readInterfaces(ctx context.Context, adom string, names []
 		if item.Err != nil {
 			itemErr := item.Err
 			if DescribeError(itemErr).Kind == ErrorKindPermission {
-				itemErr = errorWithHint(itemErr, "The API administrator cannot read this device's database (code -11 on /pm/config/device/...). Grant Device Manager read permission and confirm the ADOM/device assignment for that account; inventory keeps last-known-good interfaces meanwhile, so ownership and interface-based lookups for this device are incomplete.")
+				itemErr = errorWithHint(itemErr, devicePermissionHint+" Inventory may retain previous interfaces, so ownership and interface lookups for this device may be incomplete.")
 			}
 			results[device] = InterfaceBatchResult{InterfaceError: fmt.Errorf("list interfaces for %s/%s: %w", adom, device, itemErr)}
 			continue
@@ -814,7 +814,7 @@ func (c *FortiManager) readInterfaces(ctx context.Context, adom string, names []
 	return nil
 }
 
-const devicePermissionHint = "The API administrator cannot read this device's database (code -11 on /pm/config/device/...). Grant Device Manager read permission and confirm the ADOM/device assignment for that account."
+const devicePermissionHint = "The device database read was denied. Check the endpoint, Device Manager read permission and the account's ADOM and device assignments."
 
 // ListRoutesBatch reads the routing configuration of each device VDOM from
 // the FortiManager device database: router/static (and static6 when
@@ -905,7 +905,7 @@ func (c *FortiManager) readRoutes(ctx context.Context, adom string, targets []Ro
 		}
 		if itemErr != nil {
 			if DescribeError(itemErr).Kind == ErrorKindPermission {
-				itemErr = errorWithHint(itemErr, devicePermissionHint+" Configured routing for this device is unavailable until then.")
+				itemErr = errorWithHint(itemErr, devicePermissionHint+" The routing configuration for this device may be incomplete.")
 			}
 			result.FailedVDOMs = append(result.FailedVDOMs, read.vdom)
 			result.Err = errors.Join(result.Err, fmt.Errorf("list %s %s for %s/%s vdom %s: %w", read.family, read.table, adom, read.device, read.vdom, itemErr))
@@ -1135,7 +1135,7 @@ func (c *FortiManager) rereadDenied(ctx context.Context, adom string, params []m
 			if result.Err == nil {
 				c.rpc.transientDenials.Add(1)
 			} else if DescribeError(result.Err).Kind == ErrorKindPermission {
-				result.Err = errorWithHint(result.Err, "FortiManager denied this read twice, including after an ADOM-aligned re-read, so the administrator profile lacks read permission for it. Grant the read permission (Device Manager for device database paths) and the ADOM/device assignment to this API account.")
+				result.Err = errorWithHint(result.Err, "The read was denied again after selecting the ADOM. Check the endpoint, read permissions (Device Manager for device database paths) and the account's ADOM and device assignments.")
 			}
 			items[index] = result
 		}
@@ -1266,7 +1266,7 @@ func (c *FortiManager) proxyCallTimeout(ctx context.Context, adom, device, vdom,
 	}})
 	if err != nil {
 		info := DescribeError(err)
-		if info.Kind == ErrorKindPermission && strings.TrimPrefix(info.Resource, "/") == "sys/proxy/json" {
+		if info.Kind == ErrorKindPermission && !errors.Is(err, errRelayedFortiGate) && strings.TrimPrefix(info.Resource, "/") == "sys/proxy/json" {
 			info.Hint = "This live FortiGate read uses JSON-RPC exec /sys/proxy/json with action=" + action + ", not a FortiManager database get. Verify the same account can execute this proxy request and access the target ADOM/device; inspect JSON API/rpc-permit and administrator-profile permissions. Database read success does not establish proxy access. An administrator must review any permission change; retrying a persistent denial will not fix it."
 			err = newRPCFailure(info, err)
 		}

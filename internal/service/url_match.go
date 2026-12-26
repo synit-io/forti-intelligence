@@ -117,19 +117,12 @@ func matchSimpleURL(pattern string, target webTarget) bool {
 }
 
 func wildcardToRegexp(pattern string) (*regexp.Regexp, error) {
-	pattern = strings.ToLower(strings.TrimSpace(pattern))
-	if index := strings.Index(pattern, "://"); index >= 0 {
-		pattern = pattern[index+3:]
-	}
 	var builder strings.Builder
-	builder.WriteString("(?i)")
+	builder.WriteString("(?i)^")
 	if strings.HasPrefix(pattern, "*.") {
 		// FortiOS 6.0.5+: "*.example.com" also matches "example.com".
-		builder.WriteString("^(.*\\.)?")
+		builder.WriteString("(.*\\.)?")
 		pattern = strings.TrimPrefix(pattern, "*.")
-	}
-	if !strings.HasPrefix(builder.String(), "(?i)^") {
-		builder.WriteString("^")
 	}
 	for _, character := range pattern {
 		switch character {
@@ -141,16 +134,24 @@ func wildcardToRegexp(pattern string) (*regexp.Regexp, error) {
 			builder.WriteString(regexp.QuoteMeta(string(character)))
 		}
 	}
-	switch {
-	case strings.HasSuffix(pattern, "*"):
-		builder.WriteString("$")
-	case strings.Contains(pattern, "/"):
-		builder.WriteString("$")
-	default:
-		// A host-only pattern applies to every path on that host.
-		builder.WriteString("(/.*)?$")
-	}
+	builder.WriteString("$")
 	return regexp.Compile(builder.String())
+}
+
+func matchWildcardURL(pattern string, target webTarget) (bool, error) {
+	host, path := splitURLPattern(pattern)
+	hostExpr, err := wildcardToRegexp(host)
+	if err != nil || !hostExpr.MatchString(target.Host) {
+		return false, err
+	}
+	if path == "" {
+		return true, nil
+	}
+	pathExpr, err := wildcardToRegexp(path)
+	if err != nil {
+		return false, err
+	}
+	return pathExpr.MatchString(target.Path), nil
 }
 
 type urlFilterMatch struct {
@@ -177,11 +178,11 @@ func matchURLFilterEntry(entry fortinet.URLFilterEntry, target webTarget) urlFil
 	case "", "simple":
 		matched = matchSimpleURL(entry.URL, target)
 	case "wildcard":
-		expression, err := wildcardToRegexp(entry.URL)
+		var err error
+		matched, err = matchWildcardURL(entry.URL, target)
 		if err != nil {
 			return urlFilterMatch{Unresolved: true, Note: fmt.Sprintf("wildcard entry %d %q could not be evaluated: %v", entry.ID, entry.URL, err)}
 		}
-		matched = expression.MatchString(target.Full)
 	case "regex":
 		expression, err := regexp.Compile("(?i)" + entry.URL)
 		if err != nil {

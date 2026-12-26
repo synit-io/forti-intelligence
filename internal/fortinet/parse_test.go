@@ -1,8 +1,52 @@
 package fortinet
 
-import "slices"
+import (
+	"slices"
+	"testing"
+)
 
-import "testing"
+func TestValidateNestedPolicyTable(t *testing.T) {
+	const resource = "/pm/config/adom/test-adom-one/pkg/branch/firewall/policy"
+	policy := map[string]any{"policyid": 7}
+	for _, tc := range []struct {
+		rows  []any
+		valid bool
+	}{
+		{[]any{nil}, false},
+		{[]any{policy, nil}, false},
+		{[]any{policy, 1}, false},
+		{[]any{}, true},
+		{[]any{policy}, true},
+	} {
+		result := []any{map[string]any{"url": resource, "data": map[string]any{"records": tc.rows}}}
+		err := validateTableData(result, resource)
+		if (err == nil) != tc.valid || err != nil && DescribeError(err).Kind != ErrorKindResponse {
+			t.Errorf("records %v: got %v, want valid=%v", tc.rows, err, tc.valid)
+		}
+	}
+	result := map[string]any{"url": resource, "records": []any{policy, nil}, "results": []any{}}
+	if err := validateTableData(result, resource); err == nil {
+		t.Error("empty results masked a malformed records collection")
+	}
+	result["records"] = map[string]any{"truncated": true, "records": []any{policy}}
+	if err := validateTableData(result, resource); err == nil {
+		t.Error("empty results masked a truncated records collection")
+	}
+}
+
+func TestRecordMapsPreservesInput(t *testing.T) {
+	member := map[string]any{"vdom": "root"}
+	mixed := map[string]any{"test-device": member, "id": 3}
+	if rows := recordMaps(mixed); len(rows) != 1 || rows[0]["id"] != 3 || member["name"] != nil {
+		t.Errorf("mixed record changed: %v", rows)
+	}
+
+	keyed := map[string]any{"test-device": member}
+	rows := recordMaps(keyed)
+	if len(rows) != 1 || rows[0]["name"] != "test-device" || rows[0]["vdom"] != "root" || member["name"] != nil {
+		t.Errorf("expected a name only on the returned record, got rows %v and input %v", rows, keyed)
+	}
+}
 
 func TestParseAddressesIncludesGroupsAndVIPRanges(t *testing.T) {
 	result := []any{map[string]any{

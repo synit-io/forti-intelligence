@@ -19,7 +19,7 @@
             "type": "string"
           },
           "category": {
-            "description": "FortiGuard category id or name from rate_url, for example 52 or Information Technology; several as a comma-separated list. Optional when url is given, then category actions are reported as unknown.",
+            "description": "Verified FortiGuard category ID or recognized name, for example 52 or Information Technology. Separate multiple values with commas. Omit unresolved categories and supply the original URL.",
             "type": "string"
           },
           "device": {
@@ -1666,7 +1666,7 @@
         "readOnlyHint": true,
         "title": "FortiGuard category of a URL"
       },
-      "description": "Get URL category (id/name/group) for the host and path without query or fragment via a managed FortiGate through FortiManager; never auto-selects a device. Cached 15m: inspect rating.cached/rated_at and attempt_errors for failures. Pass category and url to check_web_filter for filtering decisions. No dedicated rating FortiGate: device is required.",
+      "description": "Get URL category (id/name/group) for the host and path without query or fragment via a managed FortiGate through FortiManager; never auto-selects a device. Cached 15m: inspect rating.cached/rated_at and attempt_errors for failures. Pass the original URL and verified category IDs to check_web_filter. Omit category if no ID is verified. No dedicated rating FortiGate: device is required.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

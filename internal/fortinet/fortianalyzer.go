@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -571,16 +572,16 @@ func timezoneLabel(value time.Time) string {
 	return fmt.Sprintf("%s (UTC%s%02d:%02d)", name, sign, hours, minutes)
 }
 
+var (
+	logProgressFields = []string{"percentage", "progress", "progress-percent", "progress_percent"}
+	logTaskIDFields   = []string{"tid", "task_id", "taskid"}
+)
+
 // Only unwrap Log View envelopes. Generic RPC data unwrapping would replace
 // each bare log row containing a data field with that field's value.
 func logPage(result any) (rows []any, progress, total any, found, more bool) {
 	if items, ok := result.([]any); ok {
 		if len(items) != 1 {
-			for _, item := range items {
-				if row, ok := item.(map[string]any); ok && field(row, "percentage", "progress", "tid", "task_id") != nil && !isLogRow(row) {
-					return // A list of task summaries is not a log page.
-				}
-			}
 			return checkedLogRows(items, nil, nil, false)
 		}
 		row, ok := items[0].(map[string]any)
@@ -599,7 +600,7 @@ func logPage(result any) (rows []any, progress, total any, found, more bool) {
 		}
 		more = more || MoreRecords(record)
 		if progress == nil {
-			progress = field(record, "percentage", "progress", "progress-percent", "progress_percent")
+			progress = field(record, logProgressFields...)
 		}
 		if total == nil {
 			total = field(record, "total-count", "total_count", "total-lines", "total_lines", "total-logs", "total_logs", "matched-logs", "matched_logs")
@@ -620,7 +621,7 @@ func logPage(result any) (rows []any, progress, total any, found, more bool) {
 }
 
 func isLogRow(row map[string]any) bool {
-	if field(row, "percentage", "progress", "progress-percent", "progress_percent", "tid", "task_id", "taskid") != nil {
+	if field(row, logProgressFields...) != nil {
 		return false
 	}
 	if field(row, "srcip", "dstip", "devname", "devid", "policyid", "sessionid", "logid", "eventtime", "itime", "logtime", "msg", "action", "type", "date", "time") != nil {
@@ -632,8 +633,10 @@ func isLogRow(row map[string]any) bool {
 }
 
 func checkedLogRows(rows []any, progress, total any, more bool) ([]any, any, any, bool, bool) {
-	for _, row := range rows {
-		if _, ok := row.(map[string]any); !ok {
+	for _, item := range rows {
+		row, ok := item.(map[string]any)
+		// A task summary is not traffic. A real log row can also carry tid.
+		if !ok || field(row, logProgressFields...) != nil || field(row, logTaskIDFields...) != nil && !isLogRow(row) {
 			return nil, progress, total, false, more
 		}
 	}
@@ -756,29 +759,31 @@ func taskID(result any) string {
 		// A bare single log row also looks like a one-item RPC envelope.
 		// Accept only submission metadata in this ambiguous representation.
 		record, _ := items[0].(map[string]any)
-		if field(record, "data", "result", "payload") == nil {
+		if field(record, "data", "result", "payload") == nil && field(record, logProgressFields...) == nil {
 			for key := range record {
-				switch strings.ToLower(key) {
-				case "tid", "taskid", "task_id", "id", "status", "url":
-				default:
+				key = strings.ToLower(key)
+				if key != "id" && key != "status" && key != "url" && !slices.Contains(logTaskIDFields, key) {
 					return ""
 				}
 			}
 		}
 		result = record
 	}
-	record, ok := result.(map[string]any)
-	if !ok {
+	record, _ := result.(map[string]any)
+	_, progress, total, page, _ := logPage(record)
+	if _, _, finished := pageState(progress, total, page); page && finished {
 		return ""
 	}
-	if _, _, _, page, _ := logPage(record); page || isLogRow(record) {
-		return ""
-	}
-	if value := field(record, "tid", "task_id", "taskid", "id"); value != nil {
-		return stringValueValue(value)
-	}
-	if metadata, ok := field(record, "data", "result", "payload").(map[string]any); ok {
-		return taskID(metadata)
+	// A partial page can accompany a task ID, but a generic id on a page
+	// belongs to the response and cannot identify the task.
+	for record != nil && !isLogRow(record) {
+		if value := field(record, logTaskIDFields...); value != nil {
+			return stringValueValue(value)
+		}
+		if value := field(record, "id"); !page && value != nil {
+			return stringValueValue(value)
+		}
+		record, _ = field(record, "data", "result", "payload").(map[string]any)
 	}
 	return ""
 }

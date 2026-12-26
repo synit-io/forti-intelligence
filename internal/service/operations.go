@@ -382,18 +382,10 @@ func (s *Service) GetPackageInstallStatus(ctx context.Context, input DeviceScope
 	if !ok {
 		return nil, fmt.Errorf("FortiManager profile %q cannot read package install status", manager.Name())
 	}
+	device, _ := s.scopeDevice(manager.Name(), adom, input.Device)
 	vdoms := []string{input.VDOM}
-	configStatus := ""
-	if input.VDOM == "" {
-		vdoms = []string{"root"}
-		if s.store != nil {
-			if matches := s.store.FindDevices(manager.Name(), adom, input.Device); len(matches) == 1 {
-				if len(matches[0].VDOMs) > 0 {
-					vdoms = append([]string(nil), matches[0].VDOMs...)
-				}
-				configStatus = matches[0].ConfigStatus
-			}
-		}
+	if input.VDOM == "" && len(device.VDOMs) > 0 {
+		vdoms = device.VDOMs
 	}
 	members := make([]fortinet.PackageMember, 0, len(vdoms))
 	for _, vdom := range vdoms {
@@ -413,7 +405,7 @@ func (s *Service) GetPackageInstallStatus(ctx context.Context, input DeviceScope
 	}
 	return map[string]any{
 		"profile": manager.Name(), "adom": adom, "device": input.Device,
-		"config_status": configStatus, "truncated": truncated,
+		"config_status": device.ConfigStatus, "truncated": truncated,
 		"install_status": statuses,
 		"note":           "status is FortiManager's stored package install state (installed, modified, unknown). It is not the FortiGate's running checksum.",
 	}, nil

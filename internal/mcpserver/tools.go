@@ -290,7 +290,7 @@ func (s *Server) registerTools() {
 		func(ctx context.Context, input service.PolicyLookupInput) (any, error) {
 			return s.app.LookupPolicies(ctx, input)
 		})
-	ratingDescription := "Get URL category (id/name/group) for the host and path without query or fragment via a managed FortiGate through FortiManager; never auto-selects a device. Cached 15m: inspect rating.cached/rated_at and attempt_errors for failures. Pass category and url to check_web_filter for filtering decisions."
+	ratingDescription := "Get URL category (id/name/group) for the host and path without query or fragment via a managed FortiGate through FortiManager; never auto-selects a device. Cached 15m: inspect rating.cached/rated_at and attempt_errors for failures. Pass the original URL and verified category IDs to check_web_filter. Omit category if no ID is verified."
 	if device := s.app.RatingDevice(); device != "" {
 		ratingDescription += " Configured rating FortiGate: " + device + "; device is optional. Rating can run during path discovery."
 	} else {

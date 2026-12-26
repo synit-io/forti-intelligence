@@ -7,6 +7,25 @@ import (
 	"github.com/synit-io/forti-intelligence/internal/fortinet"
 )
 
+func TestInventoryValidatesMappedAddresses(t *testing.T) {
+	store := NewStore(nil, 0, 1)
+	for _, ip := range []string{"0.0.0.0", "::ffff:0.0.0.0", "::ffff:192.0.2.1%eth0"} {
+		if _, err := store.ResolveIPOwnership(OwnershipQuery{IP: ip}); err == nil {
+			t.Errorf("ResolveIPOwnership accepted %s", ip)
+		}
+		if _, err := ResolveRouteIn(store.Snapshot(), RouteQuery{IP: ip}); err == nil {
+			t.Errorf("ResolveRouteIn accepted %s", ip)
+		}
+	}
+	const mapped = "::ffff:192.0.2.1"
+	if got, err := store.ResolveIPOwnership(OwnershipQuery{IP: mapped}); err != nil || got.IP != "192.0.2.1" {
+		t.Errorf("ResolveIPOwnership mapped address = %q, %v", got.IP, err)
+	}
+	if got, err := ResolveRouteIn(store.Snapshot(), RouteQuery{IP: mapped}); err != nil || got.IP != "192.0.2.1" {
+		t.Errorf("ResolveRouteIn mapped address = %q, %v", got.IP, err)
+	}
+}
+
 func TestResolveIPOwnership(t *testing.T) {
 	store := NewStore(nil, time.Hour, 1)
 	query := OwnershipQuery{IP: "10.49.0.17"}

@@ -51,7 +51,7 @@ type RateURLOutput struct {
 // CheckWebFilterInput asks which web filter profiles block or allow a
 // FortiGuard category, optionally for a concrete URL.
 type CheckWebFilterInput struct {
-	Category string `json:"category,omitempty" jsonschema:"FortiGuard category id or name from rate_url, for example 52 or Information Technology; several as a comma-separated list. Optional when url is given, then category actions are reported as unknown."`
+	Category string `json:"category,omitempty" jsonschema:"Verified FortiGuard category ID or recognized name, for example 52 or Information Technology. Separate multiple values with commas. Omit unresolved categories and supply the original URL."`
 	URL      string `json:"url,omitempty" jsonschema:"The URL itself. Enables static URL filter entries and FortiGuard local rating overrides, which match the URL rather than its category. Pass it whenever the question is about a concrete site."`
 	Profile  string `json:"profile,omitempty" jsonschema:"FortiManager profile name. The default FortiManager profile is used when omitted."`
 	ADOM     string `json:"adom,omitempty" jsonschema:"Limit evaluation to one ADOM. All inventoried ADOMs of the profile are evaluated when omitted and no device is given."`
@@ -341,19 +341,14 @@ func (s *Service) RateURL(ctx context.Context, input RateURLInput) (RateURLOutpu
 		output.Warnings = append(output.Warnings, inventory.NotReadyMessage(snapshot)+" The device ADOM is resolved from inventory; pass adom meanwhile.")
 	}
 	output.Rating = s.liveRating(ctx, manager.Name(), choices, input.URL, staticCategoryNames())
-	var labels []string
-	for _, ref := range output.Rating.Categories {
-		switch {
-		case ref.ID > 0 || strings.EqualFold(ref.Name, "Not Rated") || strings.EqualFold(ref.Name, "Unrated"):
-			labels = append(labels, strconv.Itoa(ref.ID))
-		case ref.Name != "":
-			// check_web_filter also resolves names through the category
-			// lists read from the FortiGates.
-			labels = append(labels, ref.Name)
-		}
+	category, unresolved := categoryIDs(output.Rating.Categories)
+	if len(unresolved) > 0 {
+		output.Warnings = append(output.Warnings, fmt.Sprintf("No verified ID for %q. Category actions for these ratings remain unknown.", strings.Join(unresolved, ", ")))
 	}
-	if len(labels) > 0 {
-		output.NextStep = fmt.Sprintf("Call check_web_filter with category %q and the original URL for each FortiGate that filters the user's traffic.", strings.Join(labels, ","))
+	if category != "" {
+		output.NextStep = fmt.Sprintf("Call check_web_filter with category %q and the original URL for each FortiGate that filters the user's traffic.", category)
+	} else if len(unresolved) > 0 {
+		output.NextStep = "Call check_web_filter with only the original URL for each FortiGate that filters the user's traffic. Omit category."
 	}
 	return output, nil
 }
@@ -394,7 +389,7 @@ func resolveRequestedCategories(value string, names map[int]CategoryRef) ([]int,
 			ids = append(ids, id)
 			continue
 		}
-		return nil, fmt.Errorf("unknown FortiGuard category %q; pass the numeric id returned by rate_url", part)
+		return nil, fmt.Errorf("unknown FortiGuard category %q; pass a verified numeric ID or omit category and supply the original URL", part)
 	}
 	return uniqueInts(ids), nil
 }
@@ -1112,22 +1107,28 @@ func (s *Service) applyRating(evidence *RatingEvidence, rating fortinet.URLRatin
 	for _, id := range rating.CategoryIDs {
 		evidence.Categories = append(evidence.Categories, resolveCategory(id, names))
 	}
-	if len(rating.CategoryIDs) == 0 {
-		// FortiOS answered with names only: resolve them through the
-		// FortiGate's own category list first, which also knows categories
-		// newer than the static table.
-		byName := make(map[string]int, len(names))
+	if len(rating.CategoryNames) > 0 {
+		// Names may describe the IDs above or additional categories.
+		byName := make(map[string][]int, len(names))
 		for id, ref := range names {
-			byName[strings.ToLower(ref.Name)] = id
+			key := strings.ToLower(strings.TrimSpace(ref.Name))
+			byName[key] = append(byName[key], id)
 		}
 		for _, name := range rating.CategoryNames {
-			if id, ok := byName[strings.ToLower(strings.TrimSpace(name))]; ok {
-				evidence.Categories = append(evidence.Categories, resolveCategory(id, names))
-			} else if category, ok := fortinet.StaticCategoryByName(name); ok {
-				evidence.Categories = append(evidence.Categories, resolveCategory(category.ID, names))
-			} else {
-				evidence.Categories = append(evidence.Categories, CategoryRef{Name: name, NameSource: "fortigate"})
+			matches := byName[strings.ToLower(strings.TrimSpace(name))]
+			if len(matches) == 0 {
+				if category, known := fortinet.StaticCategoryByName(name); known {
+					matches = []int{category.ID}
+				}
 			}
+			if slices.ContainsFunc(matches, func(id int) bool { return slices.Contains(rating.CategoryIDs, id) }) {
+				continue
+			}
+			if len(matches) != 1 {
+				evidence.Categories = append(evidence.Categories, CategoryRef{Name: name, NameSource: "unresolved"})
+				continue
+			}
+			evidence.Categories = append(evidence.Categories, resolveCategory(matches[0], names))
 		}
 	}
 }
@@ -1686,12 +1687,7 @@ func evaluateWebFilterProfile(profile fortinet.WebFilterProfile, tables []fortin
 		ids := make([]int, 0, len(local.Rating))
 		refs := make([]CategoryRef, 0, len(local.Rating))
 		for _, value := range local.Rating {
-			if id, ok := fortinet.ParseCategoryReference(value); ok {
-				ids = append(ids, id)
-				refs = append(refs, resolveCategory(id, names))
-				continue
-			}
-			if id, ok := localCategoryByName(config.localCategory, value); ok {
+			if id, ok := config.categoryID(value); ok {
 				ids = append(ids, id)
 				refs = append(refs, resolveCategory(id, names))
 				continue
@@ -1744,12 +1740,18 @@ func evaluateWebFilterProfile(profile fortinet.WebFilterProfile, tables []fortin
 					continue
 				}
 				viaGroup = token
+			} else if filterID, ok := config.categoryID(token); ok {
+				if filterID != id {
+					continue
+				}
 			} else if strings.HasPrefix(token, "g") && len(token) == 3 {
 				result.categoryUnknown = true
 				result.Warnings = append(result.Warnings, fmt.Sprintf("Category group %q in filter entry %d is unknown to this server; verify its members on the FortiGate.", filter.Category, filter.ID))
 				continue
-			} else if filterID, ok := fortinet.ParseCategoryReference(filter.Category); !ok || filterID != id {
-				continue
+			} else {
+				result.Warnings = append(result.Warnings, fmt.Sprintf("Category %q in filter entry %d could not be resolved.", filter.Category, filter.ID))
+				applied = &CategoryFilterEvidence{EntryID: filter.ID, Category: categoryLabel(id, names), Action: "unknown"}
+				break
 			}
 			action := filter.Action
 			if action == "" {
@@ -1809,14 +1811,21 @@ func findURLFilterTable(tables []fortinet.URLFilterTable, reference string) *for
 	return nil
 }
 
-func localCategoryByName(categories []fortinet.LocalCategory, name string) (int, bool) {
-	wanted := strings.ToLower(strings.TrimSpace(name))
-	for _, category := range categories {
-		if strings.ToLower(strings.TrimSpace(category.Description)) == wanted {
-			return category.ID, true
+func (c *webFilterConfig) categoryID(value string) (int, bool) {
+	wanted := strings.TrimSpace(value)
+	if id, err := strconv.Atoi(wanted); err == nil {
+		return id, true
+	}
+	id, found := fortinet.ParseCategoryReference(wanted)
+	for _, category := range c.localCategory {
+		if wanted != "" && strings.EqualFold(strings.TrimSpace(category.Description), wanted) {
+			if category.ID == 0 || (found && id != category.ID) {
+				return 0, false
+			}
+			id, found = category.ID, true
 		}
 	}
-	return 0, false
+	return id, found
 }
 
 func resolveCategory(id int, names map[int]CategoryRef) CategoryRef {
@@ -1835,14 +1844,21 @@ func categoryLabel(id int, names map[int]CategoryRef) string {
 	return fmt.Sprintf("%d (%s)", id, ref.Name)
 }
 
-func categoryIDs(refs []CategoryRef) []int {
-	ids := make([]int, 0, len(refs))
+// A name without an ID has the same zero value as the real Unrated category.
+// Only forward resolved IDs accepted by check_web_filter, even across scopes.
+func categoryIDs(refs []CategoryRef) (category string, unresolved []string) {
+	var ids []string
 	for _, ref := range refs {
-		if ref.ID > 0 || strings.EqualFold(ref.Name, "Not Rated") || strings.EqualFold(ref.Name, "Unrated") {
-			ids = append(ids, ref.ID)
+		switch {
+		case ref.NameSource == "unresolved":
+			unresolved = append(unresolved, ref.Name)
+		case ref.ID < 0 || ref.ID > 255:
+			unresolved = append(unresolved, strconv.Itoa(ref.ID))
+		default:
+			ids = append(ids, strconv.Itoa(ref.ID))
 		}
 	}
-	return ids
+	return strings.Join(ids, ","), unresolved
 }
 
 func cloneCategoryNames(names map[int]CategoryRef) map[int]CategoryRef {

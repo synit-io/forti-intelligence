@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"strconv"
 	"strings"
 	"time"
 
@@ -223,19 +222,7 @@ func (s *Service) Investigate(ctx context.Context, input InvestigateInput) (Inve
 		}
 		category := ""
 		if output.Rating != nil {
-			ids := make([]string, 0, len(output.Rating.Rating.Categories))
-			for _, item := range output.Rating.Rating.Categories {
-				// A category the server could not resolve has no id; its name
-				// is the only usable value, and "0" would read as a real id.
-				if item.ID != 0 {
-					ids = append(ids, strconv.Itoa(item.ID))
-					continue
-				}
-				if name := strings.TrimSpace(item.Name); name != "" {
-					ids = append(ids, name)
-				}
-			}
-			category = strings.Join(ids, ",")
+			category, _ = categoryIDs(output.Rating.Rating.Categories)
 		}
 		if len(output.Hops) == 0 {
 			output.Warnings = append(output.Warnings, "Web filtering was not checked because the configured path has no uniquely scoped hop. Resolve profile, ADOM, device and VDOM first.")

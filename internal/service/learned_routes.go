@@ -213,14 +213,28 @@ func (t *routingTable) unwrap(value any, family string) (any, bool) {
 		} else {
 			for _, item := range list {
 				row, _ := item.(map[string]any)
-				if row["response"] != nil {
+				// The proxy decoder can merge separate data or payload arrays.
+				if _, wrapped := fieldValue(row, "response", "data", "payload"); wrapped {
 					return nil, false
 				}
 			}
 		}
 	}
-	nested, wrapped := fieldValue(envelope, "response", "results", "records", "data", "payload", "items")
-	if !wrapped {
+	// Choosing between two tables could validate a different envelope from
+	// the one the proxy decoder selected.
+	var nested any
+	for key, child := range envelope {
+		switch strings.ToLower(key) {
+		case "response", "results", "records", "data", "payload", "items", "details", "sessions":
+			if child != nil {
+				if nested != nil {
+					return nil, false
+				}
+				nested = child
+			}
+		}
+	}
+	if nested == nil {
 		return value, true
 	}
 	var ok bool

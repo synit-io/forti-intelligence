@@ -67,23 +67,22 @@ func recordMaps(result any) []map[string]any {
 			return recordMaps(data)
 		}
 		// Some DVMDB endpoints return a map keyed by object name.
-		if _, hasName := typed["name"]; !hasName {
-			var records []map[string]any
-			allMaps := len(typed) > 0
-			for key, value := range typed {
-				record, ok := value.(map[string]any)
-				if !ok {
-					allMaps = false
-					break
+		if _, hasName := typed["name"]; !hasName && len(typed) > 0 {
+			for _, value := range typed {
+				if record, ok := value.(map[string]any); !ok || record == nil {
+					return []map[string]any{typed}
 				}
+			}
+			records := make([]map[string]any, 0, len(typed))
+			for key, value := range typed {
+				record := value.(map[string]any)
 				if _, ok := record["name"]; !ok {
+					record = maps.Clone(record)
 					record["name"] = key
 				}
 				records = append(records, record)
 			}
-			if allMaps {
-				return records
-			}
+			return records
 		}
 		return []map[string]any{typed}
 	default:
@@ -118,7 +117,7 @@ func validateUnpagedCollection(value any, path string) error {
 		if MoreRecords(row) {
 			return invalidResponse(path, "Incomplete collection. Check paging and scope")
 		}
-		nested := field(row, "data", "results", "payload", "items", "records")
+		nested := field(row, "data", "payload", "records", "results", "items", "response")
 		if nested == nil {
 			return nil
 		}
@@ -145,12 +144,14 @@ func validateTableData(result any, resource string) error {
 			return invalid
 		}
 		if _, status := envelope["status"].(map[string]any); status || envelope["url"] != nil {
-			value = field(envelope, "data", "payload", "results", "records", "items")
+			value = field(envelope, "data", "payload", "records", "results", "items")
 		} else if data, exists := envelope["data"]; exists {
 			value = data
 		}
 	}
-	switch rows := value.(type) {
+	// Check the same nested collection recordMaps will consume before it
+	// filters out non-object rows.
+	switch rows := dataFromResult(value).(type) {
 	case []any:
 		for _, row := range rows {
 			if record, ok := row.(map[string]any); !ok || len(record) == 0 {

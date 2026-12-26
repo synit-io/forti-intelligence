@@ -587,29 +587,41 @@ func uniqueStrings(values []string) []string {
 	return result
 }
 
-const accountDeniedMessage = "FortiManager denied the device list of every ADOM for this profile's account (code -11), so no FortiGate could be inventoried. The account itself is refused: the API key is not the one of the intended read-only administrator (regenerated, or the environment variable now holds another key such as a rating key), the administrator's trusted hosts exclude this server's address, or its admin profile or ADOM assignment changed. Test the key with a single /dvmdb/adom/<adom>/device read."
-
-// allDeviceListsDenied reports whether each of the expected ADOMs failed
-// its device list with a permission denial.
-func allDeviceListsDenied(errors []RefreshError, adoms int) bool {
+// A permission denial alone identifies neither an appliance code nor its cause.
+func deviceListDenial(errors []RefreshError, adoms int) string {
 	if adoms == 0 {
-		return false
+		return ""
 	}
 	denied := make(map[string]bool)
+	var statuses []string
 	for _, failure := range errors {
 		if failure.Stage == "list_devices" && failure.Kind == fortinet.ErrorKindPermission {
 			denied[failure.ADOM] = true
+			if failure.Code != 0 {
+				statuses = append(statuses, fmt.Sprintf("code %d", failure.Code))
+			}
+			if failure.HTTPStatus != 0 {
+				statuses = append(statuses, fmt.Sprintf("HTTP %d", failure.HTTPStatus))
+			}
 		}
 	}
-	return len(denied) == adoms
+	if len(denied) != adoms {
+		return ""
+	}
+	message := "FortiManager denied access to the device list in every ADOM for this profile"
+	if len(statuses) > 0 {
+		sort.Strings(statuses)
+		message += " (" + strings.Join(slices.Compact(statuses), ", ") + ")"
+	}
+	return message + ". Check the profile's read permissions and ADOM assignments. See errors for each failed read."
 }
 
-func (s *Store) logAccountDenied(profile string) {
+func (s *Store) logDeviceListDenial(profile, message string) {
 	s.loggerMu.RLock()
 	logger := s.logger
 	s.loggerMu.RUnlock()
 	if logger != nil {
-		logger.Error("FortiManager account denied on every ADOM", "profile", profile, "hint", accountDeniedMessage)
+		logger.Error("FortiManager device list denied on every ADOM", "profile", profile, "hint", message)
 	}
 }
 
@@ -621,6 +633,7 @@ func unavailableDeviceNotice(profile, adom string, device fortinet.Device, statu
 		Device:           device.Name,
 		StatusAsOf:       statusAsOf,
 		ConnectionStatus: device.ConnectionStatus,
+		DataSource:       "none",
 		Reason:           reason + "; FortiManager database data stays usable, live lookups through this FortiGate fail until it reconnects, and the background refresh updates it without a manual refresh",
 	}
 }
@@ -722,11 +735,9 @@ func (s *Store) refreshProfile(ctx context.Context, name string, manager fortine
 	if profileHadError {
 		result.state.Stale = true
 		result.state.Error = "one or more inventory stages failed; inspect errors"
-		if allDeviceListsDenied(result.errors, len(adoms)) {
-			// Every ADOM refusing its most basic read points at the account,
-			// not at individual permissions.
-			result.state.Error = accountDeniedMessage
-			s.logAccountDenied(name)
+		if message := deviceListDenial(result.errors, len(adoms)); message != "" {
+			result.state.Error = message
+			s.logDeviceListDenial(name, message)
 		}
 	} else {
 		result.state.LastSuccess = time.Now()
@@ -815,6 +826,13 @@ func (s *Store) refreshADOM(ctx context.Context, name string, manager fortinet.M
 		}
 	}
 	interfaceResults, interfaceAttempts := s.refreshInterfaces(ctx, manager, adom.Name, names, callSem, profileSem)
+	// A failed read can leave fresh data intact. Mark reuse only when a
+	// previously observed interface or routing table is copied below.
+	markRetained := func(device string, asOf time.Time) {
+		if notice := offline[device]; notice != nil && !asOf.IsZero() {
+			notice.DataSource = "retained"
+		}
+	}
 	// A device read failure is device-level evidence: the device keeps its
 	// last-known-good data and records the failed stage, and the error stays
 	// visible, but the ADOM and profile are not marked stale for it.
@@ -854,6 +872,7 @@ func (s *Store) refreshADOM(ctx context.Context, name string, manager fortinet.M
 				device.Interfaces = append([]fortinet.Interface(nil), previousDevice.Interfaces...)
 				device.VDOMs = append([]string(nil), previousDevice.VDOMs...)
 				device.DataAsOf = previousDevice.DataAsOf
+				markRetained(device.Name, device.DataAsOf)
 			}
 		}
 		attempts := interfaceAttempts[device.Name]
@@ -873,6 +892,9 @@ func (s *Store) refreshADOM(ctx context.Context, name string, manager fortinet.M
 				device.Interfaces = interfaceResult.Interfaces
 				device.VDOMs = vdomsFromInterfaces(interfaceResult.Interfaces, device.VDOMs)
 				device.DataAsOf = time.Now()
+				if notice := offline[device.Name]; notice != nil {
+					notice.DataSource = "fortimanager_database"
+				}
 				routeTargets = append(routeTargets, routeTargetsForDevice(*device)...)
 			}
 			if interfaceResult.ZoneError != nil {
@@ -919,6 +941,7 @@ func (s *Store) refreshADOM(ctx context.Context, name string, manager fortinet.M
 				device.Routes = append([]fortinet.Route(nil), previousDevice.Routes...)
 				device.PolicyRoutes = append([]fortinet.PolicyRoute(nil), previousDevice.PolicyRoutes...)
 				device.SDWAN = append([]fortinet.SDWANConfig(nil), previousDevice.SDWAN...)
+				markRetained(device.Name, cmp.Or(device.RoutesAsOf, device.PolicyRoutesAsOf, device.SDWANAsOf))
 			}
 			continue
 		}
@@ -939,6 +962,7 @@ func (s *Store) refreshADOM(ctx context.Context, name string, manager fortinet.M
 		} else if hasPrevious {
 			device.RoutesAsOf = previousDevice.RoutesAsOf
 			device.Routes = append([]fortinet.Route(nil), previousDevice.Routes...)
+			markRetained(device.Name, device.RoutesAsOf)
 		}
 		if routeResult.PolicyOK || partialVDOMs {
 			device.PolicyRoutesAsOf = readAt
@@ -946,6 +970,7 @@ func (s *Store) refreshADOM(ctx context.Context, name string, manager fortinet.M
 		} else if hasPrevious {
 			device.PolicyRoutesAsOf = previousDevice.PolicyRoutesAsOf
 			device.PolicyRoutes = append([]fortinet.PolicyRoute(nil), previousDevice.PolicyRoutes...)
+			markRetained(device.Name, device.PolicyRoutesAsOf)
 		}
 		if routeResult.SDWANOK || partialVDOMs {
 			device.SDWANAsOf = readAt
@@ -953,6 +978,7 @@ func (s *Store) refreshADOM(ctx context.Context, name string, manager fortinet.M
 		} else if hasPrevious {
 			device.SDWANAsOf = previousDevice.SDWANAsOf
 			device.SDWAN = append([]fortinet.SDWANConfig(nil), previousDevice.SDWAN...)
+			markRetained(device.Name, device.SDWANAsOf)
 		}
 		if routeResult.Err != nil {
 			readFailure(device, "list_routes", routeResult.Err, routeAttempts)
@@ -965,14 +991,6 @@ func (s *Store) refreshADOM(ctx context.Context, name string, manager fortinet.M
 			continue
 		}
 		notice.DataAsOf = device.DataAsOf
-		switch {
-		case notice.ReadError == "":
-			notice.DataSource = "fortimanager_database"
-		case !device.DataAsOf.IsZero():
-			notice.DataSource = "retained"
-		default:
-			notice.DataSource = "none"
-		}
 		result.unavailable = append(result.unavailable, *notice)
 	}
 	return result

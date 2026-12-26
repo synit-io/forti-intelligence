@@ -286,7 +286,7 @@ func (s *Service) cachedCNAME(host string) (string, error, bool) {
 func (s *Service) storeAddresses(host string, addresses []net.IPAddr, err error) {
 	s.dnsCacheMu.Lock()
 	defer s.dnsCacheMu.Unlock()
-	s.evictDNSLocked()
+	s.evictDNSLocked(host)
 	entry := s.dnsCache[host]
 	entry.haveAddresses = true
 	entry.addresses = cloneIPAddrs(addresses)
@@ -304,7 +304,7 @@ func (s *Service) storeAddresses(host string, addresses []net.IPAddr, err error)
 func (s *Service) storeCNAME(host, cname string, err error) {
 	s.dnsCacheMu.Lock()
 	defer s.dnsCacheMu.Unlock()
-	s.evictDNSLocked()
+	s.evictDNSLocked(host)
 	entry := s.dnsCache[host]
 	entry.haveCNAME = true
 	entry.cname = cname
@@ -335,7 +335,7 @@ func cloneIPAddrs(addresses []net.IPAddr) []net.IPAddr {
 // client that resolves many distinct names cannot grow it without limit.
 const maxDNSCacheEntries = 4096
 
-func (s *Service) evictDNSLocked() {
+func (s *Service) evictDNSLocked(incoming string) {
 	now := time.Now()
 	for host, entry := range s.dnsCache {
 		addressesDead := !entry.haveAddresses || now.After(entry.addressExpiry)
@@ -344,7 +344,11 @@ func (s *Service) evictDNSLocked() {
 			delete(s.dnsCache, host)
 		}
 	}
-	for len(s.dnsCache) > maxDNSCacheEntries {
+	// A second record for an existing host needs no additional slot.
+	if _, exists := s.dnsCache[incoming]; exists {
+		return
+	}
+	for len(s.dnsCache) >= maxDNSCacheEntries {
 		oldestHost := ""
 		var oldest time.Time
 		for host, entry := range s.dnsCache {
@@ -390,10 +394,11 @@ func (s *Service) RefreshInventory(ctx context.Context, maxBytes int) (Inventory
 		// and let the caller know a refresh is running
 		return s.InventoryStatus(InventoryQuery{}, maxBytes)
 	}
-	defer s.refreshMu.Unlock()
 	done := make(chan struct{})
 	s.goBackground(func() {
 		defer close(done)
+		// The worker still owns the refresh if its caller stops waiting.
+		defer s.refreshMu.Unlock()
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				slog.Error("inventory refresh panicked", "panic", fmt.Sprint(recovered))
@@ -737,19 +742,12 @@ func (s *Service) GetInterfaces(ctx context.Context, profile, adom, device strin
 	}
 	ctx, cancel := s.withTimeout(ctx)
 	defer cancel()
-	type interfaceRead struct {
-		interfaces []fortinet.Interface
-		err        error
-	}
-	shared, ferr := s.sharedRead(ctx, "ifaces\x00"+s.deviceCachePrefix()+manager.Name()+"\x00"+adom+"\x00"+device, func() (any, error) {
-		interfaces, readErr := fortinet.ReadScopedInterfaces(ctx, manager, adom, device)
-		return interfaceRead{interfaces: interfaces, err: readErr}, nil
+	shared, err := s.sharedRead(ctx, "ifaces\x00"+s.deviceCachePrefix()+manager.Name()+"\x00"+adom+"\x00"+device, func() (any, error) {
+		return fortinet.ReadScopedInterfaces(ctx, manager, adom, device)
 	})
-	if ferr != nil {
-		return nil, ferr
-	}
-	read, _ := shared.(interfaceRead)
-	interfaces, err := read.interfaces, read.err
+	// A failed zone read can still return usable interfaces. Passing its error
+	// through sharedRead also lets a live waiter retry a canceled request.
+	interfaces, _ := shared.([]fortinet.Interface)
 	if err != nil && interfaces == nil {
 		return nil, err
 	}

@@ -234,6 +234,27 @@ profiles:
 	}
 }
 
+func TestValidateLeavesProfilesUnchanged(t *testing.T) {
+	for _, invalid := range []bool{true, false} {
+		profile := ProfileConfig{
+			Name: " fmg ", Product: "FortiManager", URL: "https://fmg.example.invalid/",
+			ADOMs: []string{" test-adom-primary ", "test-adom-primary"}, APIKey: "test",
+		}
+		if invalid {
+			profile.URL = ""
+		}
+		cfg := Default()
+		cfg.Profiles = []ProfileConfig{profile}
+		err := cfg.Validate()
+		if invalid && (err == nil || !strings.Contains(err.Error(), ".url is required")) || !invalid && err != nil {
+			t.Fatalf("invalid=%v: Validate() error = %v", invalid, err)
+		}
+		if !reflect.DeepEqual(cfg.Profiles[0], profile) {
+			t.Errorf("invalid=%v: Validate() changed the caller's profile, name is now %q", invalid, cfg.Profiles[0].Name)
+		}
+	}
+}
+
 func TestValidateRejectsInsecureProfileURLUnlessExplicitlyAllowed(t *testing.T) {
 	cfg := Default()
 	cfg.Profiles = []ProfileConfig{{

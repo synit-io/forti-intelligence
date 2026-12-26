@@ -3,6 +3,7 @@ package fortinet
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -470,21 +471,25 @@ func (c *FortiManager) LookupURLRating(ctx context.Context, adom, device, vdom, 
 	if target == "" {
 		return URLRating{}, fmt.Errorf("url is required for a FortiGuard rating lookup")
 	}
+	scope := ratingTarget{adom, device, vdom}
 	c.ratingMu.Lock()
-	blockedUntil, blockedErr := c.ratingBlockedUntil, c.ratingBlockedErr
-	if blockedErr != nil && !time.Now().Before(blockedUntil) {
-		// The block expired: ask again, POST included, in case the account
-		// was changed or the refusal was transient.
-		c.ratingBlockedErr, blockedErr = nil, nil
-		c.ratingPostDenied.Store(false)
+	known := -1
+	if c.ratingFormTarget == scope {
+		known = c.ratingForm - 1
+	}
+	blockedUntil := c.ratingBlockedUntil
+	postRefused := time.Now().Before(blockedUntil)
+	var blockedErr error
+	if postRefused && c.ratingBlockedTarget == scope {
+		blockedErr = c.ratingBlockedErr
 	}
 	c.ratingMu.Unlock()
 	if blockedErr != nil {
-		return URLRating{URL: target}, compactFailure(fmt.Sprintf("FortiGuard rating through FortiManager is unavailable for this API account (found %s ago, checked again after %s)", time.Since(blockedUntil.Add(-ratingBlockTTL)).Round(time.Second), blockedUntil.Format(time.RFC3339)), blockedErr, "")
+		return URLRating{URL: target}, compactFailure(fmt.Sprintf("FortiGuard rating through FortiManager is unavailable for this API account on this FortiGate (found %s ago, checked again after %s)", time.Since(blockedUntil.Add(-ratingBlockTTL)).Round(time.Second), blockedUntil.Format(time.RFC3339)), blockedErr, "")
 	}
 	forms := ratingForms(target)
 	order := make([]int, 0, len(forms))
-	if known := int(c.ratingForm.Load()) - 1; known >= 0 && known < len(forms) {
+	if known >= 0 && known < len(forms) {
 		order = append(order, known)
 	}
 	for index := range forms {
@@ -494,10 +499,10 @@ func (c *FortiManager) LookupURLRating(ctx context.Context, adom, device, vdom, 
 	}
 	var failures []string
 	var lastErr error
-	postRefused, methodRejected, rejectedStatus := c.ratingPostDenied.Load(), false, 0
+	methodRejected := false
 	for _, index := range order {
 		form := forms[index]
-		if form.action == "post" && c.ratingPostDenied.Load() {
+		if form.action == "post" && postRefused {
 			failures = append(failures, form.label+": skipped, refused earlier by FortiManager")
 			continue
 		}
@@ -505,7 +510,12 @@ func (c *FortiManager) LookupURLRating(ctx context.Context, adom, device, vdom, 
 		if err == nil {
 			// The FortiGate answered this form: try it first next time,
 			// whether or not the answer carries a category.
-			c.ratingForm.Store(int32(index + 1))
+			c.ratingMu.Lock()
+			c.ratingFormTarget, c.ratingForm = scope, index+1
+			if c.ratingBlockedTarget == scope {
+				c.ratingBlockedErr = nil
+			}
+			c.ratingMu.Unlock()
 			rating := parseURLRating(target, result)
 			if len(rating.CategoryIDs) > 0 || len(rating.CategoryNames) > 0 {
 				return rating, nil
@@ -522,39 +532,49 @@ func (c *FortiManager) LookupURLRating(ctx context.Context, adom, device, vdom, 
 			break
 		}
 		lastErr = err
+		info := DescribeError(err)
 		failures = append(failures, form.label+": "+shortErrorReason(err))
-		kind := DescribeError(err).Kind
-		if form.action == "post" && kind == ErrorKindPermission {
-			c.ratingPostDenied.Store(true)
-			postRefused = true
+		if form.action == "post" && info.Kind == ErrorKindPermission {
+			// A refusal relayed from one FortiGate says nothing about the
+			// FortiManager account. Try GET without changing other lookups.
+			if !errors.Is(err, errRelayedFortiGate) {
+				if strings.TrimPrefix(info.Resource, "/") != "sys/proxy/json" {
+					break
+				}
+				c.ratingMu.Lock()
+				if !time.Now().Before(c.ratingBlockedUntil) {
+					c.ratingBlockedUntil = time.Now().Add(ratingBlockTTL)
+					c.ratingBlockedErr = nil
+				}
+				blockedUntil = c.ratingBlockedUntil
+				c.ratingMu.Unlock()
+				postRefused = true
+			}
 			continue
 		}
-		if kind == ErrorKindInvalid && DescribeError(err).FortiGateStatus == http.StatusMethodNotAllowed {
+		if info.Kind == ErrorKindInvalid && info.FortiGateStatus == http.StatusMethodNotAllowed {
 			// Only HTTP 405 proves the FortiGate refuses this method. A 400 or
 			// 404 means the request or the resource is wrong, which must not
 			// block the rating lookup for the next call.
 			methodRejected = true
-			rejectedStatus = http.StatusMethodNotAllowed
 		}
-		if ctx.Err() != nil || kind == ErrorKindPermission || kind == ErrorKindAuth || kind == ErrorKindDeviceUnavailable || kind == ErrorKindTimeout {
+		if ctx.Err() != nil || info.Kind == ErrorKindPermission || info.Kind == ErrorKindAuth || info.Kind == ErrorKindDeviceUnavailable || info.Kind == ErrorKindTimeout {
 			break
 		}
 	}
 	summary := fmt.Sprintf("FortiGuard rating lookup via %s/%s failed (%s)", adom, device, strings.Join(failures, "; "))
 	if postRefused && methodRejected {
-		// The FortiGate accepts only POST and FortiManager refuses to proxy
-		// POST for this account: no device can do better, so report it as a
-		// permission boundary and stop repeating the calls for a while.
+		// A different FortiGate may still support GET with this account.
 		info := DescribeError(lastErr)
 		info.Kind, info.Retryable = ErrorKindPermission, false
 		info.Message = summary
-		if rejectedStatus != 0 {
-			info.FortiGateStatus = rejectedStatus
-		}
+		info.FortiGateStatus = http.StatusMethodNotAllowed
 		info.Hint = "FortiOS accepts the FortiGuard rating lookup only as POST, and FortiManager refuses proxied POST requests for this read-only API account. Configure a dedicated rating account (rating.api_key or rating.username/password: a FortiManager API administrator with JSON API Read-Write and an otherwise read-only admin profile), or pass the category to check_web_filter directly."
 		blocked := &rpcFailure{info: info, cause: lastErr}
 		c.ratingMu.Lock()
-		c.ratingBlockedUntil, c.ratingBlockedErr = time.Now().Add(ratingBlockTTL), blocked
+		if c.ratingBlockedUntil.Equal(blockedUntil) {
+			c.ratingBlockedTarget, c.ratingBlockedErr = scope, blocked
+		}
 		c.ratingMu.Unlock()
 		return URLRating{URL: target}, blocked
 	}

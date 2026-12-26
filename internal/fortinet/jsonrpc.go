@@ -210,7 +210,10 @@ func (c *rpcClient) callWith(ctx context.Context, method string, params []map[st
 			if ctx.Err() != nil {
 				return nil, err
 			}
-			if DescribeError(recheckErr).Kind == ErrorKindPermission {
+			if info := DescribeError(recheckErr); info.Kind == ErrorKindPermission {
+				if info.Code != -11 {
+					return nil, errorWithHint(recheckErr, "This read was denied twice. Check the endpoint, account permissions and ADOM assignment.")
+				}
 				return nil, errorWithHint(recheckErr, c.productName()+" denied this read twice. It answers code -11 when the API account lacks read permission or ADOM assignment for the resource, and also when the API key is not valid for that administrator (regenerated or a different key) or the administrator's trusted hosts exclude this server. Check the account in the profile; retrying will not change a persistent denial.")
 			}
 			// The re-check failed for another reason (for example the
@@ -516,31 +519,55 @@ func (c *rpcClient) callBatch(ctx context.Context, method string, params []map[s
 }
 
 func (c *rpcClient) callBatchOnce(ctx context.Context, method string, params []map[string]any) ([]rpcBatchItem, error) {
-	for attempt := range 2 {
-		if c.profile.APIKey == "" && c.currentSession() == "" {
-			if err := c.ensureSession(ctx); err != nil {
-				return nil, err
-			}
+	if c.profile.APIKey == "" && c.currentSession() == "" {
+		if err := c.ensureSession(ctx); err != nil {
+			return nil, err
 		}
-
-		session := c.currentSession()
-		result, err := c.postBatch(ctx, method, params, session)
-		sessionFailure := isSessionError(err)
-		if err == nil && method == "get" {
-			for _, item := range result {
-				sessionFailure = sessionFailure || isSessionError(item.Err)
-			}
-		}
-		if err == nil && !sessionFailure {
-			return result, nil
-		}
-		if attempt == 0 && c.profile.APIKey == "" && sessionFailure {
-			c.invalidateSession(session)
-			continue
-		}
-		return result, err
 	}
-	return nil, errors.New("unreachable JSON-RPC batch retry state")
+	session := c.currentSession()
+	items, err := c.postBatch(ctx, method, params, session)
+	if c.profile.APIKey != "" {
+		return items, err
+	}
+	renewAndRetry := func(batch []map[string]any) ([]rpcBatchItem, error) {
+		c.invalidateSession(session)
+		if err := c.ensureSession(ctx); err != nil {
+			return nil, err
+		}
+		return c.postBatch(ctx, method, batch, c.currentSession())
+	}
+	if isSessionError(err) {
+		return renewAndRetry(params)
+	}
+	if err != nil || method != "get" {
+		return items, err
+	}
+
+	// A session can expire partway through a batch. Keep the other results
+	// even if login or the replacement request fails.
+	var pending []int
+	var batch []map[string]any
+	for i, item := range items {
+		if isSessionError(item.Err) {
+			pending = append(pending, i)
+			batch = append(batch, params[i])
+		}
+	}
+	if len(pending) == 0 {
+		return items, nil
+	}
+	retried, err := renewAndRetry(batch)
+	if len(pending) == len(items) {
+		return retried, err
+	}
+	for i, index := range pending {
+		if err != nil {
+			items[index].Err = err
+		} else {
+			items[index] = retried[i]
+		}
+	}
+	return items, nil
 }
 
 func (c *rpcClient) postBatch(ctx context.Context, method string, params []map[string]any, session string) ([]rpcBatchItem, error) {

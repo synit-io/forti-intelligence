@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/synit-io/forti-intelligence/internal/config"
@@ -189,6 +190,50 @@ func TestInventoryPageOwnsItsTopLevelRows(t *testing.T) {
 	}
 }
 
+type canceledInterfaceManager struct {
+	*fakeManager
+	calls atomic.Int32
+}
+
+func (m *canceledInterfaceManager) ListInterfaces(ctx context.Context, adom, device string) ([]fortinet.Interface, error) {
+	if m.calls.Add(1) == 1 {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return m.fakeManager.ListInterfaces(ctx, adom, device)
+}
+
+func TestFreshInterfaceWaiterRetriesCanceledRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		app, base, _ := deskFixture(t)
+		manager := &canceledInterfaceManager{fakeManager: base.fakeManager}
+		app.managers["fmg"] = manager
+		get := func(ctx context.Context) error {
+			v, err := app.GetInterfaces(ctx, "fmg", "test-adom-branch", "fgt", "root", false, true)
+			if err == nil {
+				ifaces := v.(map[string]any)["interfaces"].([]fortinet.Interface)
+				if len(ifaces) != 1 || ifaces[0].Name != "lan" {
+					return fmt.Errorf("unexpected interfaces: %v", ifaces)
+				}
+			}
+			return err
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		leader, waiter := make(chan error, 1), make(chan error, 1)
+		go func() { leader <- get(ctx) }()
+		synctest.Wait()
+		go func() { waiter <- get(t.Context()) }()
+		synctest.Wait()
+		cancel()
+		if err := <-leader; !errors.Is(err, context.Canceled) {
+			t.Errorf("first call = %v, want cancellation", err)
+		}
+		if err := <-waiter; err != nil || manager.calls.Load() != 2 {
+			t.Fatalf("healthy caller got %v after %d reads", err, manager.calls.Load())
+		}
+	})
+}
+
 // slowADOMManager holds the ADOM list until released.
 type slowRefreshManager struct {
 	*fakeManager
@@ -202,6 +247,32 @@ func (m *slowRefreshManager) ListADOMs(ctx context.Context) ([]fortinet.ADOM, er
 		return nil, ctx.Err()
 	}
 	return m.fakeManager.ListADOMs(ctx)
+}
+
+func TestRefreshInventoryKeepsOneWorkerAfterCallerLeaves(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		manager := &slowRefreshManager{fakeManager: trafficEdge("fmg").fakeManager, release: make(chan struct{})}
+		managers := map[string]fortinet.Manager{"fmg": manager}
+		app := New(config.Default(), inventory.NewStore(managers, 0, 1), managers, nil)
+		before := app.cacheEpoch.Load()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		first, err := app.RefreshInventory(ctx, 0)
+		if err != nil || !first.RefreshInProgress {
+			t.Fatalf("first caller did not leave a running refresh: %+v, %v", first, err)
+		}
+		next, stop := context.WithTimeout(t.Context(), time.Second)
+		defer stop()
+		page, err := app.RefreshInventory(next, 0)
+		if err != nil || !page.RefreshInProgress || next.Err() != nil {
+			t.Errorf("second call waited instead of returning the running refresh: %+v, %v, %v", page, err, next.Err())
+		}
+		close(manager.release)
+		app.WaitBackground()
+		if cleared := app.cacheEpoch.Load() - before; cleared != 1 {
+			t.Errorf("one refresh cleared caches %d times", cleared)
+		}
+	})
 }
 
 func TestRefreshInventoryOutlivesTheCaller(t *testing.T) {

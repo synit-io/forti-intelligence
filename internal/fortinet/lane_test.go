@@ -216,8 +216,8 @@ func TestRatingLookupReportsAndCachesPostOnlyReleaseForReadOnlyAccount(t *testin
 	if posts.Load() != 1 || gets.Load() != 2 {
 		t.Fatalf("posts=%d gets=%d", posts.Load(), gets.Load())
 	}
-	// Known-impossible proxy rating is not retried for ratingBlockTTL.
-	_, err = client.LookupURLRating(context.Background(), "test-adom-tenant-internal", "test-device-proxy", "root", "www.heise.de")
+	// This FortiGate cannot use either method until the account is rechecked.
+	_, err = client.LookupURLRating(context.Background(), "test-adom-secondary", "test-device-rating", "root", "www.heise.de")
 	if err == nil || DescribeError(err).Kind != ErrorKindPermission || !strings.Contains(err.Error(), "unavailable for this API account") || posts.Load() != 1 || gets.Load() != 2 {
 		t.Fatalf("cached result: err=%v posts=%d gets=%d", err, posts.Load(), gets.Load())
 	}
@@ -232,6 +232,109 @@ func TestRatingLookupReportsAndCachesPostOnlyReleaseForReadOnlyAccount(t *testin
 	}
 	if hint := fortiOSStatusHint(405); !strings.Contains(hint, "HTTP 405") {
 		t.Fatalf("405 hint = %q", hint)
+	}
+}
+
+func TestRatingLookupLoginDenialDoesNotBlockPOST(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		request, param := decodeRPC(t, r)
+		if param["url"] == "/sys/login/user" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		data := param["data"].(map[string]any)
+		response := map[string]any{"http_status": 405}
+		if data["action"] == "post" {
+			response = map[string]any{"category": 52}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": []any{map[string]any{
+			"status": map[string]any{"code": 0}, "url": "/sys/proxy/json",
+			"data": []any{map[string]any{"target": firstStringValue(data["target"]), "response": response}},
+		}}})
+	}))
+	defer server.Close()
+	profile := apiKeyProfile("fmg", config.ProductFortiManager, server.URL)
+	profile.APIKey, profile.Username, profile.Password = "", "test-user", "test-password"
+	client, err := NewFortiManager(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.LookupURLRating(t.Context(), "test-adom-primary", "edge-1", "root", "site.example")
+	if DescribeError(err).Resource != "/sys/login/user" {
+		t.Fatalf("expected login denial, got %v", err)
+	}
+	client.rpc.setSession("new-session")
+	rating, err := client.LookupURLRating(t.Context(), "test-adom-primary", "edge-2", "root", "site.example")
+	if err != nil || len(rating.CategoryIDs) != 1 || rating.CategoryIDs[0] != 52 {
+		t.Fatalf("login denial suppressed POST after login: categories=%v err=%v", rating.CategoryIDs, err)
+	}
+}
+
+func TestRatingLookupPostDenialScopeAndExpiry(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		managerDenial, getWorks bool
+	}{
+		{"device refusal and GET 405", false, false},
+		{"device refusal and GET success", false, true},
+		{"manager refusal expires after GET success", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				request, param := decodeRPC(t, r)
+				data := param["data"].(map[string]any)
+				target := firstStringValue(data["target"])
+				first := target == "adom/test-adom-primary/device/edge-1"
+				post := data["action"] == "post"
+				response := map[string]any{}
+				result := map[string]any{
+					"status": map[string]any{"code": 0}, "url": "/sys/proxy/json",
+					"data": []any{map[string]any{"target": target, "response": response}},
+				}
+				switch {
+				case first && post && tc.managerDenial:
+					result = map[string]any{"status": map[string]any{"code": -11}, "url": "/sys/proxy/json"}
+				case first && post:
+					response["http_status"] = 403
+				case !first && !post && !tc.managerDenial:
+					response["http_status"] = 403
+				case !post && (!first || !tc.getWorks):
+					response["http_status"] = 405
+				default:
+					response["category"] = 52
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": []any{result}})
+			}))
+			defer server.Close()
+			client, err := NewFortiManager(apiKeyProfile("fmg", config.ProductFortiManager, server.URL))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = client.LookupURLRating(t.Context(), "test-adom-primary", "edge-1", "root", "site.example")
+			if (err == nil) != tc.getWorks {
+				t.Fatalf("edge-1 GET fallback: %v", err)
+			}
+			if err != nil && (DescribeError(err).FortiGateStatus != 405 || strings.Contains(DescribeError(err).Hint, "rating.api_key")) {
+				t.Fatalf("expected a device refusal without manager account advice: %v", err)
+			}
+			if tc.managerDenial {
+				if ttl := time.Until(client.ratingBlockedUntil); ttl <= 0 || ttl > ratingBlockTTL {
+					t.Fatalf("manager POST refusal lifetime = %s", ttl)
+				}
+				// The account cannot POST. Only edge-2 rejects GET.
+				if _, err := client.LookupURLRating(t.Context(), "test-adom-primary", "edge-2", "root", "site.example"); DescribeError(err).FortiGateStatus != 405 {
+					t.Fatalf("edge-2 should attempt GET only: %v", err)
+				}
+				if _, err := client.LookupURLRating(t.Context(), "test-adom-primary", "edge-1", "root", "site.example"); err != nil {
+					t.Errorf("edge-2 suppressed working GET on edge-1: %v", err)
+				}
+				client.ratingBlockedUntil = time.Now().Add(-time.Second)
+			}
+			rating, err := client.LookupURLRating(t.Context(), "test-adom-primary", "edge-2", "root", "site.example")
+			if err != nil || len(rating.CategoryIDs) != 1 || rating.CategoryIDs[0] != 52 {
+				t.Fatalf("edge-2 POST suppressed: categories=%v err=%v", rating.CategoryIDs, err)
+			}
+		})
 	}
 }
 

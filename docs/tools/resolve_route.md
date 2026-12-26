@@ -45,7 +45,7 @@ The identifiers and values below are fictional. Replace them with your verified 
 
 ## Behavior and limits
 
-A failed interface, zone or route read can leave a retained entry visible. Affected decisions stay tentative and the path stops at that hop. Conflicting device or VDOM labels invalidate live evidence. A truncated live table cannot establish agreement.
+A failed interface, zone or route read can leave a retained entry visible. Affected decisions stay tentative and the path stops at that hop. Conflicting device, VDOM or routing instance (VRF) labels in the response or its rows prevent a definitive live comparison. A truncated live table cannot establish agreement.
 
 Read `decisions` for the configured result. The ordinary route `candidates` can be empty even when a policy route supplies an egress. The same calculation determines the policy lookup's outgoing interface for each destination and protocol. A connected subnet alone cannot rule out a more specific route or a policy route.
 

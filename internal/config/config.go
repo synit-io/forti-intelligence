@@ -551,11 +551,8 @@ func (c Config) Profile(name, product string) (ProfileConfig, error) {
 }
 
 func (c Config) Validate() error {
-	clone := c
-	if err := clone.normalizeAndValidate(); err != nil {
-		return err
-	}
-	return nil
+	c.Profiles = slices.Clone(c.Profiles)
+	return c.normalizeAndValidate()
 }
 
 var ErrNoProfiles = errors.New("no FortiManager or FortiAnalyzer profiles configured")

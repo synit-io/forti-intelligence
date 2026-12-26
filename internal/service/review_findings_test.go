@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"testing"
@@ -167,6 +168,27 @@ func (s *stubResolver) LookupIPAddr(ctx context.Context, host string) ([]net.IPA
 
 func (s *stubResolver) LookupCNAME(context.Context, string) (string, error) {
 	return s.cname, s.cnameErr
+}
+
+func TestDNSCacheBoundsBothRecordTypes(t *testing.T) {
+	svc := New(config.Default(), nil, nil, nil)
+	for i := range maxDNSCacheEntries {
+		svc.dnsCache[fmt.Sprintf("%d.example", i)] = dnsCacheEntry{
+			haveCNAME: true, cname: "target.example.", cnameExpiry: time.Now().Add(time.Minute),
+		}
+	}
+	svc.storeAddresses("0.example", []net.IPAddr{{IP: net.IPv4(192, 0, 2, 1)}}, nil)
+	if _, _, hit := svc.cachedCNAME("0.example"); !hit || len(svc.dnsCache) != maxDNSCacheEntries {
+		t.Fatal("updating an existing host at capacity evicted a live record")
+	}
+	svc.storeAddresses("address.example", []net.IPAddr{{IP: net.IPv4(192, 0, 2, 2)}}, nil)
+	if n := len(svc.dnsCache); n != maxDNSCacheEntries {
+		t.Errorf("after address insertion: %d hosts, want %d", n, maxDNSCacheEntries)
+	}
+	svc.storeCNAME("alias.example", "target.example.", nil)
+	if n := len(svc.dnsCache); n != maxDNSCacheEntries {
+		t.Errorf("after CNAME insertion: %d hosts, want %d", n, maxDNSCacheEntries)
+	}
 }
 
 func TestDNSCacheSeparatesRecordsAndNegatives(t *testing.T) {

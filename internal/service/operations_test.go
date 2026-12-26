@@ -527,6 +527,7 @@ func TestAnalyzerADOMHints(t *testing.T) {
 func TestPackageInstallVDOMDefaults(t *testing.T) {
 	app, m, _ := deskFixture(t)
 	device := &m.devices["test-adom-branch"][0]
+	device.ConfigStatus = "insync"
 	device.VDOMs = []string{"root", "blue"}
 	for i := 0; i < 47; i++ {
 		device.VDOMs = append(device.VDOMs, fmt.Sprintf("test-%d", i))
@@ -542,6 +543,9 @@ func TestPackageInstallVDOMDefaults(t *testing.T) {
 			t.Fatal(err)
 		}
 		result := v.(map[string]any)
+		if result["config_status"] != "insync" {
+			t.Errorf("vdom=%q config_status=%q, want insync", tc.vdom, result["config_status"])
+		}
 		statuses := result["install_status"].(map[string]fortinet.PackageStatus)
 		if len(statuses) != tc.want || statuses["fgt/blue"].VDOM != "blue" || result["truncated"] != tc.truncated {
 			t.Errorf("vdom=%q count=%d truncated=%v", tc.vdom, len(statuses), result["truncated"])

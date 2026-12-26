@@ -608,7 +608,8 @@ func findDevice(snapshot inventory.Snapshot, profile, adom, name string) (fortin
 // enters on, or the explicit interface when given.
 func ingressSelectors(device fortinet.Device, vdom, explicit string, src netip.Addr) []string {
 	if explicit = strings.TrimSpace(explicit); explicit != "" {
-		var members []string
+		var members, containing []string
+		source := net.IP(src.AsSlice())
 		for _, iface := range device.Interfaces {
 			if routeVDOM(iface.VDOM) != routeVDOM(vdom) {
 				continue
@@ -621,10 +622,13 @@ func ingressSelectors(device fortinet.Device, vdom, explicit string, src netip.A
 			}
 			if iface.Zone == explicit {
 				members = append(members, iface.Name)
+				if src.IsValid() && fortinetInterfaceContains(iface, source) {
+					containing = append(containing, iface.Name)
+				}
 			}
 		}
-		if src.IsValid() && len(members) > 0 {
-			members = interfacesContaining(device.Interfaces, members, net.IP(src.AsSlice()))
+		if len(containing) > 0 {
+			members = containing
 		}
 		return append(uniqueStrings(members), explicit)
 	}

@@ -77,7 +77,7 @@ func ResolveRouteIn(snapshot Snapshot, query RouteQuery) (RouteResult, error) {
 		return RouteResult{}, fmt.Errorf("vrf must not be negative")
 	}
 	ip, err := netip.ParseAddr(strings.TrimSpace(query.IP))
-	if err != nil || ip.Zone() != "" || ip.IsUnspecified() {
+	if err != nil || ip.Zone() != "" || ip.Unmap().IsUnspecified() {
 		return RouteResult{}, fmt.Errorf("ip must be a concrete IPv4 or IPv6 address without a zone")
 	}
 	ip = ip.Unmap()
