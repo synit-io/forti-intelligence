@@ -32,7 +32,8 @@ func (m *deskManager) ListInterfaces(ctx context.Context, adom, device string) (
 }
 
 func (m *deskManager) ListRoutesBatch(context.Context, string, []fortinet.RouteTarget) (map[string]fortinet.RouteBatchResult, error) {
-	return nil, errors.New("routes unavailable")
+	// Keep the route evidence gap without retrying a transient outage in every fixture.
+	return nil, errors.New("route read permission denied")
 }
 
 func (m *deskManager) PackageStatusBatch(_ context.Context, _ string, members []fortinet.PackageMember) (map[string]fortinet.PackageStatus, error) {
