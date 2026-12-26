@@ -128,10 +128,51 @@ func TestGroupsForDeviceIncludesNestedGroups(t *testing.T) {
 		{Name: "branches/east", Members: []fortinet.PackageMember{{Device: "branch-1"}}},
 		{Name: "all-branches", Members: []fortinet.PackageMember{{Device: "branches/east"}}},
 	}
-	got, _ := groupsForDevice(groups, "branch-1")
+	got, _ := groupsForDevice(groupParents(groups), "branch-1")
 	want := []string{"all-branches", "branches/east"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("groupsForDevice() = %#v, want %#v", got, want)
+	}
+}
+
+func TestIndexedPackageTargets(t *testing.T) {
+	parents := groupParents([]fortinet.DeviceGroup{
+		{Name: "branches", Members: []fortinet.PackageMember{{Device: "edge", VDOM: "blue"}, {Device: "edge", VDOM: "red"}}},
+		{Name: "region", Members: []fortinet.PackageMember{{Device: "branches", VDOM: "blue"}}},
+	})
+	targets := packageTargetsByMember([]fortinet.PolicyPackage{
+		{Name: "shared", Members: []fortinet.PackageMember{{Device: "branches"}, {Device: "edge", VDOM: "red"}}},
+		{Name: "regional", Members: []fortinet.PackageMember{{Device: "region"}}},
+		{Name: "excluded", Members: []fortinet.PackageMember{{Device: "region", VDOM: "red"}, {Device: "other"}}},
+		{Name: "unassigned"},
+	})
+	device := fortinet.Device{Name: "edge"}
+	device.Groups, device.GroupScopes = groupsForDevice(parents, device.Name)
+	want := []fortinet.PackageTarget{{Package: "regional", VDOM: "blue"}, {Package: "shared", VDOM: "blue"}, {Package: "shared", VDOM: "red"}}
+	if got := packageTargetsForDevice(targets, device); !reflect.DeepEqual(got, want) {
+		t.Fatalf("targets = %+v, want %+v", got, want)
+	}
+	// Older retained data may only have group names.
+	legacy := fortinet.Device{Name: "other-edge", Groups: []string{"branches"}}
+	if got := packageTargetsForDevice(targets, legacy); !reflect.DeepEqual(got, []fortinet.PackageTarget{{Package: "shared"}}) {
+		t.Fatalf("legacy targets = %+v", got)
+	}
+}
+
+func TestPreviousDeviceWithinRepeatedNames(t *testing.T) {
+	previous := Snapshot{Devices: []fortinet.Device{
+		{Profile: "a", ADOM: "test-adom-one", Name: "edge", Serial: "unit-2"},
+		{Profile: "b", ADOM: "test-adom-one", Name: "edge", Serial: "unit-1"},
+		{Profile: "b", ADOM: "test-adom-one", Name: "edge", Serial: "unit-2"},
+		{Profile: "b", ADOM: "test-adom-two", Name: "edge", Serial: "unit-3"},
+	}}
+	current := previous.Devices[2]
+	if got, ok := previousDevice(previous, current); !ok || !reflect.DeepEqual(got, current) {
+		t.Fatalf("previous device = %+v, found = %v", got, ok)
+	}
+	current.Serial = "unit-3"
+	if _, ok := previousDevice(previous, current); ok {
+		t.Fatal("retained a device from a different ADOM")
 	}
 }
 
