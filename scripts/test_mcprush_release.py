@@ -123,10 +123,10 @@ class PublishTests(unittest.TestCase):
         self.assertIn("POST", command)
         self.assertEqual(command[-2], "--input")
         self.assertEqual(json.loads(Path(command[-1]).read_bytes()), self.tools)
-        self.add_asset(42, self.pending)
+        item = self.add_asset(42, self.pending)
         if "upload" in self.hooks:
             self.hooks["upload"]()
-        return b'{"id": 42}'
+        return json.dumps(item).encode()
 
     def request(self, path, *args, body=None):
         if path == "releases/2":
@@ -352,13 +352,58 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.deletes, [42])
         self.assertFalse(self.edits or self.summary.exists())
 
-    def test_interrupted_upload_recovered_by_run_and_attempt(self):
+    def test_duplicate_temporary_name_does_not_authorize_recovery(self):
+        other = self.add_asset(99, self.pending)
+        self.upload.side_effect = subprocess.CalledProcessError(1, "gh")
+        with self.assertRaises(subprocess.CalledProcessError):
+            m.publish(self.event, self.tools)
+        self.pages = [[self.current]]
+        with patch("builtins.print") as warning:
+            m.recover(self.run)
+        self.assertFalse(self.deletes)
+        self.assertEqual(self.current["assets"], [other])
+        self.assertIn("::warning::", warning.call_args.args[0])
+
+    def test_interruption_before_upload_response_requires_manual_review(self):
         def interrupt():
             raise KeyboardInterrupt
 
         self.hooks["upload"] = interrupt
         with self.assertRaises(KeyboardInterrupt):
             m.publish(self.event, self.tools)
+        self.pages = [[self.current]]
+        with patch("builtins.print") as warning:
+            m.recover(self.run)
+        self.assertFalse(self.deletes)
+        self.assertIn("asset 42", warning.call_args.args[0])
+        self.assertFalse(self.edits or self.summary.exists())
+
+    def test_recovery_preserves_replacement_with_copied_temporary_label(self):
+        self.add_asset(99, self.pending, f"{self.pending} (asset 42)")
+        self.pages = [[self.current]]
+        with patch("builtins.print"):
+            m.recover(self.run)
+        self.assertFalse(self.deletes)
+
+    def test_unexpected_upload_response_stops_before_labeling(self):
+        for change in ({"name": "other.json"}, {"uploader": {"login": "other-user"}}):
+            with self.subTest(change=change):
+                self.hooks["upload"] = lambda: self.current["assets"][0].update(change)
+                with self.assertRaisesRegex(ValueError, "name or uploader"):
+                    m.publish(self.event, self.tools)
+                self.assertEqual(self.current["assets"][0]["label"], "")
+                self.assertFalse(self.deletes or self.edits or self.summary.exists())
+                self.current["assets"].clear()
+
+    def test_interrupted_labeled_upload_recovered_by_run_and_attempt(self):
+        def stop():
+            raise SystemExit
+
+        self.hooks["read"] = stop
+        with self.assertRaises(SystemExit):
+            m.publish(self.event, self.tools)
+        staged = m.find_asset(self.current, self.pending)
+        self.assertEqual(staged["label"], f"{self.pending} (asset 42)")
         self.pages = [[], [self.current]]
         self.add_asset(1)
         self.add_asset(2, "mcprush-pending-2-51-1.json")
@@ -384,9 +429,17 @@ class PublishTests(unittest.TestCase):
         self.assertFalse(self.edits or self.summary.exists())
 
     def test_cleanup_rechecks_ownership_after_lost_response(self):
-        self.add_asset(42, self.pending)
+        self.add_asset(42, self.pending, f"{self.pending} (asset 42)")
         self.delete_failures = 1
         m.time.sleep.side_effect = lambda _: self.replace_asset()
         m.cleanup(2, 42, self.pending)
         self.assertEqual(self.deletes, [42])
         self.assertEqual(m.find_asset(self.current)["id"], 99)
+
+    def test_cleanup_stops_if_temporary_label_changes_between_retries(self):
+        item = self.add_asset(42, self.pending, f"{self.pending} (asset 42)")
+        self.delete_failures = 1
+        m.time.sleep.side_effect = lambda _: item.update(label="different")
+        m.cleanup(2, 42, self.pending)
+        self.assertEqual(self.deletes, [42])
+        self.assertEqual(self.current["assets"], [item])
