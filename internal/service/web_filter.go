@@ -31,7 +31,7 @@ const (
 
 // RateURLInput asks for the live FortiGuard category of one URL.
 type RateURLInput struct {
-	URL     string `json:"url" jsonschema:"Web address to rate, for example https://www.example.com/path or example.com. Host and path are rated; the site is never fetched."`
+	URL     string `json:"url" jsonschema:"Hostname or URL to rate (up to 4,096 bytes after trimming). Rating omits user information, query and fragment."`
 	Profile string `json:"profile,omitempty" jsonschema:"FortiManager profile name. The default FortiManager profile is used when omitted."`
 	ADOM    string `json:"adom,omitempty" jsonschema:"ADOM of the device; resolved from inventory when omitted."`
 	Device  string `json:"device,omitempty" jsonschema:"FortiGate that filters the user's web traffic (trace the client with resolve_ip_ownership and resolve_route). Used when the server has no dedicated rating FortiGate configured, or as fallback. Without device and without a configured rating FortiGate no rating is made."`
@@ -52,7 +52,7 @@ type RateURLOutput struct {
 // FortiGuard category, optionally for a concrete URL.
 type CheckWebFilterInput struct {
 	Category string `json:"category,omitempty" jsonschema:"FortiGuard category id or name from rate_url, for example 52 or Information Technology; several as a comma-separated list. Optional when url is given, then category actions are reported as unknown."`
-	URL      string `json:"url,omitempty" jsonschema:"The URL itself. Enables static URL filter entries and FortiGuard local rating overrides, which match the URL rather than its category. Pass it whenever the question is about a concrete site."`
+	URL      string `json:"url,omitempty" jsonschema:"Original hostname or URL (up to 4,096 bytes after trimming). Include the query for local matching against static entries and rating overrides."`
 	Profile  string `json:"profile,omitempty" jsonschema:"FortiManager profile name. The default FortiManager profile is used when omitted."`
 	ADOM     string `json:"adom,omitempty" jsonschema:"Limit evaluation to one ADOM. All inventoried ADOMs of the profile are evaluated when omitted and no device is given."`
 	Device   string `json:"device,omitempty" jsonschema:"One inventoried FortiGate. Specify profile and adom for duplicate names. Only assigned packages are read."`

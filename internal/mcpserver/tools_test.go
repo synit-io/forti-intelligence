@@ -10,11 +10,92 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/synit-io/forti-intelligence/internal/config"
 	"github.com/synit-io/forti-intelligence/internal/inventory"
 	"github.com/synit-io/forti-intelligence/internal/service"
 )
+
+func TestWebAddressSchemas(t *testing.T) {
+	cfg := config.Default()
+	session := memorySession(t, New(service.New(cfg, inventory.NewStore(nil, 0, 1), nil, nil), cfg.Server, nil))
+	inputs := map[string]map[string]any{
+		"rate_url":            {},
+		"check_web_filter":    {"category": "52"},
+		"investigate_traffic": {"source_ip": "192.0.2.1", "destination_ip": "192.0.2.2"},
+	}
+	for tool, err := range session.Tools(t.Context(), nil) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		args, ok := inputs[tool.Name]
+		if !ok {
+			continue
+		}
+		delete(inputs, tool.Name)
+		raw, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var schema jsonschema.Schema
+		if err := json.Unmarshal(raw, &schema); err != nil {
+			t.Fatal(err)
+		}
+		resolved, err := schema.Resolve(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check := func(want bool) {
+			t.Helper()
+			if err := resolved.Validate(args); (err == nil) != want {
+				t.Errorf("%s url=%v: want valid=%t, got %v", tool.Name, args["url"], want, err)
+			}
+		}
+		optional := tool.Name != "rate_url"
+		check(optional)
+		for _, address := range []string{"", " \t"} {
+			args["url"] = address
+			check(optional)
+		}
+		for _, address := range []string{
+			"intranet", "internal_app.test.:8443/a b?q=x y#part", "10.0.0.1",
+			"[2001:db8::1]:443/a%2Fb", "HTTPS://[2001:db8::1]/docs",
+			"\u00a0https://example.test/über?q=a&b=c\u2003", "ftp://example.test/path",
+			"https://example.test/?next=https://other.test/", "internal_app\u2003",
+			" https://example.test/" + strings.Repeat("x", 4096-len("https://example.test/")) + " ",
+		} {
+			args["url"] = address
+			check(true)
+		}
+		for _, address := range []string{"/path", "?query", "#fragment", "not a host", "https://", "https:///path", "https://bad host/path"} {
+			args["url"] = address
+			check(false)
+		}
+	}
+	if len(inputs) != 0 {
+		t.Fatalf("missing tools: %v", inputs)
+	}
+}
+
+func TestInvestigationRetainsEvidenceWhenRatingFails(t *testing.T) {
+	cfg := config.Default()
+	session := memorySession(t, New(service.New(cfg, inventory.NewStore(nil, 0, 1), nil, nil), cfg.Server, nil))
+	response, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name: "investigate_traffic",
+		Arguments: map[string]any{
+			"source_ip": "192.0.2.1", "destination_ip": "192.0.2.2",
+			"url": "example.test/" + strings.Repeat("ü", 2048),
+		},
+	})
+	if err != nil || response.IsError {
+		t.Fatalf("investigation failed: %v, %v", response, err)
+	}
+	text := response.Content[0].(*mcp.TextContent).Text
+	if !strings.Contains(text, "rating: url is longer than 4096 bytes") || !strings.Contains(text, `"route"`) {
+		t.Fatalf("expected the rating error alongside routing evidence: %s", text)
+	}
+}
 
 func TestToolSchemasCarryFieldDescriptionsAndResultsAreCompact(t *testing.T) {
 	cfg := config.Default()

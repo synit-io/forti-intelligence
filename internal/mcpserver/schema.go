@@ -5,6 +5,16 @@ import (
 	"github.com/synit-io/forti-intelligence/internal/service"
 )
 
+// Match strings.TrimSpace in both Go and JSON Schema clients. Go's \s only
+// covers ASCII whitespace. Keep the byte limit in parseWebTarget, since
+// maxLength would count untrimmed Unicode characters instead.
+const webSpace = "[\\s\\v\\x85\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*"
+
+// Match the authority before a path, query or fragment. The ASCII range
+// $ through . includes userinfo punctuation. The suffix may contain spaces
+// and Unicode. parseWebTarget validates hostnames, IPs, ports and escapes.
+const webAddress = `[\w!$-.:;=@\[\]~]+([/?#][\S\s]*|` + webSpace + ")"
+
 // constrainToolSchema mirrors existing rejection domains only. Limits which
 // default/clamp, case-insensitive selectors and numeric protocol aliases remain
 // open so advertising constraints does not reject previously accepted calls.
@@ -31,6 +41,18 @@ func constrainToolSchema(tool string, schema *jsonschema.Schema) {
 	if p := schema.Properties["vrf"]; p != nil {
 		zero := float64(0)
 		p.Minimum = &zero
+	}
+	switch tool {
+	case "rate_url", "check_web_filter", "investigate_traffic":
+		address := webAddress
+		if tool != "rate_url" {
+			address = "(" + address + ")?"
+		}
+		p := schema.Properties["url"]
+		p.Pattern = "^" + webSpace + address + "$"
+		// With a scheme the first slash belongs to ://, not to the path.
+		p.If = &jsonschema.Schema{Pattern: `^[^/?#]*://`}
+		p.Then = &jsonschema.Schema{Pattern: "^" + webSpace + `[A-Za-z][A-Za-z0-9+.-]*://` + webAddress + "$"}
 	}
 	switch tool {
 	case "rate_url", "check_web_filter":

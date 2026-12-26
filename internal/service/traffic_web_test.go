@@ -69,7 +69,7 @@ func TestInvestigateChecksEveryWebsiteHopAndAddress(t *testing.T) {
 			}
 			out, err := app.Investigate(context.Background(), InvestigateInput{
 				SourceIP: "10.1.0.10", DestinationIP: destination,
-				Protocol: "tcp", SourcePort: 12000, DestinationPort: 443, URL: "https://site.example",
+				Protocol: "tcp", SourcePort: 12000, DestinationPort: 443, URL: "https://portal.example/docs?q=local#section",
 			})
 			if err != nil || len(out.Errors) > 0 || len(out.Hops) != 2*addresses {
 				t.Fatalf("investigation hops=%+v errors=%v err=%v", out.Hops, out.Errors, err)
@@ -93,6 +93,9 @@ func TestInvestigateChecksEveryWebsiteHopAndAddress(t *testing.T) {
 					hop.WebFilter.Query.ADOM != expectedADOM || hop.WebFilter.Query.Device != expectedDevice || hop.WebFilter.Query.VDOM != "root" {
 					t.Fatalf("web-filter scope lost at hop %d: %+v", i, hop.WebFilter)
 				}
+				if hop.WebFilter.Host != "portal.example" || hop.WebFilter.Path != "/docs?q=local" {
+					t.Errorf("local filter lost URL at hop %d: %s%s", i, hop.WebFilter.Host, hop.WebFilter.Path)
+				}
 				result := profileResult(t, *hop.WebFilter, expectedDevice+"-web")
 				if result.Decision != expectedDecision {
 					t.Fatalf("hop %d decision=%s want=%s", i, result.Decision, expectedDecision)
@@ -104,6 +107,9 @@ func TestInvestigateChecksEveryWebsiteHopAndAddress(t *testing.T) {
 			app.WaitBackground()
 			if readers["branch"].ratingCalls != 1 || readers["hub"].ratingCalls != 0 {
 				t.Fatalf("rating repeated: branch=%d hub=%d", readers["branch"].ratingCalls, readers["hub"].ratingCalls)
+			}
+			if got := readers["branch"].ratingTargets; len(got) != 1 || got[0] != "portal.example/docs" {
+				t.Errorf("unexpected rating data: %v", got)
 			}
 		})
 	}

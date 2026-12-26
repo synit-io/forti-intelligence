@@ -35,7 +35,7 @@ type investigateToolInput struct {
 	ADOM              string                `json:"adom,omitempty" jsonschema:"Limit candidates to one ADOM"`
 	Device            string                `json:"device,omitempty" jsonschema:"Limit candidates to one managed FortiGate"`
 	VDOM              string                `json:"vdom,omitempty" jsonschema:"Limit ownership, routing, policy and web-filter scope to this VDOM"`
-	URL               string                `json:"url,omitempty" jsonschema:"When set, rate this URL and check web filter profiles for it"`
+	URL               string                `json:"url,omitempty" jsonschema:"Optional hostname or URL for current mode (up to 4,096 bytes after trimming). Only local filter checks use the query."`
 	IncludeLogs       bool                  `json:"include_logs,omitempty" jsonschema:"Also submit a FortiAnalyzer traffic log search for this flow"`
 	LogProfile        string                `json:"log_profile,omitempty" jsonschema:"Required in historical mode and for local logs. Current log searches default to the configured analyzer."`
 	LogADOM           string                `json:"log_adom,omitempty" jsonschema:"FortiAnalyzer ADOM. Required in historical mode and for local logs. Omit for the single configured ADOM or root on unrestricted profiles. Required with multiple ADOMs."`
@@ -192,7 +192,7 @@ func addReadTool[In any](s *Server, name, title, description string, run func(co
 
 func (s *Server) registerTools() {
 	addReadTool(s, "investigate_traffic", "Investigate a traffic flow",
-		"Investigate ownership, configured paths, policy and optional URL filtering across hops/destinations. Requires source_ip/destination_ip. A destination_port or explicit ICMP, ICMPv6, GRE or ESP enables policy lookup. For ICMP, provide icmp_type and icmp_code when known. Scope profile/adom/device/vdom. Read hops for every supported hop and path.end for the stopping reason. Compact removes duplicates/raw live payloads but retains fallback policy when no hops exist. include_logs searches the known tuple and source-side analyzer identity with a unique serial match and logged name; inspect scope warnings and next_action. Keep ambiguous scopes and DNS alternatives separate. Routing alone proves neither delivery nor policy permission. For one destination IP use trace_nat for current sessions, include_return_path for inferred return-path routing and reverse policy, and per_hop_logs for verified device searches. Check hop notes and errors. Only a unique exact session without unresolved competitors can supply translation. Compare reported_fields with assumed_unchanged. For traffic to or from a firewall choose mode=local, one device and vdom, concrete addresses, protocol and applicable ports. Check interface permissions, local-in candidates, possible VIP overlap and optional scoped local logs. For past incidents choose mode=historical to correlate scoped logs only. Supply historical_hops in order. Check first_missing_link and competing traffic events.",
+		"Investigate ownership, configured paths and policy across hops/destinations. In current mode, url adds a FortiGate category lookup and local filter checks without visiting the site. Requires source_ip/destination_ip. A destination_port or explicit ICMP, ICMPv6, GRE or ESP enables policy lookup. For ICMP, provide icmp_type and icmp_code when known. Scope profile/adom/device/vdom. Read hops for every supported hop and path.end for the stopping reason. Compact removes duplicates/raw live payloads but retains fallback policy when no hops exist. include_logs searches the known tuple and source-side analyzer identity with a unique serial match and logged name; inspect scope warnings and next_action. Keep ambiguous scopes and DNS alternatives separate. Routing alone proves neither delivery nor policy permission. For one destination IP use trace_nat for current sessions, include_return_path for inferred return-path routing and reverse policy, and per_hop_logs for verified device searches. Check hop notes and errors. Only a unique exact session without unresolved competitors can supply translation. Compare reported_fields with assumed_unchanged. For traffic to or from a firewall choose mode=local, one device and vdom, concrete addresses, protocol and applicable ports. Check interface permissions, local-in candidates, possible VIP overlap and optional scoped local logs. For past incidents choose mode=historical to correlate scoped logs only. Supply historical_hops in order. Check first_missing_link and competing traffic events.",
 		func(ctx context.Context, input investigateToolInput) (any, error) {
 			start, err := parseTime(input.LogStart)
 			if err != nil {
@@ -290,7 +290,7 @@ func (s *Server) registerTools() {
 		func(ctx context.Context, input service.PolicyLookupInput) (any, error) {
 			return s.app.LookupPolicies(ctx, input)
 		})
-	ratingDescription := "Get URL category (id/name/group) for the host and path without query or fragment via a managed FortiGate through FortiManager; never auto-selects a device. Cached 15m: inspect rating.cached/rated_at and attempt_errors for failures. Pass category and url to check_web_filter for filtering decisions."
+	ratingDescription := "Get the FortiGuard category (id/name/group) via a managed FortiGate through FortiManager. Only the host and escaped path go to the rating service. The server never visits the site or auto-selects a device. Cached 15m: inspect rating.cached/rated_at and attempt_errors for failures. Pass category and url to check_web_filter for filtering decisions."
 	if device := s.app.RatingDevice(); device != "" {
 		ratingDescription += " Configured rating FortiGate: " + device + "; device is optional. Rating can run during path discovery."
 	} else {
@@ -302,12 +302,12 @@ func (s *Server) registerTools() {
 			return s.app.RateURL(ctx, input)
 		})
 	addReadTool(s, "check_web_filter", "Where a web category is blocked or allowed",
-		"Explain configured URL/category filtering and profile applicability, not live enforcement. Get category via rate_url; include url for static entries/local overrides. Use the carrying device, VDOM, package, table and policy_id. Check policy_candidates for repeated IDs and stored package status per VDOM. Inspect coverage for profiles, URL rules, category actions and policy usage. complete=false can mean pending reads, unresolved dependencies or ambiguity. Missing evidence cannot establish no filtering.",
+		"Evaluate URL and category rules locally against FortiManager configuration. This checks profile applicability without visiting the site or proving live enforcement. Get category via rate_url and include url for static entries and local overrides. Use the carrying device, VDOM, package, table and policy_id. Check policy_candidates for repeated IDs and stored package status per VDOM. Inspect coverage for profiles, URL rules, category actions and policy usage. complete=false can mean pending reads, unresolved dependencies or ambiguity. Missing evidence cannot establish no filtering.",
 		func(ctx context.Context, input service.CheckWebFilterInput) (any, error) {
 			return s.app.CheckWebFilter(ctx, input)
 		})
 	addReadTool(s, "fortianalyzer_status", "Get FortiAnalyzer status",
-		"Read configured FortiAnalyzer system status via JSON-RPC.",
+		"Retrieve system status from /sys/status on the selected FortiAnalyzer profile via JSON-RPC. The response may include sensitive appliance details.",
 		func(ctx context.Context, input analyzerInput) (any, error) {
 			return s.app.FortiAnalyzerStatus(ctx, input.Profile)
 		})

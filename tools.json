@@ -10,7 +10,7 @@
         "readOnlyHint": true,
         "title": "Where a web category is blocked or allowed"
       },
-      "description": "Explain configured URL/category filtering and profile applicability, not live enforcement. Get category via rate_url; include url for static entries/local overrides. Use the carrying device, VDOM, package, table and policy_id. Check policy_candidates for repeated IDs and stored package status per VDOM. Inspect coverage for profiles, URL rules, category actions and policy usage. complete=false can mean pending reads, unresolved dependencies or ambiguity. Missing evidence cannot establish no filtering.",
+      "description": "Evaluate URL and category rules locally against FortiManager configuration. This checks profile applicability without visiting the site or proving live enforcement. Get category via rate_url and include url for static entries and local overrides. Use the carrying device, VDOM, package, table and policy_id. Check policy_candidates for repeated IDs and stored package status per VDOM. Inspect coverage for profiles, URL rules, category actions and policy usage. complete=false can mean pending reads, unresolved dependencies or ambiguity. Missing evidence cannot establish no filtering.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -51,7 +51,14 @@
             "type": "string"
           },
           "url": {
-            "description": "The URL itself. Enables static URL filter entries and FortiGuard local rating overrides, which match the URL rather than its category. Pass it whenever the question is about a concrete site.",
+            "description": "Original hostname or URL (up to 4,096 bytes after trimming). Include the query for local matching against static entries and rating overrides.",
+            "if": {
+              "pattern": "^[^/?#]*://"
+            },
+            "pattern": "^[\\s\\v\\x85   - \u2028\u2029  　]*([\\w!$-.:;=@\\[\\]~]+([/?#][\\S\\s]*|[\\s\\v\\x85   - \u2028\u2029  　]*))?$",
+            "then": {
+              "pattern": "^[\\s\\v\\x85   - \u2028\u2029  　]*[A-Za-z][A-Za-z0-9+.-]*://[\\w!$-.:;=@\\[\\]~]+([/?#][\\S\\s]*|[\\s\\v\\x85   - \u2028\u2029  　]*)$"
+            },
             "type": "string"
           },
           "vdom": {
@@ -181,7 +188,7 @@
         "readOnlyHint": true,
         "title": "Get FortiAnalyzer status"
       },
-      "description": "Read configured FortiAnalyzer system status via JSON-RPC.",
+      "description": "Retrieve system status from /sys/status on the selected FortiAnalyzer profile via JSON-RPC. The response may include sensitive appliance details.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1226,7 +1233,7 @@
         "readOnlyHint": true,
         "title": "Investigate a traffic flow"
       },
-      "description": "Investigate ownership, configured paths, policy and optional URL filtering across hops/destinations. Requires source_ip/destination_ip. A destination_port or explicit ICMP, ICMPv6, GRE or ESP enables policy lookup. For ICMP, provide icmp_type and icmp_code when known. Scope profile/adom/device/vdom. Read hops for every supported hop and path.end for the stopping reason. Compact removes duplicates/raw live payloads but retains fallback policy when no hops exist. include_logs searches the known tuple and source-side analyzer identity with a unique serial match and logged name; inspect scope warnings and next_action. Keep ambiguous scopes and DNS alternatives separate. Routing alone proves neither delivery nor policy permission. For one destination IP use trace_nat for current sessions, include_return_path for inferred return-path routing and reverse policy, and per_hop_logs for verified device searches. Check hop notes and errors. Only a unique exact session without unresolved competitors can supply translation. Compare reported_fields with assumed_unchanged. For traffic to or from a firewall choose mode=local, one device and vdom, concrete addresses, protocol and applicable ports. Check interface permissions, local-in candidates, possible VIP overlap and optional scoped local logs. For past incidents choose mode=historical to correlate scoped logs only. Supply historical_hops in order. Check first_missing_link and competing traffic events.",
+      "description": "Investigate ownership, configured paths and policy across hops/destinations. In current mode, url adds a FortiGate category lookup and local filter checks without visiting the site. Requires source_ip/destination_ip. A destination_port or explicit ICMP, ICMPv6, GRE or ESP enables policy lookup. For ICMP, provide icmp_type and icmp_code when known. Scope profile/adom/device/vdom. Read hops for every supported hop and path.end for the stopping reason. Compact removes duplicates/raw live payloads but retains fallback policy when no hops exist. include_logs searches the known tuple and source-side analyzer identity with a unique serial match and logged name; inspect scope warnings and next_action. Keep ambiguous scopes and DNS alternatives separate. Routing alone proves neither delivery nor policy permission. For one destination IP use trace_nat for current sessions, include_return_path for inferred return-path routing and reverse policy, and per_hop_logs for verified device searches. Check hop notes and errors. Only a unique exact session without unresolved competitors can supply translation. Compare reported_fields with assumed_unchanged. For traffic to or from a firewall choose mode=local, one device and vdom, concrete addresses, protocol and applicable ports. Check interface permissions, local-in candidates, possible VIP overlap and optional scoped local logs. For past incidents choose mode=historical to correlate scoped logs only. Supply historical_hops in order. Check first_missing_link and competing traffic events.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1390,7 +1397,14 @@
             "type": "boolean"
           },
           "url": {
-            "description": "When set, rate this URL and check web filter profiles for it",
+            "description": "Optional hostname or URL for current mode (up to 4,096 bytes after trimming). Only local filter checks use the query.",
+            "if": {
+              "pattern": "^[^/?#]*://"
+            },
+            "pattern": "^[\\s\\v\\x85   - \u2028\u2029  　]*([\\w!$-.:;=@\\[\\]~]+([/?#][\\S\\s]*|[\\s\\v\\x85   - \u2028\u2029  　]*))?$",
+            "then": {
+              "pattern": "^[\\s\\v\\x85   - \u2028\u2029  　]*[A-Za-z][A-Za-z0-9+.-]*://[\\w!$-.:;=@\\[\\]~]+([/?#][\\S\\s]*|[\\s\\v\\x85   - \u2028\u2029  　]*)$"
+            },
             "type": "string"
           },
           "vdom": {
@@ -1666,7 +1680,7 @@
         "readOnlyHint": true,
         "title": "FortiGuard category of a URL"
       },
-      "description": "Get URL category (id/name/group) for the host and path without query or fragment via a managed FortiGate through FortiManager; never auto-selects a device. Cached 15m: inspect rating.cached/rated_at and attempt_errors for failures. Pass category and url to check_web_filter for filtering decisions. No dedicated rating FortiGate: device is required.",
+      "description": "Get the FortiGuard category (id/name/group) via a managed FortiGate through FortiManager. Only the host and escaped path go to the rating service. The server never visits the site or auto-selects a device. Cached 15m: inspect rating.cached/rated_at and attempt_errors for failures. Pass category and url to check_web_filter for filtering decisions. No dedicated rating FortiGate: device is required.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1683,7 +1697,14 @@
             "type": "string"
           },
           "url": {
-            "description": "Web address to rate, for example https://www.example.com/path or example.com. Host and path are rated; the site is never fetched.",
+            "description": "Hostname or URL to rate (up to 4,096 bytes after trimming). Rating omits user information, query and fragment.",
+            "if": {
+              "pattern": "^[^/?#]*://"
+            },
+            "pattern": "^[\\s\\v\\x85   - \u2028\u2029  　]*[\\w!$-.:;=@\\[\\]~]+([/?#][\\S\\s]*|[\\s\\v\\x85   - \u2028\u2029  　]*)$",
+            "then": {
+              "pattern": "^[\\s\\v\\x85   - \u2028\u2029  　]*[A-Za-z][A-Za-z0-9+.-]*://[\\w!$-.:;=@\\[\\]~]+([/?#][\\S\\s]*|[\\s\\v\\x85   - \u2028\u2029  　]*)$"
+            },
             "type": "string"
           },
           "vdom": {

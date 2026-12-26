@@ -28,7 +28,7 @@ Trace a forwarded connection, check traffic to or from a firewall interface, or 
 | `include_return_path` | boolean | No | Trace inferred replies and evaluate reverse policy separately |
 | `per_hop_logs` | boolean | No | Search each verified hop instead of one source-side search |
 | `vdom` | string | No | Limit ownership, routing, policy and web-filter scope to this VDOM |
-| `url` | string | No | When set, rate this URL and check web filter profiles for it |
+| `url` | string | No | Optional hostname or URL for current mode (up to 4,096 bytes after trimming). Only local filter checks use the query. |
 | `include_logs` | boolean | No | Also submit a FortiAnalyzer traffic log search for this flow |
 | `log_profile` | string | No | Required in historical mode and for local logs. Current log searches default to the configured analyzer. |
 | `log_adom` | string | No | Required in historical mode and for local logs. For current log searches, use the FortiAnalyzer ADOM. Omit for the single configured ADOM or root on unrestricted profiles. Required with multiple ADOMs. |
@@ -119,7 +119,9 @@ Omit `trace_nat`, `include_return_path`, `per_hop_logs`, `vrf`, `source_interfac
 
 For each hop, compare `route.egress` with the candidate policies. Keep each interface paired with its gateway, family and routing instance. A tentative route or multiple exits can leave the policy `unknown`. Do not treat `uncertain_egress` as a confirmed match. A `local_in` or `local_out` stop skips transit filtering. Use [local mode](#investigate-local-traffic) to check permissions, local rules and possible VIP overlap. See [route endings](resolve_route.md#behavior-and-limits).
 
-The rating request uses the host and escaped path only. Local web filtering still uses the original URL, including its query string. Avoid sensitive values in tool inputs.
+In current mode, the server routes to `destination_ip`. It uses the optional [web address](rate_url.md) for a FortiGate category lookup and local filter checks without visiting the site. Rating uses only the host and escaped path. Local filtering keeps the query string. Avoid sensitive values in tool inputs.
+
+Omit `url` when you only have a path or query. An address that fails schema validation stops the call before routing starts. If rating fails after validation, the investigation still returns the available routing evidence.
 
 `investigate_traffic` accepts a source, destination, protocol and ports, plus optional explicit scope and `url`. Its `hops` array joins route, policy, web-filter, warnings and errors for each traced hop and destination address. In the full view, top-level `policy` and `web_filter` duplicate the first hop's evidence when hops exist; a policy lookup without traced hops remains at top level. With `url`, the server rates once and reuses the category across scoped hop checks. A configured denial skips web filtering on that policy; its confidence and unresolved conditions still apply; an unresolved carrying policy returns candidate profiles with a warning. One hop's failure does not suppress other evidence.
 
