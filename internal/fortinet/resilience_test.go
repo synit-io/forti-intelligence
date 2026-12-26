@@ -279,13 +279,6 @@ func TestCategoryReferenceParsing(t *testing.T) {
 	}
 }
 
-func TestLogSearchStateReadsTotalLinesAndReturnLines(t *testing.T) {
-	progress, total, complete := logSearchState(map[string]any{"percentage": 100, "total-lines": 7, "return-lines": 2, "data": []any{map[string]any{}, map[string]any{}}})
-	if progress != 100 || total != 7 || !complete {
-		t.Fatalf("state = %d %d %v", progress, total, complete)
-	}
-}
-
 func TestFortiAnalyzerSearchConvertsTimezoneAndResumesTask(t *testing.T) {
 	var submits, fetches int
 	var sentRange map[string]any

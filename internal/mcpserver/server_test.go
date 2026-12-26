@@ -92,35 +92,6 @@ func TestStreamableHTTPNegotiatesMCP20260728AndListsTools(t *testing.T) {
 	}
 }
 
-func TestStreamableHTTPBearerAuth(t *testing.T) {
-	cfg := config.Default()
-	cfg.Server.HTTPBearerToken = "test-token"
-	server := New(service.New(cfg, inventory.NewStore(nil, 0, 1), nil, nil), cfg.Server, nil)
-	handler := server.StreamableHTTPHandler()
-
-	unauthorized := httptest.NewRecorder()
-	handler.ServeHTTP(unauthorized, httptest.NewRequest(http.MethodGet, "http://example.test/mcp", nil))
-	if unauthorized.Code != http.StatusUnauthorized {
-		t.Fatalf("unauthorized status = %d, want %d", unauthorized.Code, http.StatusUnauthorized)
-	}
-
-	authorizedRequest := httptest.NewRequest(http.MethodGet, "http://example.test/mcp", nil)
-	authorizedRequest.Header.Set("Authorization", "Bearer test-token")
-	authorized := httptest.NewRecorder()
-	handler.ServeHTTP(authorized, authorizedRequest)
-	if authorized.Code == http.StatusUnauthorized {
-		t.Fatal("valid bearer token was rejected")
-	}
-
-	lowercase := httptest.NewRequest(http.MethodGet, "http://example.test/mcp", nil)
-	lowercase.Header.Set("Authorization", "bearer test-token")
-	lowercaseResponse := httptest.NewRecorder()
-	handler.ServeHTTP(lowercaseResponse, lowercase)
-	if lowercaseResponse.Code == http.StatusUnauthorized {
-		t.Fatal("lowercase bearer scheme was rejected")
-	}
-}
-
 func TestToolErrorsAreLoggedWithToolName(t *testing.T) {
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelError}))
@@ -196,16 +167,23 @@ func TestStreamableHTTPOrigin(t *testing.T) {
 				if w.Code != tc.want {
 					t.Errorf("%s status=%d want %d", method, w.Code, tc.want)
 				}
-				if method == "POST" {
-					req.Header.Set("Authorization", "Bearer synthetic")
+				if method == "POST" || tc.name == "native" {
+					scheme := "Bearer"
+					if tc.name == "native" {
+						scheme = "bearer"
+					}
+					req.Header.Set("Authorization", scheme+" synthetic")
 					w = httptest.NewRecorder()
 					handler.ServeHTTP(w, req)
 					want := tc.want
 					if want == http.StatusUnauthorized {
 						want = http.StatusOK
+						if method == "GET" {
+							want = http.StatusMethodNotAllowed
+						}
 					}
 					if w.Code != want {
-						t.Errorf("authenticated status=%d want %d", w.Code, want)
+						t.Errorf("authenticated %s status=%d want %d", method, w.Code, want)
 					}
 				}
 			}

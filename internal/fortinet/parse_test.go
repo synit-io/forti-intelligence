@@ -113,36 +113,6 @@ func TestParsePackagesFlattensFortiManagerFolderSubobjects(t *testing.T) {
 	}
 }
 
-func TestParseDevicesPreservesCanonicalStatusFields(t *testing.T) {
-	devices := parseDevices([]any{map[string]any{
-		"status": map[string]any{"code": 0},
-		"data": []any{map[string]any{
-			"name": "fgt-1", "sn": "FGVM", "os_ver": "v7.6.1", "platform_str": "FortiGate-VM64",
-			"conn_status": "up", "conf_status": "insync", "vdom": []any{"root"},
-		}},
-	}}, "test-adom-primary", "fmg")
-	if len(devices) != 1 {
-		t.Fatalf("devices = %#v, want one device", devices)
-	}
-	device := devices[0]
-	if device.Serial != "FGVM" || device.Version != "v7.6.1" || device.Platform != "FortiGate-VM64" || device.ConnectionStatus != "up" || device.ConfigStatus != "insync" {
-		t.Fatalf("device = %#v, want canonical device fields", device)
-	}
-}
-
-func TestParseDeviceGroupsReadsObjectMembers(t *testing.T) {
-	groups := parseDeviceGroups([]any{map[string]any{
-		"status": map[string]any{"code": 0},
-		"data": []any{map[string]any{
-			"name":          "branches/east",
-			"object member": []any{map[string]any{"name": "branch-1", "vdom": "root"}},
-		}},
-	}})
-	if len(groups) != 1 || groups[0].Name != "branches/east" || len(groups[0].Members) != 1 || groups[0].Members[0].Device != "branch-1" {
-		t.Fatalf("device groups = %#v, want one object member", groups)
-	}
-}
-
 func TestParseDeviceGroupsReadsMapKeyedMembers(t *testing.T) {
 	groups := parseDeviceGroups([]any{map[string]any{
 		"status": map[string]any{"code": 0},

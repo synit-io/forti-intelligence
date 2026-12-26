@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -189,7 +189,7 @@ func TestFortiManagerSessionAuthenticationAndInventoryRoutes(t *testing.T) {
 		case "/dvmdb/adom":
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": []any{map[string]any{"status": map[string]any{"code": 0}, "data": []any{map[string]any{"name": "test-adom-primary", "version": "7.6"}}}}})
 		case "/dvmdb/adom/test-adom-primary/device":
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": []any{map[string]any{"status": map[string]any{"code": 0}, "data": []any{map[string]any{"name": "fgt-1", "ostype": "FortiGate", "sn": "FGVM", "os_ver": "v7.6.1", "conn_status": "up", "conf_status": "insync", "vdom": []any{"root"}}, map[string]any{"name": "faz-1", "ostype": "FortiAnalyzer"}}}}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": []any{map[string]any{"status": map[string]any{"code": 0}, "data": []any{map[string]any{"name": "fgt-1", "ostype": "FortiGate", "sn": "FGVM", "os_ver": "v7.6.1", "platform_str": "FortiGate-VM64", "conn_status": "up", "conf_status": "insync", "vdom": []any{"root"}}, map[string]any{"name": "faz-1", "ostype": "FortiAnalyzer"}}}}})
 		case "/dvmdb/adom/test-adom-primary/group":
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": []any{map[string]any{"status": map[string]any{"code": 0}, "data": []any{map[string]any{"name": "branches/east", "object member": []any{map[string]any{"name": "fgt-1", "vdom": "root"}}}}}}})
 		case "/pm/pkg/adom/test-adom-primary":
@@ -229,11 +229,11 @@ func TestFortiManagerSessionAuthenticationAndInventoryRoutes(t *testing.T) {
 		t.Fatalf("ListADOMs() = %#v, %v", adoms, err)
 	}
 	devices, err := client.ListDevices(ctx, "test-adom-primary")
-	if err != nil || len(devices) != 1 || devices[0].Name != "fgt-1" || devices[0].OSType != "FortiGate" || devices[0].Serial != "FGVM" || devices[0].Version != "v7.6.1" || devices[0].ConnectionStatus != "up" || devices[0].ConfigStatus != "insync" {
+	if err != nil || len(devices) != 1 || devices[0].Name != "fgt-1" || devices[0].OSType != "FortiGate" || devices[0].Serial != "FGVM" || devices[0].Version != "v7.6.1" || devices[0].Platform != "FortiGate-VM64" || devices[0].ConnectionStatus != "up" || devices[0].ConfigStatus != "insync" {
 		t.Fatalf("ListDevices() = %#v, %v", devices, err)
 	}
 	groups, err := client.ListDeviceGroups(ctx, "test-adom-primary")
-	if err != nil || len(groups) != 1 || groups[0].Name != "branches/east" || len(groups[0].Members) != 1 || groups[0].Members[0].Device != "fgt-1" {
+	if err != nil || len(groups) != 1 || groups[0].Name != "branches/east" || len(groups[0].Members) != 1 || groups[0].Members[0].Device != "fgt-1" || groups[0].Members[0].VDOM != "root" {
 		t.Fatalf("ListDeviceGroups() = %#v, %v", groups, err)
 	}
 	packages, err := client.ListPolicyPackages(ctx, "test-adom-primary")
@@ -267,90 +267,6 @@ func TestFortiManagerSessionAuthenticationAndInventoryRoutes(t *testing.T) {
 	for _, request := range requests[1:] {
 		if session, ok := request["session"].(string); !ok || session != "session-1" {
 			t.Errorf("request session = %#v, want session-1", request["session"])
-		}
-	}
-}
-
-func TestFortiManagerListInterfacesMatchesManualAPIKeyRequest(t *testing.T) {
-	var request map[string]any
-	var interfaceRequest map[string]any
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.Header.Get("Authorization"); got != "Bearer key-123" {
-			t.Errorf("Authorization = %q, want bearer API key", got)
-		}
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Errorf("decode request: %v", err)
-			return
-		}
-		params, _ := request["params"].([]any)
-		if len(params) == 1 {
-			if params[0].(map[string]any)["url"] == "/dvmdb/adom/test-adom-secondary/device" {
-				w.Write([]byte(`{"result":[{"data":[{"name":"test-device-01"}]}]}`))
-				return
-			}
-			if parameter, ok := params[0].(map[string]any); ok && parameter["url"] == "/pm/config/device/test-device-01/global/system/interface" {
-				interfaceRequest = make(map[string]any, len(request))
-				maps.Copy(interfaceRequest, request)
-			}
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"id": request["id"],
-			"result": []any{map[string]any{
-				"status": map[string]any{"code": 0},
-				"data":   []any{map[string]any{"name": "port1", "ip": []any{"10.0.0.1", "255.255.255.0"}}},
-			}},
-		})
-	}))
-	defer server.Close()
-
-	client, err := NewFortiManager(config.ProfileConfig{
-		Name: "fmg-key", Product: config.ProductFortiManager, URL: server.URL,
-		APIKey: "key-123", AllowInsecureHTTP: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
-
-	if _, err := client.ListInterfaces(context.Background(), "test-adom-secondary", "test-device-01"); err != nil {
-		t.Fatalf("ListInterfaces() error = %v", err)
-	}
-
-	if interfaceRequest == nil {
-		t.Fatal("interface request was not captured")
-	}
-	request = interfaceRequest
-	if got, want := request["method"], "get"; got != want {
-		t.Fatalf("method = %#v, want %q", got, want)
-	}
-	if got, want := request["verbose"], float64(1); got != want {
-		t.Fatalf("verbose = %#v, want %v", got, want)
-	}
-	params, ok := request["params"].([]any)
-	if !ok || len(params) != 1 {
-		t.Fatalf("params = %#v, want one parameter", request["params"])
-	}
-	parameter, ok := params[0].(map[string]any)
-	if !ok {
-		t.Fatalf("parameter = %#v, want object", params[0])
-	}
-	if got, want := parameter["url"], "/pm/config/device/test-device-01/global/system/interface"; got != want {
-		t.Fatalf("url = %#v, want %q", got, want)
-	}
-	if got, want := parameter["loadsub"], float64(1); got != want {
-		t.Fatalf("loadsub = %#v, want %v", got, want)
-	}
-	fields, ok := parameter["fields"].([]any)
-	if !ok {
-		t.Fatalf("fields = %#v, want array", parameter["fields"])
-	}
-	wantFields := []string{"name", "alias", "type", "ip", "ipv6", "vdom", "status", "role", "interface", "secondaryip", "vrf"}
-	if len(fields) != len(wantFields) {
-		t.Fatalf("fields = %#v, want %#v", fields, wantFields)
-	}
-	for index, want := range wantFields {
-		if fields[index] != want {
-			t.Fatalf("fields[%d] = %#v, want %q", index, fields[index], want)
 		}
 	}
 }
@@ -557,23 +473,31 @@ func TestFortiManagerSerializesInterfaceReads(t *testing.T) {
 	var active atomic.Int32
 	var maxActive atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer key-123" {
+			t.Error("missing or incorrect bearer API key")
+		}
 		var request map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Errorf("decode request: %v", err)
 			return
 		}
 		params, _ := request["params"].([]any)
-		resource := ""
-		if len(params) > 0 {
-			if parameter, ok := params[0].(map[string]any); ok {
-				resource, _ = parameter["url"].(string)
-			}
+		if len(params) != 1 {
+			t.Errorf("expected a single device read, got %v", params)
+			return
 		}
+		parameter, _ := params[0].(map[string]any)
+		resource, _ := parameter["url"].(string)
 		if resource == "/dvmdb/adom/test-adom-secondary/device" {
 			w.Write([]byte(`{"result":[{"data":[{"name":"test-device-01"}]}]}`))
 			return
 		}
 		if strings.HasSuffix(resource, "/global/system/interface") {
+			wantFields := []any{"name", "alias", "type", "ip", "ipv6", "vdom", "status", "role", "interface", "secondaryip", "vrf"}
+			if resource != "/pm/config/device/test-device-01/global/system/interface" || request["method"] != "get" || request["verbose"] != float64(1) ||
+				parameter["loadsub"] != float64(1) || !reflect.DeepEqual(parameter["fields"], wantFields) {
+				t.Errorf("unexpected interface read: method=%v verbose=%v params=%v", request["method"], request["verbose"], parameter)
+			}
 			current := active.Add(1)
 			for {
 				previous := maxActive.Load()
@@ -618,60 +542,6 @@ func TestFortiManagerSerializesInterfaceReads(t *testing.T) {
 	}
 }
 
-func TestFortiManagerListPolicyPackagesIgnoresUnsupportedScopeChild(t *testing.T) {
-	var paths []string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var request map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Errorf("decode request: %v", err)
-			return
-		}
-		params, _ := request["params"].([]any)
-		resource := ""
-		if len(params) > 0 {
-			if parameter, ok := params[0].(map[string]any); ok {
-				resource, _ = parameter["url"].(string)
-			}
-		}
-		paths = append(paths, resource)
-		w.Header().Set("Content-Type", "application/json")
-		switch resource {
-		case "/sys/login/user":
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "session": "session-1", "result": []any{map[string]any{"status": map[string]any{"code": 0}}}})
-		case "/pm/pkg/adom/test-adom-primary":
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": []any{map[string]any{"status": map[string]any{"code": 0}, "data": []any{map[string]any{"name": "default", "type": "pkg"}}}}})
-		case "/pm/pkg/adom/test-adom-primary/default/scope member":
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": []any{map[string]any{"status": map[string]any{"code": -10, "message": "The data is invalid for selected url"}}}})
-		case "/sys/logout":
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": []any{map[string]any{"status": map[string]any{"code": 0}}}})
-		default:
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": []any{map[string]any{"status": map[string]any{"code": 0}}}})
-		}
-	}))
-	defer server.Close()
-
-	client, err := NewFortiManager(config.ProfileConfig{
-		Name: "fmg-scope", Product: config.ProductFortiManager, URL: server.URL, Username: "api", Password: "secret", AllowInsecureHTTP: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
-
-	packages, err := client.ListPolicyPackages(context.Background(), "test-adom-primary")
-	if err != nil {
-		t.Fatalf("ListPolicyPackages() error = %v, want package list to survive unsupported scope child", err)
-	}
-	if len(packages) != 1 || packages[0].Name != "default" {
-		t.Fatalf("ListPolicyPackages() = %#v, want default package", packages)
-	}
-	for _, path := range paths {
-		if path == "/pm/pkg/adom/test-adom-primary/default/scope member" {
-			t.Fatalf("ListPolicyPackages() requested unsupported scope child path")
-		}
-	}
-}
-
 func TestFortiManager74InventoryAndPolicyRoutes(t *testing.T) {
 	var paths []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -699,8 +569,11 @@ func TestFortiManager74InventoryAndPolicyRoutes(t *testing.T) {
 		case "/dvmdb/adom/test-adom-primary/device":
 			response["result"] = []any{map[string]any{"status": map[string]any{"code": 0}, "data": []any{map[string]any{"name": "fgt-74", "sn": "FGVM74", "os_ver": "v7.4.0", "conn_status": "up", "conf_status": "insync", "vdom": []any{"root"}}}}}
 		case "/pm/pkg/adom/test-adom-primary":
-			response["result"] = []any{map[string]any{"status": map[string]any{"code": 0}, "data": []any{map[string]any{"name": "default", "type": "pkg", "scope member": []any{map[string]any{"name": "fgt-74", "vdom": "root"}}}}}}
-		case "/pm/config/adom/test-adom-primary/pkg/default/firewall/policy":
+			response["result"] = []any{map[string]any{"status": map[string]any{"code": 0}, "data": []any{
+				map[string]any{"name": "default", "type": "pkg"},
+				map[string]any{"name": "emea/spain/ppkg", "type": "pkg", "scope member": []any{map[string]any{"name": "fgt-74", "vdom": "root"}}},
+			}}}
+		case "/pm/config/adom/test-adom-primary/pkg/emea/spain/ppkg/firewall/policy":
 			response["result"] = []any{map[string]any{"status": map[string]any{"code": 0}, "data": []any{map[string]any{"policyid": 74, "srcaddr": []any{"all"}, "dstaddr": []any{"all"}}}}}
 		}
 		if err := json.NewEncoder(w).Encode(response); err != nil {
@@ -728,14 +601,15 @@ func TestFortiManager74InventoryAndPolicyRoutes(t *testing.T) {
 		t.Fatalf("ListDevices() = %#v, %v", devices, err)
 	}
 	packages, err := client.ListPolicyPackages(ctx, "test-adom-primary")
-	if err != nil || len(packages) != 1 || len(packages[0].Members) != 1 {
+	if err != nil || len(packages) != 2 || packages[0].Name != "default" || len(packages[0].Members) != 0 || packages[1].Name != "emea/spain/ppkg" || len(packages[1].Members) != 1 {
 		t.Fatalf("ListPolicyPackages() = %#v, %v", packages, err)
 	}
-	policies, err := client.ListPolicies(ctx, "test-adom-primary", "default")
+	policies, err := client.ListPolicies(ctx, "test-adom-primary", packages[1].Name)
 	if err != nil || len(policies) != 1 || policies[0].PolicyID != 74 {
 		t.Fatalf("ListPolicies() = %#v, %v", policies, err)
 	}
-	if len(paths) < 5 || paths[1] != "/dvmdb/adom" || paths[2] != "/dvmdb/adom/test-adom-primary/device" || paths[3] != "/pm/pkg/adom/test-adom-primary" || paths[4] != "/pm/config/adom/test-adom-primary/pkg/default/firewall/policy" {
+	// An unscoped package must not trigger a separate scope member request.
+	if len(paths) != 5 || paths[1] != "/dvmdb/adom" || paths[2] != "/dvmdb/adom/test-adom-primary/device" || paths[3] != "/pm/pkg/adom/test-adom-primary" || paths[4] != "/pm/config/adom/test-adom-primary/pkg/emea/spain/ppkg/firewall/policy" {
 		t.Fatalf("FortiManager 7.4 route sequence = %#v", paths)
 	}
 }
@@ -964,51 +838,6 @@ func TestFortiManagerADOMAllowlistFiltersInventoryAndBlocksReads(t *testing.T) {
 	}
 	if discoveryCalls != 0 {
 		t.Fatalf("ADOM discovery calls = %d, want zero when an explicit allowlist is configured", discoveryCalls)
-	}
-}
-
-func TestFortiManagerPreservesNestedPolicyPackagePath(t *testing.T) {
-	var gotPath string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var request map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Errorf("decode request: %v", err)
-			return
-		}
-		params, _ := request["params"].([]any)
-		if len(params) > 0 {
-			if parameter, ok := params[0].(map[string]any); ok {
-				gotPath, _ = parameter["url"].(string)
-			}
-		}
-		w.Header().Set("Content-Type", "application/json")
-		switch gotPath {
-		case "/sys/login/user":
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "session": "nested-session", "result": []any{map[string]any{"status": map[string]any{"code": 0}}}})
-		case "/sys/logout":
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": []any{map[string]any{"status": map[string]any{"code": 0}}}})
-		case "/pm/config/adom/test-adom-primary/pkg/emea/spain/ppkg/firewall/policy":
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": []any{map[string]any{"status": map[string]any{"code": 0}, "data": []any{map[string]any{"policyid": 1}}}}})
-		default:
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": []any{map[string]any{"status": map[string]any{"code": 0}}}})
-		}
-	}))
-	defer server.Close()
-
-	client, err := NewFortiManager(config.ProfileConfig{
-		Name: "fmg-nested", Product: config.ProductFortiManager, URL: server.URL, Username: "api", Password: "secret", AllowInsecureHTTP: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
-
-	policies, err := client.ListPolicies(context.Background(), "test-adom-primary", "emea/spain/ppkg")
-	if err != nil || len(policies) != 1 || policies[0].PolicyID != 1 {
-		t.Fatalf("ListPolicies() = %#v, %v", policies, err)
-	}
-	if gotPath != "/pm/config/adom/test-adom-primary/pkg/emea/spain/ppkg/firewall/policy" {
-		t.Fatalf("policy path = %q, want nested package path", gotPath)
 	}
 }
 

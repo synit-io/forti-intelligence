@@ -240,10 +240,13 @@ func TestCheckWebFilterMapsPoliciesForCategoryAndURL(t *testing.T) {
 }
 
 func TestCheckWebFilterScopesResultsToDevice(t *testing.T) {
-	app, manager := newWebFilterService(t)
+	app, manager := newCountingWebFilterService(t, 0)
 	output, err := app.CheckWebFilter(context.Background(), CheckWebFilterInput{Category: "52", URL: "www.example.com", Device: "edge-2"})
 	if err != nil {
 		t.Fatalf("CheckWebFilter() error = %v", err)
+	}
+	if branch, other := manager.readCount("branch"), manager.readCount("default"); branch != 1 || other != 0 {
+		t.Fatalf("policy reads: branch=%d default=%d", branch, other)
 	}
 	if manager.ratingCalls != 0 {
 		t.Fatalf("check_web_filter must not rate: %d calls", manager.ratingCalls)
@@ -653,17 +656,6 @@ func newCountingWebFilterService(t *testing.T, delay time.Duration) (*Service, *
 	store := inventory.NewStore(map[string]fortinet.Manager{"fmg-a": counting}, 0, 1)
 	store.Refresh(context.Background())
 	return New(base.cfg, store, map[string]fortinet.Manager{"fmg-a": counting}, nil), counting
-}
-
-func TestCheckWebFilterReadsOnlyTheDevicesPackages(t *testing.T) {
-	app, manager := newCountingWebFilterService(t, 0)
-	output, err := app.CheckWebFilter(context.Background(), CheckWebFilterInput{Category: "52", URL: "www.example.com", Device: "edge-2"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if manager.readCount("branch") != 1 || manager.readCount("default") != 0 || output.Summary.PackagesEvaluated != 1 || !output.Complete {
-		t.Fatalf("reads branch=%d default=%d packages=%d complete=%v", manager.readCount("branch"), manager.readCount("default"), output.Summary.PackagesEvaluated, output.Complete)
-	}
 }
 
 func TestCheckWebFilterAnswersWithinBudgetAndCompletesFromCache(t *testing.T) {

@@ -123,37 +123,28 @@ func TestRefreshRetainsLastKnownGoodDeviceDataAfterLaterFailure(t *testing.T) {
 	}
 }
 
-func TestGroupsForDeviceIncludesNestedGroups(t *testing.T) {
-	groups := []fortinet.DeviceGroup{
-		{Name: "branches/east", Members: []fortinet.PackageMember{{Device: "branch-1"}}},
-		{Name: "all-branches", Members: []fortinet.PackageMember{{Device: "branches/east"}}},
-	}
-	got, _ := groupsForDevice(groupParents(groups), "branch-1")
-	want := []string{"all-branches", "branches/east"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("groupsForDevice() = %#v, want %#v", got, want)
-	}
-}
-
 func TestIndexedPackageTargets(t *testing.T) {
 	parents := groupParents([]fortinet.DeviceGroup{
-		{Name: "branches", Members: []fortinet.PackageMember{{Device: "edge", VDOM: "blue"}, {Device: "edge", VDOM: "red"}}},
-		{Name: "region", Members: []fortinet.PackageMember{{Device: "branches", VDOM: "blue"}}},
+		{Name: "branches/east", Members: []fortinet.PackageMember{{Device: "edge", VDOM: "blue"}, {Device: "edge", VDOM: "red"}}},
+		{Name: "all-branches", Members: []fortinet.PackageMember{{Device: "branches/east", VDOM: "blue"}}},
 	})
 	targets := packageTargetsByMember([]fortinet.PolicyPackage{
-		{Name: "shared", Members: []fortinet.PackageMember{{Device: "branches"}, {Device: "edge", VDOM: "red"}}},
-		{Name: "regional", Members: []fortinet.PackageMember{{Device: "region"}}},
-		{Name: "excluded", Members: []fortinet.PackageMember{{Device: "region", VDOM: "red"}, {Device: "other"}}},
+		{Name: "shared", Members: []fortinet.PackageMember{{Device: "branches/east"}, {Device: "edge", VDOM: "red"}}},
+		{Name: "regional", Members: []fortinet.PackageMember{{Device: "all-branches"}}},
+		{Name: "excluded", Members: []fortinet.PackageMember{{Device: "all-branches", VDOM: "red"}, {Device: "other"}}},
 		{Name: "unassigned"},
 	})
 	device := fortinet.Device{Name: "edge"}
 	device.Groups, device.GroupScopes = groupsForDevice(parents, device.Name)
+	if !reflect.DeepEqual(device.Groups, []string{"all-branches", "branches/east"}) {
+		t.Fatalf("nested groups = %v", device.Groups)
+	}
 	want := []fortinet.PackageTarget{{Package: "regional", VDOM: "blue"}, {Package: "shared", VDOM: "blue"}, {Package: "shared", VDOM: "red"}}
 	if got := packageTargetsForDevice(targets, device); !reflect.DeepEqual(got, want) {
 		t.Fatalf("targets = %+v, want %+v", got, want)
 	}
 	// Older retained data may only have group names.
-	legacy := fortinet.Device{Name: "other-edge", Groups: []string{"branches"}}
+	legacy := fortinet.Device{Name: "other-edge", Groups: []string{"branches/east"}}
 	if got := packageTargetsForDevice(targets, legacy); !reflect.DeepEqual(got, []fortinet.PackageTarget{{Package: "shared"}}) {
 		t.Fatalf("legacy targets = %+v", got)
 	}

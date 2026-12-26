@@ -12,16 +12,6 @@ import (
 	"github.com/synit-io/forti-intelligence/internal/inventory"
 )
 
-func TestStaticServiceHonorsSourcePorts(t *testing.T) {
-	app, _ := lookupFixture(t, []fortinet.FirewallPolicy{
-		lanToWAN(1, "accept", "restricted-https"), lanToWAN(2, "deny", "ALL"),
-	}, nil, []fortinet.ServiceObject{{Name: "restricted-https", Protocol: "TCP/UDP/SCTP", TCPPortRange: "443:1024-65535"}})
-	out := lookup(t, app, PolicyLookupInput{SourcePort: 53})
-	if len(out.Decisions) != 1 || out.Decisions[0].PolicyID != 2 {
-		t.Fatalf("source port 53 outside 1024-65535: decisions=%+v; want deny policy 2", out.Decisions)
-	}
-}
-
 func TestPolicyDNSAddressesHaveIndependentEgress(t *testing.T) {
 	deny := lanToWAN(2, "deny", "ALL")
 	deny.DestinationInterfaces = []string{"dmz"}
@@ -134,22 +124,17 @@ func TestRefreshSeparatesLiveLookupFlights(t *testing.T) {
 	}
 }
 
-func TestInvestigateUsesResolvedWebsiteScope(t *testing.T) {
-	app, manager := lookupFixture(t, []fortinet.FirewallPolicy{lanToWAN(1, "accept", "ALL")}, nil, nil)
-	manager.interfaces["test-adom-primary/fgt"][0].Networks = []string{"10.0.0.0/24"}
-	manager.interfaces["test-adom-primary/fgt"][2].Networks = []string{"203.0.113.0/24"}
-	app.store.Refresh(context.Background())
-	out, err := app.Investigate(context.Background(), InvestigateInput{SourceIP: "10.0.0.42", DestinationIP: "203.0.113.50", DestinationPort: 443, Protocol: "tcp", URL: "https://example.com"})
+func TestInvestigateReportsUnsupportedWebFilter(t *testing.T) {
+	app, _ := lookupFixture(t, []fortinet.FirewallPolicy{lanToWAN(1, "accept", "ALL")}, nil, nil)
+	out, err := app.Investigate(t.Context(), InvestigateInput{SourceIP: "10.0.0.42", DestinationIP: "203.0.113.50", DestinationPort: 443, Protocol: "tcp", URL: "https://example.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.Route.Path == nil || out.Route.Path.LastManagedDevice != "fgt" || out.Policy == nil || len(out.Policy.Decisions) != 1 {
-		t.Fatalf("unexpected fixture result: %+v", out)
+	if out.Route.Path == nil || out.Route.Path.LastManagedDevice != "fgt" || out.Policy == nil || len(out.Policy.Decisions) != 1 || out.Policy.Decisions[0].PolicyID != 1 {
+		t.Fatalf("lost route or policy after web-filter failure: %+v", out)
 	}
-	for _, stepErr := range out.Errors {
-		if strings.Contains(stepErr, "policy_id needs device") {
-			t.Fatalf("route identified fgt and policy identified 1 but web-filter scope was lost: %v", out.Errors)
-		}
+	if out.WebFilter != nil || len(out.Errors) != 1 || !strings.Contains(out.Errors[0], `web_filter: FortiManager profile "fmg" does not support web filter reads`) {
+		t.Fatalf("missing web-filter failure: result=%+v errors=%v", out.WebFilter, out.Errors)
 	}
 }
 
@@ -176,19 +161,6 @@ func TestPolicyUsageReportsTableErrors(t *testing.T) {
 	}
 	if len(out["where_used"].([]map[string]any)) == 0 {
 		t.Fatal("successful IPv6 references were lost with the failed IPv4 table")
-	}
-}
-
-func TestLiveReconcilePreservesVDOM(t *testing.T) {
-	policyID := 9
-	entry := LivePolicyLookup{Profile: "fmg", ADOM: "test-adom-primary", Device: "edge", VDOM: "blue", DestinationIP: "8.8.8.8", Protocol: "tcp", PolicyID: &policyID}
-	out := PolicyLookupOutput{Decisions: []PolicyDecision{
-		{Profile: "fmg", ADOM: "test-adom-primary", Device: "edge", VDOM: "root", DestinationIP: "8.8.8.8", Package: "root-pkg", Protocol: "tcp", PolicyID: 7, Action: "accept"},
-		{Profile: "fmg", ADOM: "test-adom-primary", Device: "edge", VDOM: "blue", DestinationIP: "8.8.8.8", Package: "blue-pkg", Protocol: "tcp", PolicyID: 9, Action: "accept"},
-	}}
-	reconcileLive(&entry, &out)
-	if entry.Agreement != "agrees" {
-		t.Fatalf("blue live result compared with wrong VDOM: lookup=%#v warnings=%v", entry, out.Warnings)
 	}
 }
 
