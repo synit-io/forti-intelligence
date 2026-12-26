@@ -22,7 +22,7 @@ def api(path, *args, body=None):
         ["gh", "api", f"repos/{repo}/{path}", *args],
         input=json.dumps(body).encode() if body is not None else None,
     )
-    return json.loads(data)
+    return json.loads(data) if data else None  # Deleting an asset returns HTTP 204.
 
 
 def wait_for_verification(sha):
@@ -97,18 +97,19 @@ def summary(current, previous, old):
             "Changed": {key for key in current.keys() & old.keys() if current[key] != old[key]},
         }
         lines.append(f"Compared with `{quote(previous['tag_name'])}`.")
-        if not any(changes.values()):
-            lines.extend(["", "No tool changes. **No manual MCPRush update required.**"])
-            return "\n".join(lines)
-
         lines.append("")
-        for label, names in changes.items():
-            listed = ", ".join(f"`{name}`" for name in sorted(names))
-            lines.append(f"- {label} ({len(names)})" + (f" — {listed}" if listed else ""))
-        lines.extend(["", "**Manual MCPRush update required** before publishing this version."])
+        if any(changes.values()):
+            for label, names in changes.items():
+                listed = ", ".join(f"`{name}`" for name in sorted(names))
+                lines.append(f"- {label} ({len(names)})" + (f" — {listed}" if listed else ""))
+            lines.extend(["", "**Manual MCPRush update required** before publishing this version."])
+        else:
+            lines.append("No tool changes since the previous stable release. **Verify MCPRush Studio.** "
+                         "Skip the update only if Studio already has these exact tool definitions.")
 
-    lines.append(f"Use **Manage → Tool surface → Paste tools/list output** with `{ASSET}` "
-                 "if the [listing](https://mcprush.com/synit-io/forti-intelligence-mcp#tools) differs.")
+    lines.append("If the [listing](https://mcprush.com/synit-io/forti-intelligence-mcp#tools) differs "
+                 "or you cannot confirm a match, use **Manage → Tool surface → Paste tools/list output** "
+                 f"with `{ASSET}`.")
     return "\n".join(lines)
 
 
@@ -121,41 +122,57 @@ def update_notes(body, report):
     return body.split(START)[0] + section + body.split(END)[1]
 
 
+def verified_release(event, sha):
+    tag = event["tag_name"]
+    release = api(f"releases/{event['id']}")
+    if release["id"] != event["id"] or release["draft"] or release["tag_name"] != tag:
+        raise ValueError("Release is no longer published with the event tag")
+    if api(f"commits/refs/tags/{quote(tag)}")["sha"] != sha:
+        raise ValueError("Release tag moved after publication")
+    return release
+
+
+def upload_catalog(release_id, tools):
+    # Upload by release ID. The returned asset ID lets us undo just this upload.
+    repo = os.environ["GITHUB_REPOSITORY"]
+    url = f"https://uploads.github.com/repos/{repo}/releases/{release_id}/assets?name={ASSET}"
+    with tempfile.TemporaryDirectory() as directory:
+        file = Path(directory) / ASSET
+        file.write_text(json.dumps(tools, separators=(",", ":")) + "\n")
+        result = subprocess.check_output(["gh", "api", url, "--method", "POST",
+                                          "-H", "Content-Type: application/json", "--input", str(file)])
+    return json.loads(result)["id"]
+
+
 def publish(event, tools):
     current = catalog(tools)
     sha = os.environ["GITHUB_SHA"]
     wait_for_verification(sha)
-    tag = event["tag_name"]
-    path = f"releases/{event['id']}"
-    release = api(path)
-    if release["draft"] or release["tag_name"] != tag:
-        raise ValueError("Release is no longer published with the event tag")
-    if api(f"commits/refs/tags/{quote(tag)}")["sha"] != sha:
-        raise ValueError("Release tag moved after publication")
+    release = verified_release(event, sha)
 
     previous = previous_stable(release, api("releases?per_page=100", "--paginate", "--slurp"))
     report = summary(current, previous, baseline(previous))
-    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
-        print(report, file=out)
-
-    existing = asset_catalog(release)
+    existing = asset_catalog(verified_release(event, sha))
+    uploaded_id = None
     if existing is None:
-        with tempfile.TemporaryDirectory() as directory:
-            file = Path(directory) / ASSET
-            file.write_text(json.dumps(tools, separators=(",", ":")) + "\n")
-            subprocess.run(["gh", "release", "upload", "--repo", os.environ["GITHUB_REPOSITORY"],
-                            "--", tag, str(file)], check=True)
+        uploaded_id = upload_catalog(event["id"], tools)
     elif existing != current:
         raise ValueError(f"Existing {ASSET} differs from the release catalog")
 
-    # Read the latest notes so edits made since the event survive a retry.
-    latest = api(path)
-    if latest["draft"] or latest["tag_name"] != tag:
-        raise ValueError("Release changed during catalog upload")
+    # GitHub cannot condition the upload on the tag still pointing at this SHA.
+    try:
+        latest = verified_release(event, sha)
+    except Exception:
+        if uploaded_id is not None:
+            api(f"releases/assets/{uploaded_id}", "--method", "DELETE")
+        raise
+
     body = latest["body"] or ""
     updated = update_notes(body, report)
     if updated != body:
-        api(path, "--method", "PATCH", "--input", "-", body={"body": updated})
+        api(f"releases/{event['id']}", "--method", "PATCH", "--input", "-", body={"body": updated})
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+        print(report, file=out)
 
 
 if __name__ == "__main__":

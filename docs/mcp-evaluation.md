@@ -41,12 +41,14 @@ The workflow attaches `mcprush-tools.json` to the release. It contains only the 
 Before publishing that version in [MCPRush Studio](https://mcprush.com/studio#servers), check the **MCPRush** section of the GitHub release.
 
 - **Manual MCPRush update required** lists added, removed and changed tools. Download `mcprush-tools.json`, open **Manage → Tool surface → Paste tools/list output**, paste the file contents and select **Use this list**. Verify the names and count on the [public listing](https://mcprush.com/synit-io/forti-intelligence-mcp#tools).
-- **No manual MCPRush update required** means the tools match the previous stable release. You can skip the paste if Studio already has that catalog.
+- **Verify MCPRush Studio** means the tools match the previous stable GitHub release. Studio could still be behind. Skip the paste only if you can confirm Studio has the same definitions, including descriptions, schemas and annotations. If they differ or you cannot confirm a match, paste the release asset. Names and counts alone cannot confirm a match.
 - **Manual review required** means there was no previous stable catalog to compare. Check Studio against the asset and update it if needed.
 
 The [MCPRush publisher API](https://mcprush.com/for-publishers) is read-only. GitHub refetches preserve the manually declared list. This workflow uses the GitHub Actions token and makes no changes in Studio.
 
-If verification is still pending when the workflow times out, rerun it after CI passes. A retry reuses a matching asset and updates only the marked section of the release notes. A conflicting asset or moved tag stops the run. Check the release commit and asset before retrying. To test the release helper locally, run `python3 -B -m unittest discover -s scripts` with Python 3.11 or newer.
+Keep published tags on their original commits. The workflow checks the release and tag before comparison, immediately before upload and again before editing the notes. If the last check fails, it tries to remove only the asset ID returned by that upload. It leaves pre-existing assets alone and withholds the success summary. GitHub handles these requests separately. If a run fails or is interrupted, check the tag commit and attached file before using it.
+
+If verification times out, rerun the workflow after CI passes. A retry reuses a matching asset and updates only the marked section of the release notes. A conflicting asset stops the run. To test the release helper locally, run `python3 -B -m unittest discover -s scripts` with Python 3.11 or newer.
 
 ## Example: denied HTTPS flow
 
