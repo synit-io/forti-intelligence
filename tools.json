@@ -1,0 +1,1950 @@
+{
+  "instructions": "Use this server for read-only Fortinet troubleshooting. For each service-desk question, first restate the symptom in plain language and collect the minimum available context: source, destination, protocol, destination port when applicable, time and timezone for observed failures, direction, and known site/device. Resolve profile, ADOM, FortiGate, VDOM, interface, and package before interpreting policy; never silently choose an ambiguous scope. Prefer investigate_traffic when the source and destination are known along with the destination port or an explicit ICMP, ICMPv6, GRE or ESP protocol. Use resolve_ip_ownership and resolve_route when starting with partial flow details. For a past incident with exact ports, ordered scopes and an absolute window, use investigate_traffic in historical mode. Never project live NAT onto old logs. Add search_fortianalyzer_logs once analyzer scope and time are usable. For traffic to or from a firewall interface use investigate_traffic in local mode. For an accepted rule check get_policy_inspection and compare configured actions with scoped events. Use inventory_status with view=exceptions before maintenance. Select extra checks only as needed. Use get_device_health for scoped samples, get_vpn_status with tunnel for inner flows and compare_configuration_revisions for metadata and manual Diff guidance only. Use get_sdwan_status to separate configured preferences, SLA samples and observed egress. For nested group references use get_policy_usage with recursive=true. Verify the logged device name and check task_complete and page_readable before interpreting empty results. Separate inventory, live policy lookup, configured policy, and FortiAnalyzer log evidence. Explain Fortinet terms briefly while preserving technical identifiers. Report confidence as confirmed, likely, tentative, or inconclusive, include warnings and exact search/inventory scope, and finish with a next action or human Fortinet administrator escalation. Never claim that this server changed appliance state; no tool performs configuration changes. Write plain, complete sentences. Report the conclusion and confidence first, then the flow tuple and a numbered path. Omit ports for GRE, ESP, ICMP and ICMPv6. Provide icmp_type and icmp_code for ICMP when known. Compare configured policy and live policy lookup for the same protocol. For each hop, name profile, ADOM, device, VDOM, ingress and egress, policy/action, and the evidence type and freshness. Explain where traffic stops, which hops remain uncertain, and any observed address or port translation. Report return-path evidence or its absence, then the smallest useful next check. In investigate_traffic, read hops for every traced hop and destination; top-level policy and web_filter cover only the first hop. Read path.end before interpreting path.last_managed_device: the last traced FortiGate may be a stopping point. Identify filtering from the carrying policies at every supported hop. Keep ambiguous scopes and alternative destination addresses separate. Do not select one carrying rule from tentative egress or apply transit verdicts to local_in/local_out. Configured routing does not prove delivery, policy permission, NAT translations or return-path symmetry. Start IP ownership questions with resolve_ip_ownership. Reuse its scoped interface, zone and package candidates instead of full interface dumps. Inspect freshness and errors; retain overlaps separately. Connected ownership is not forwarding: use resolve_route for configured routing, and the live routing table when dynamic routing or SD-WAN health can change the result. For a missing BGP prefix, use get_routing_neighbors with the exact prefix and VRF. Compare peers before filtering by peer. For website questions, trace the client's path with follow=true, rate the URL once, and check filtering at every scoped hop with the carrying policy when known. Inventory refreshes in the background; call refresh_inventory only for requested current data or a known FortiManager change. Resume timed-out FortiAnalyzer searches with their task_id. Act on error hints before retrying.",
+  "name": "forti-intelligence",
+  "tools": [
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Where a web category is blocked or allowed"
+      },
+      "description": "Explain configured URL/category filtering and profile applicability, not live enforcement. Get category via rate_url; include url for static entries/local overrides. Use the carrying device, VDOM, package, table and policy_id. Check policy_candidates for repeated IDs and stored package status per VDOM. Inspect coverage for profiles, URL rules, category actions and policy usage. complete=false can mean pending reads, unresolved dependencies or ambiguity. Missing evidence cannot establish no filtering.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adom": {
+            "description": "Limit evaluation to one ADOM. All inventoried ADOMs of the profile are evaluated when omitted and no device is given.",
+            "type": "string"
+          },
+          "category": {
+            "description": "FortiGuard category id or name from rate_url, for example 52 or Information Technology; several as a comma-separated list. Optional when url is given, then category actions are reported as unknown.",
+            "type": "string"
+          },
+          "device": {
+            "description": "One inventoried FortiGate. Specify profile and adom for duplicate names. Only assigned packages are read.",
+            "type": "string"
+          },
+          "package": {
+            "description": "Exact assigned package path, including any folders. Requires policy_id and device.",
+            "type": "string"
+          },
+          "policy_id": {
+            "description": "Policy number on device. Supply package and table from lookup_firewall_policy to disambiguate repeated IDs. Supply a positive ID or omit it. For implicit deny (ID 0), check traffic logs with search_fortianalyzer_logs.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "profile": {
+            "description": "FortiManager profile. The ADOM or device must identify one manager when omitted. Without either selector the default applies.",
+            "type": "string"
+          },
+          "table": {
+            "description": "Policy table from the carrying rule. Requires policy_id and device.",
+            "enum": [
+              "",
+              "policy",
+              "policy6",
+              "security-policy",
+              "proxy-policy"
+            ],
+            "type": "string"
+          },
+          "url": {
+            "description": "The URL itself. Enables static URL filter entries and FortiGuard local rating overrides, which match the URL rather than its category. Pass it whenever the question is about a concrete site.",
+            "type": "string"
+          },
+          "vdom": {
+            "description": "Limit results to this VDOM of the device.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "check_web_filter",
+      "title": "Where a web category is blocked or allowed"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Check device revisions before manual comparison"
+      },
+      "description": "Verify two device revision IDs and available timestamps in one device and VDOM context. Metadata only. Check comparison, errors and next_action for FortiManager Revision Diff. Never exports configurations or establishes rule changes or installation.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adom": {
+            "description": "ADOM that manages the FortiGate; taken from the inventory when omitted",
+            "type": "string"
+          },
+          "device": {
+            "description": "Managed FortiGate name as shown in inventory_status",
+            "type": "string"
+          },
+          "from_revision": {
+            "description": "Positive FortiManager device revision ID for the baseline",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "package": {
+            "description": "Check this package's current assignment separately from revision metadata",
+            "type": "string"
+          },
+          "policy_id": {
+            "description": "Policy of interest for the manual Diff step. Metadata cannot establish a policy change. Supply a positive ID or omit it. For implicit deny (ID 0), check traffic logs with search_fortianalyzer_logs.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "profile": {
+            "description": "FortiManager profile. Omit only when the device scope identifies one manager.",
+            "type": "string"
+          },
+          "to_revision": {
+            "description": "Different positive device revision ID for comparison",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "vdom": {
+            "description": "One inventoried VDOM for the manual review. Revision IDs are device-wide.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device",
+          "from_revision",
+          "to_revision",
+          "vdom"
+        ],
+        "type": "object"
+      },
+      "name": "compare_configuration_revisions",
+      "title": "Check device revisions before manual comparison"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Count FortiAnalyzer matches before rows"
+      },
+      "description": "Run a Log View search plus its count read. Retain the absolute window, page state and warnings without log rows. focus selects all/deny/webfilter/ips. Submit limit is a match budget (default/max 500), so counts may understate matches; total_count may count scanned logs. If count fails, retain search total_count with count_error. Not an exhaustive log answer. Use map_analyzer_device for device.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adom": {
+            "description": "FortiAnalyzer ADOM. Required unless the profile allows exactly one ADOM.",
+            "type": "string"
+          },
+          "device": {
+            "description": "Logged device name (devname). Use map_analyzer_device to translate a FortiManager FortiGate name.",
+            "type": "string"
+          },
+          "end": {
+            "description": "Range end as RFC3339 with an explicit offset; now when omitted",
+            "type": "string"
+          },
+          "filter": {
+            "description": "Extra Log View filter, ANDed with the focus filter",
+            "type": "string"
+          },
+          "focus": {
+            "description": "all (default), deny (traffic action deny), webfilter, or ips",
+            "type": "string"
+          },
+          "limit": {
+            "description": "Match budget of the count search, default 500, at most 500. The rows are not returned.",
+            "type": "integer"
+          },
+          "profile": {
+            "description": "FortiAnalyzer profile. The default profile is used when omitted.",
+            "type": "string"
+          },
+          "start": {
+            "description": "Range start as RFC3339 with an explicit offset; one hour ago when omitted",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "count_fortianalyzer_logs",
+      "title": "Count FortiAnalyzer matches before rows"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Get FortiAnalyzer status"
+      },
+      "description": "Read configured FortiAnalyzer system status via JSON-RPC.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "description": "FortiAnalyzer profile name from the server configuration. The default profile is used when omitted.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "fortianalyzer_status",
+      "title": "Get FortiAnalyzer status"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "FortiGate health and session capacity"
+      },
+      "description": "Read selected current CPU, memory, uptime, conserve mode, session and HA evidence. For an HA member supply its serial. Check scope, partial and read_at. Missing limits leave utilization unknown. One sample cannot establish sustained overload or session loss.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adom": {
+            "description": "FortiManager ADOM managing the device",
+            "type": "string"
+          },
+          "checks": {
+            "description": "Select cpu, memory, uptime, conserve_mode, sessions or ha. Omit for all.",
+            "items": {
+              "enum": [
+                "cpu",
+                "memory",
+                "uptime",
+                "conserve_mode",
+                "sessions",
+                "ha"
+              ],
+              "type": "string"
+            },
+            "maxItems": 6,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "device": {
+            "description": "One managed FortiGate",
+            "type": "string"
+          },
+          "member": {
+            "description": "Exact HA serial. Read only the unique matching peer, without borrowing device counters.",
+            "type": "string"
+          },
+          "profile": {
+            "description": "FortiManager profile. Omit only when the device scope identifies one manager.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "name": "get_device_health",
+      "title": "FortiGate health and session capacity"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Filtered live firewall sessions"
+      },
+      "description": "Read an uncached live session sample. Request supported source, destination, port, protocol and policy filters from FortiOS and check all requested fields locally. Count defaults to 50, max 200. Check read_at, inspected, indeterminate_rows, unreadable_rows, limit_reached and appliance_filter_status before relying on a sample. Returns tuples, policy and translation. Duration, expiry, total bytes and directional bytes are independent fields.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adom": {
+            "description": "ADOM that manages the FortiGate; taken from the inventory when omitted",
+            "type": "string"
+          },
+          "count": {
+            "description": "How many sessions to ask the FortiGate for before local filtering. Default 50, at most 200. The session table is not cached.",
+            "type": "integer"
+          },
+          "destination_ip": {
+            "description": "Keep sessions whose destination address is this IP",
+            "type": "string"
+          },
+          "destination_port": {
+            "description": "Keep sessions whose destination port is this value",
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "device": {
+            "description": "Managed FortiGate name as shown in inventory_status",
+            "type": "string"
+          },
+          "policy_id": {
+            "description": "Keep sessions matched by this firewall policy id Supply a positive ID or omit it. For implicit deny (ID 0), check traffic logs with search_fortianalyzer_logs.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "profile": {
+            "description": "FortiManager profile. Omit only when the device scope identifies one manager.",
+            "type": "string"
+          },
+          "protocol": {
+            "description": "tcp, udp, sctp, icmp, icmpv6, gre, esp or an IP protocol number",
+            "type": "string"
+          },
+          "source_ip": {
+            "description": "Keep sessions whose source address is this IP",
+            "type": "string"
+          },
+          "source_port": {
+            "description": "Keep sessions whose source port is this value",
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "vdom": {
+            "description": "VDOM; root when omitted",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "name": "get_firewall_sessions",
+      "title": "Filtered live firewall sessions"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Get FortiAnalyzer data"
+      },
+      "description": "GET analyzer data under /sys, /dvmdb, /task, /logview, /fortiview, /report, /event, /eventmgmt or /incidents only. Existing logsearch/\u003ctask_id\u003e reads return progress/records. Status, device lists, logfields and logstats cache 5m. Prefer map_analyzer_device for logged identity and get_log_receipt for last-received times.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "additionalProperties": true,
+            "description": "Optional request parameters such as limit, offset, devtype, logtype, filter, time-range",
+            "type": "object"
+          },
+          "profile": {
+            "description": "FortiAnalyzer profile name from the server configuration. The default profile is used when omitted.",
+            "type": "string"
+          },
+          "resource": {
+            "description": "FortiAnalyzer JSON-RPC path under /sys, /dvmdb, /task, /logview, /fortiview, /report, /event, /eventmgmt or /incidents, for example /dvmdb/adom/\u003cadom\u003e/device, /logview/adom/\u003cadom\u003e/logfields, /logview/adom/\u003cadom\u003e/logsearch/\u003ctask_id\u003e. Profiles with an ADOM allowlist accept /sys/status and paths scoped to an allowed ADOM.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "resource"
+        ],
+        "type": "object"
+      },
+      "name": "get_fortianalyzer_data",
+      "title": "Get FortiAnalyzer data"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Get FortiGate interfaces"
+      },
+      "description": "Read one device's interfaces from cached FortiManager inventory, optionally one VDOM: addresses/networks, IPv6, alias/type, status/role, parent and zone. Check data_as_of; fresh=true verifies ADOM membership and reads the manager database now. Omitted adom is inferred from inventory. With include_live and vdom also compare scoped link counters (30s cache).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adom": {
+            "description": "ADOM that manages the FortiGate; taken from the inventory when omitted",
+            "type": "string"
+          },
+          "device": {
+            "description": "Managed FortiGate name as shown in inventory_status",
+            "type": "string"
+          },
+          "fresh": {
+            "description": "Read FortiManager now instead of the inventory snapshot (for example right after an interface change)",
+            "type": "boolean"
+          },
+          "include_live": {
+            "description": "Also read link state and error/drop counters. Requires vdom. Check live.partial, read_at and reset warnings.",
+            "type": "boolean"
+          },
+          "include_raw": {
+            "description": "Include the raw appliance records (large). Parsed fields already carry the evidence; leave false unless a field is missing.",
+            "type": "boolean"
+          },
+          "profile": {
+            "description": "FortiManager profile name from the server configuration. The default profile is used when omitted.",
+            "type": "string"
+          },
+          "vdom": {
+            "description": "Return only interfaces of this VDOM",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "name": "get_fortigate_interfaces",
+      "title": "Get FortiGate interfaces"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Get FortiGate settings"
+      },
+      "description": "GET a live FortiGate monitor/CMDB resource through FortiManager; requires device and an allowed resource (aliases in field schema). Infer omitted ADOM from inventory. Stable monitors cache 30s; sessions do not. Silent appliances time out before the request deadline. Prefer resolve_route for configured routes and focused session/VPN/HA/routing-neighbor tools for operational evidence.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adom": {
+            "description": "ADOM that manages the FortiGate; taken from the inventory when omitted",
+            "type": "string"
+          },
+          "device": {
+            "description": "Managed FortiGate name; the read is proxied live to this device",
+            "type": "string"
+          },
+          "profile": {
+            "description": "FortiManager profile name from the server configuration. The default profile is used when omitted.",
+            "type": "string"
+          },
+          "resource": {
+            "description": "FortiOS REST path starting with /api/v2/monitor/ or /api/v2/cmdb/, query string allowed, for example /api/v2/monitor/router/ipv4?vdom=root or /api/v2/cmdb/system/interface. Aliases: routing-table, routing-table6, sdwan-health, sessions, interfaces, ha-peer, ha-checksums, ipsec, ssl-vpn, bgp-neighbors, ospf-neighbors, sdwan-sla, license.",
+            "type": "string"
+          },
+          "vdom": {
+            "description": "VDOM for the FortiOS request; root when omitted",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device",
+          "resource"
+        ],
+        "type": "object"
+      },
+      "name": "get_fortigate_settings",
+      "title": "Get FortiGate settings"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Get FortiManager status"
+      },
+      "description": "GET FortiManager status, tasks, devices/ADOMs/groups, packages/objects, install status or security-console state. Only /sys, /dvmdb, /pm, /task and /securityconsole paths are allowed; no writes.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "additionalProperties": true,
+            "description": "Optional extra JSON-RPC parameters for the get request such as fields, filter, loadsub, option, range",
+            "type": "object"
+          },
+          "profile": {
+            "description": "FortiManager profile name from the server configuration. The default profile is used when omitted.",
+            "type": "string"
+          },
+          "resource": {
+            "description": "FortiManager JSON-RPC path under /sys, /dvmdb, /pm, /task or /securityconsole, for example /sys/status, /dvmdb/adom/\u003cadom\u003e/device, /task/task/\u003cid\u003e, /pm/config/adom/\u003cadom\u003e/_package/status/\u003cdevice\u003e/\u003cvdom\u003e. Profiles with an ADOM allowlist accept /sys/status and paths scoped to an allowed ADOM.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "resource"
+        ],
+        "type": "object"
+      },
+      "name": "get_fortimanager_status",
+      "title": "Get FortiManager status"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "HA role, peers and checksums"
+      },
+      "description": "Read device-wide HA peers, checksums and configuration, cached 30s. Check partial, errors and read_at. checksum_sync requires at least two distinct peers with matching checksums for every reported scope. Check checksum_status and checksum_reason for mismatch or unknown coverage. Role, mode and priority are separate.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adom": {
+            "description": "ADOM that manages the FortiGate; taken from the inventory when omitted",
+            "type": "string"
+          },
+          "device": {
+            "description": "Managed FortiGate name as shown in inventory_status",
+            "type": "string"
+          },
+          "profile": {
+            "description": "FortiManager profile. Omit only when the device scope identifies one manager.",
+            "type": "string"
+          },
+          "vdom": {
+            "description": "Accepted for compatibility. HA evidence covers the whole device.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "name": "get_ha_status",
+      "title": "HA role, peers and checksums"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "When a device last sent logs"
+      },
+      "description": "Read analyzer /logview/adom/\u003cadom\u003e/logstats (5m cache); optionally match device by name/serial/devname. Missing or old receipt may explain empty searches as logging gaps. Completed empty pages at offset 0 can attach up to 10 receipt rows (8 KiB) with read_at and truncation metadata.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adom": {
+            "description": "FortiAnalyzer ADOM. Omit for the single configured ADOM or root on unrestricted profiles. Required with multiple ADOMs.",
+            "type": "string"
+          },
+          "device": {
+            "description": "Keep the logstats row whose name, serial or devname matches. All rows when omitted.",
+            "type": "string"
+          },
+          "profile": {
+            "description": "FortiAnalyzer profile. The default profile is used when omitted.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "get_log_receipt",
+      "title": "When a device last sent logs"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Central SNAT, IP pool and VIP for a flow"
+      },
+      "description": "Find configured central SNAT, pool and VIP candidates by address, reference and destination port. Use one address family. IPv6 checks VIP6 and pool6 only, leaving central SNAT incomplete. Check coverage and errors (up to 1000 objects per table). Confirm with get_firewall_sessions or traffic logs.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adom": {
+            "description": "ADOM that manages the FortiGate; taken from the inventory when omitted",
+            "type": "string"
+          },
+          "destination_ip": {
+            "description": "Destination address, matched against central SNAT destinations and VIP external addresses",
+            "type": "string"
+          },
+          "device": {
+            "description": "Managed FortiGate name as shown in inventory_status",
+            "type": "string"
+          },
+          "port": {
+            "description": "Destination port, 0 to omit or 1 to 65535 for central SNAT and VIP external ports",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "profile": {
+            "description": "FortiManager profile name. The default profile is used when omitted.",
+            "type": "string"
+          },
+          "source_ip": {
+            "description": "Source address of the flow, matched against central SNAT and IP pools when those objects carry an address",
+            "type": "string"
+          },
+          "vdom": {
+            "description": "VDOM; root when omitted",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "name": "get_nat_for_flow",
+      "title": "Central SNAT, IP pool and VIP for a flow"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Package oid, install state and device revision"
+      },
+      "description": "Return inventory package oid, stored install status, device conf_status and best-effort revision for one FortiGate. Up to 100 revision IDs and available times only. Failed reads appear in errors. No exec-based install history.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adom": {
+            "description": "ADOM that manages the FortiGate; taken from the inventory when omitted",
+            "type": "string"
+          },
+          "device": {
+            "description": "Managed FortiGate name as shown in inventory_status",
+            "type": "string"
+          },
+          "package": {
+            "description": "Policy package name. The device's assigned packages are used when omitted.",
+            "type": "string"
+          },
+          "profile": {
+            "description": "FortiManager profile name. The default profile is used when omitted.",
+            "type": "string"
+          },
+          "vdom": {
+            "description": "Limit package assignments and install status to one VDOM. Omit for all assignments and up to 48 inventoried VDOMs.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "name": "get_package_history",
+      "title": "Package oid, install state and device revision"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Package install state of one FortiGate"
+      },
+      "description": "Read manager-stored package install state (installed/modified/unknown), not running FortiGate checksum. Empty vdom covers inventoried VDOMs, max 48. Shares check_web_filter cache.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adom": {
+            "description": "ADOM that manages the FortiGate; taken from the inventory when omitted",
+            "type": "string"
+          },
+          "device": {
+            "description": "Managed FortiGate name as shown in inventory_status",
+            "type": "string"
+          },
+          "profile": {
+            "description": "FortiManager profile name. The default profile is used when omitted.",
+            "type": "string"
+          },
+          "vdom": {
+            "description": "One VDOM. Omit for up to 48 inventoried VDOMs, or root if no VDOMs are known.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "name": "get_package_install_status",
+      "title": "Package install state of one FortiGate"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Inspect protection profiles and related events"
+      },
+      "description": "Read one assigned rule by device, vdom, package, table and policy_id. Resolve individual or grouped application control, IPS, DNS and antivirus actions. Supply incident only to join scoped traffic with one inspection log type. Check partial, errors and observed.link. A configured block action alone cannot explain a connection failure.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adom": {
+            "description": "ADOM that manages the FortiGate; taken from the inventory when omitted",
+            "type": "string"
+          },
+          "device": {
+            "description": "Managed FortiGate name as shown in inventory_status",
+            "type": "string"
+          },
+          "incident": {
+            "additionalProperties": false,
+            "description": "Optional exact TCP or UDP tuple and absolute incident window. Runs traffic and one inspection log search only when selected.",
+            "properties": {
+              "destination_ip": {
+                "description": "Destination address seen by this firewall",
+                "type": "string"
+              },
+              "destination_port": {
+                "description": "Destination port seen by this firewall",
+                "maximum": 65535,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "inspection_type": {
+                "description": "One inspection log type, for example attack for IPS",
+                "enum": [
+                  "webfilter",
+                  "attack",
+                  "app-ctrl",
+                  "dns",
+                  "virus",
+                  "ssl"
+                ],
+                "type": "string"
+              },
+              "log_adom": {
+                "description": "Explicit FortiAnalyzer ADOM",
+                "type": "string"
+              },
+              "log_end": {
+                "description": "Window end as RFC3339 with offset",
+                "type": "string"
+              },
+              "log_profile": {
+                "description": "Explicit FortiAnalyzer profile",
+                "type": "string"
+              },
+              "log_start": {
+                "description": "Window start as RFC3339 with offset",
+                "type": "string"
+              },
+              "protocol": {
+                "description": "tcp or udp",
+                "type": "string"
+              },
+              "source_ip": {
+                "description": "Source address seen by this firewall",
+                "type": "string"
+              },
+              "source_port": {
+                "description": "Source port seen by this firewall",
+                "maximum": 65535,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "source_ip",
+              "destination_ip",
+              "source_port",
+              "destination_port",
+              "protocol",
+              "log_profile",
+              "log_adom",
+              "log_start",
+              "log_end",
+              "inspection_type"
+            ],
+            "type": "object"
+          },
+          "package": {
+            "description": "Exact assigned package name or nested path",
+            "type": "string"
+          },
+          "policy_id": {
+            "description": "One positive rule ID in this package and table.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "profile": {
+            "description": "FortiManager profile. Omit only when the device scope identifies one manager.",
+            "type": "string"
+          },
+          "table": {
+            "description": "Source policy table. Use policy for consolidated IPv4 and IPv6 policies.",
+            "enum": [
+              "policy",
+              "policy6",
+              "security-policy",
+              "proxy-policy"
+            ],
+            "type": "string"
+          },
+          "vdom": {
+            "description": "One inventoried VDOM for the rule and any incident search",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device",
+          "package",
+          "table",
+          "policy_id",
+          "vdom"
+        ],
+        "type": "object"
+      },
+      "name": "get_policy_inspection",
+      "title": "Inspect protection profiles and related events"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Policy hit counts and where an object is used"
+      },
+      "description": "Read uncached policy hits, packets, bytes and last-used separately. Check partial, errors and read_at. With name, scan direct ADOM firewall/IPv6/security/proxy fields. object_type selects reference fields and address family. Omit it for all supported fields. Use recursive=true with name and object_type for bounded dependency paths, exclusions, targets and direct/indirect coverage. Zero hits or no references cannot prove safe deletion.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adom": {
+            "description": "ADOM that manages the FortiGate; taken from the inventory when omitted",
+            "type": "string"
+          },
+          "device": {
+            "description": "Managed FortiGate name as shown in inventory_status",
+            "type": "string"
+          },
+          "limit": {
+            "description": "Recursive results per list. Nonpositive or omitted uses 50, capped at 200.",
+            "type": "integer"
+          },
+          "max_depth": {
+            "description": "Recursive group depth, 1 to 12, default 6",
+            "maximum": 12,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "name": {
+            "description": "Object name to find in the ADOM policy tables",
+            "type": "string"
+          },
+          "object_type": {
+            "description": "With name, select firewall/address, firewall/addrgrp, firewall/address6, firewall/addrgrp6, firewall/service/custom, firewall/service/group, firewall/ssl-ssh-profile, firewall/profile-group, webfilter/profile, application/list, ips/sensor, dnsfilter/profile, antivirus/profile, firewall/vip, firewall/vip6, firewall/ippool or firewall/ippool6. Omit for all supported fields.",
+            "type": "string"
+          },
+          "policy_id": {
+            "description": "Limit hit counts to this policy id Supply a positive ID or omit it. For implicit deny (ID 0), check traffic logs with search_fortianalyzer_logs.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "profile": {
+            "description": "FortiManager profile. Omit only when the device scope identifies one manager.",
+            "type": "string"
+          },
+          "recursive": {
+            "description": "Follow typed group dependencies across ADOM policies. Requires name and object_type.",
+            "type": "boolean"
+          },
+          "vdom": {
+            "description": "VDOM for live hit counts, root when omitted. Object references cover the entire ADOM.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "name": "get_policy_usage",
+      "title": "Policy hit counts and where an object is used"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Routing neighbors and learned prefixes"
+      },
+      "description": "Read BGP/OSPF neighbors and SD-WAN SLA. Filters skip SLA. Supply an exact prefix to compare BGP paths, peer state and installed routes by VRF. Peer filters learned-from, never gateway. Established does not prove selection or advertisement. Check source_status, partial and read_at (30s cache). For a host use resolve_route.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adom": {
+            "description": "ADOM that manages the FortiGate; taken from the inventory when omitted",
+            "type": "string"
+          },
+          "device": {
+            "description": "Managed FortiGate name as shown in inventory_status",
+            "type": "string"
+          },
+          "family": {
+            "description": "ipv4 or ipv6. Inferred from prefix or peer, otherwise ipv4. IPv6 uses BGP monitors only for neighbors.",
+            "enum": [
+              "ipv4",
+              "ipv6"
+            ],
+            "type": "string"
+          },
+          "peer": {
+            "description": "Exact neighbor IP and BGP learned-from address. Omit to compare peers. Never matches a next hop or router ID.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "prefix": {
+            "description": "Exact network CIDR, e.g. 10.30.0.0/24. Adds discovered BGP paths and active routes for that prefix.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "profile": {
+            "description": "FortiManager profile. Omit only when the device scope identifies one manager.",
+            "type": "string"
+          },
+          "vdom": {
+            "description": "VDOM; root when omitted",
+            "type": "string"
+          },
+          "vrf": {
+            "description": "One reported routing instance, including zero. Older releases may support fewer VRFs.",
+            "maximum": 511,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "name": "get_routing_neighbors",
+      "title": "Routing neighbors and learned prefixes"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Check SD-WAN members, probes and forwarding"
+      },
+      "description": "Compare configured SD-WAN rules and candidates with link counters, health checks and SLA samples. Filter by member, rule_id or a complete TCP/UDP tuple. Only a unique exact session can show observed egress. Check partial, errors and read_at. Probe health alone cannot establish forwarding.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adom": {
+            "description": "ADOM that manages the FortiGate; taken from the inventory when omitted",
+            "type": "string"
+          },
+          "destination_ip": {
+            "description": "Destination IP of the exact flow",
+            "type": "string"
+          },
+          "destination_port": {
+            "description": "Original destination port of the flow",
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "device": {
+            "description": "Managed FortiGate name as shown in inventory_status",
+            "type": "string"
+          },
+          "member": {
+            "description": "One configured interface name, for example wan1. Omit for all members.",
+            "type": "string"
+          },
+          "profile": {
+            "description": "FortiManager profile. Omit only when the device scope identifies one manager.",
+            "type": "string"
+          },
+          "protocol": {
+            "description": "tcp or udp for a flow",
+            "type": "string"
+          },
+          "rule_id": {
+            "description": "Positive configured SD-WAN service rule ID. Omit for all rules.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "source_ip": {
+            "description": "For flow mode supply both IP addresses, both ports and protocol instead of member or rule_id",
+            "type": "string"
+          },
+          "source_port": {
+            "description": "Original source port of the flow",
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "vdom": {
+            "description": "VDOM; root when omitted",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "name": "get_sdwan_status",
+      "title": "Check SD-WAN members, probes and forwarding"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "SSL/SSH inspection profile"
+      },
+      "description": "Read an ADOM ssl-ssh profile: inspection mode, HTTPS/SSH settings, untrusted-certificate action, separate anomaly logging and raw object. Determines certificate versus deep inspection per protocol; distinct from policy inspection-mode.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adom": {
+            "description": "ADOM that stores the profile; taken from the inventory when device is set",
+            "type": "string"
+          },
+          "device": {
+            "description": "FortiGate name, used only to find the ADOM when adom is omitted",
+            "type": "string"
+          },
+          "name": {
+            "description": "ssl-ssh-profile name, as shown on the firewall policy",
+            "type": "string"
+          },
+          "profile": {
+            "description": "FortiManager profile. The default profile is used when omitted.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "name": "get_ssl_ssh_profile",
+      "title": "SSL/SSH inspection profile"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "IPsec and SSL-VPN status"
+      },
+      "description": "Read one FortiGate's IPsec tunnel status/gateway/bytes and SSL-VPN user/host, duration and separate last_login when available. Monitors cached 30s. With tunnel, omit users and compare phase-2 selectors, reported associations and counters. Add an exact inner TCP/UDP tuple to check routes and policy. Check partial, errors and read_at.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adom": {
+            "description": "ADOM that manages the FortiGate; taken from the inventory when omitted",
+            "type": "string"
+          },
+          "destination_ip": {
+            "description": "Original inner destination address",
+            "type": "string"
+          },
+          "destination_port": {
+            "description": "Original TCP or UDP destination port",
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "device": {
+            "description": "Managed FortiGate name as shown in inventory_status",
+            "type": "string"
+          },
+          "direction": {
+            "description": "Inner flow direction relative to the tunnel, outbound (default) or inbound",
+            "enum": [
+              "",
+              "inbound",
+              "outbound"
+            ],
+            "type": "string"
+          },
+          "profile": {
+            "description": "FortiManager profile. Omit only when the device scope identifies one manager.",
+            "type": "string"
+          },
+          "protocol": {
+            "description": "tcp or udp for an inner flow",
+            "type": "string"
+          },
+          "source_ip": {
+            "description": "Original inner source address. With tunnel supply both addresses, both ports and protocol.",
+            "type": "string"
+          },
+          "source_port": {
+            "description": "Original TCP or UDP source port",
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "tunnel": {
+            "description": "Exact IPsec tunnel name. Reads only IPsec and phase-2 selectors, omitting SSL-VPN users.",
+            "type": "string"
+          },
+          "vdom": {
+            "description": "VDOM; root when omitted",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "name": "get_vpn_status",
+      "title": "IPsec and SSL-VPN status"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "FortiGate inventory status"
+      },
+      "description": "Read scoped background inventory. Filter by profile, adom or exact device. Check totals, assignments_paged and next. Pass next unchanged to inventory_status until absent, even on a page without devices. On restart_required discard earlier pages. ADOM-level read failures mark profiles stale; offline devices in unavailable_devices do not. Check data_error, data_as_of and individual routing table times. Retention requires a matching serial. Interfaces, routes and raw records are opt-in. Use view=exceptions for offline, retained and sync issues plus safe profile details. Only explicitly selected checks read additional package, HA, logging, support, certificate or monitor evidence.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adom": {
+            "description": "Limit to one ADOM name",
+            "type": "string"
+          },
+          "certificate_vdom": {
+            "description": "One inventoried VDOM for public certificate metadata. Default root.",
+            "type": "string"
+          },
+          "checks": {
+            "description": "Exceptions only. Explicit additional reads for packages, ha, logging, support, certificates or monitor. Requires one manager profile and adom. At most five devices per page.",
+            "items": {
+              "enum": [
+                "packages",
+                "ha",
+                "logging",
+                "support",
+                "certificates",
+                "monitor"
+              ],
+              "type": "string"
+            },
+            "maxItems": 6,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "device": {
+            "description": "Exact device name. Use profile and adom to distinguish duplicates.",
+            "type": "string"
+          },
+          "expiry_days": {
+            "description": "Flag support or public certificate expiry within 1..365 days. Default 30.",
+            "maximum": 365,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "include_interfaces": {
+            "description": "Include every device's interface list (large). Prefer resolve_ip_ownership or get_fortigate_interfaces for one device.",
+            "type": "boolean"
+          },
+          "include_raw": {
+            "description": "Include the raw appliance records (large). Parsed fields already carry the evidence; leave false unless a field is missing.",
+            "type": "boolean"
+          },
+          "include_routes": {
+            "description": "Include every device's configured static routes (large). Prefer resolve_route for one destination.",
+            "type": "boolean"
+          },
+          "limit": {
+            "description": "Maximum rows per collection. Default 50, maximum 100. Pages can shrink to fit the result limit.",
+            "type": "integer"
+          },
+          "log_adom": {
+            "description": "Explicit FortiAnalyzer ADOM for the logging check",
+            "type": "string"
+          },
+          "log_profile": {
+            "description": "Explicit FortiAnalyzer profile for the logging check",
+            "type": "string"
+          },
+          "offset": {
+            "description": "Use the offset from next with its snapshot_at and original filters.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "profile": {
+            "description": "One FortiManager profile. The exceptions view also lists FortiAnalyzer profile metadata.",
+            "type": "string"
+          },
+          "receipt_minutes": {
+            "description": "Flag a last receipt older than this many minutes, 1..10080. Default 60.",
+            "maximum": 10080,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "snapshot_at": {
+            "description": "Exact generation timestamp returned in next. Required for a nonzero offset.",
+            "type": "string"
+          },
+          "view": {
+            "description": "inventory (default) or exceptions. Exceptions use the snapshot and safe profile details. No extra reads unless checks are selected.",
+            "enum": [
+              "",
+              "inventory",
+              "exceptions"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "inventory_status",
+      "title": "FortiGate inventory status"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Investigate a traffic flow"
+      },
+      "description": "Investigate ownership, configured paths, policy and optional URL filtering across hops/destinations. Requires source_ip/destination_ip. A destination_port or explicit ICMP, ICMPv6, GRE or ESP enables policy lookup. For ICMP, provide icmp_type and icmp_code when known. Scope profile/adom/device/vdom. Read hops for every supported hop and path.end for the stopping reason. Compact removes duplicates/raw live payloads but retains fallback policy when no hops exist. include_logs searches the known tuple and source-side analyzer identity with a unique serial match and logged name; inspect scope warnings and next_action. Keep ambiguous scopes and DNS alternatives separate. Routing alone proves neither delivery nor policy permission. For one destination IP use trace_nat for current sessions, include_return_path for inferred return-path routing and reverse policy, and per_hop_logs for verified device searches. Check hop notes and errors. Only a unique exact session without unresolved competitors can supply translation. Compare reported_fields with assumed_unchanged. For traffic to or from a firewall choose mode=local, one device and vdom, concrete addresses, protocol and applicable ports. Check interface permissions, local-in candidates, possible VIP overlap and optional scoped local logs. For past incidents choose mode=historical to correlate scoped logs only. Supply historical_hops in order. Check first_missing_link and competing traffic events.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adom": {
+            "description": "Limit candidates to one ADOM",
+            "type": "string"
+          },
+          "destination_ip": {
+            "description": "Destination IP address. Current mode also accepts a hostname.",
+            "type": "string"
+          },
+          "destination_port": {
+            "description": "Destination port. Omit for ICMP, ICMPv6, GRE and ESP. Otherwise supply it for policy lookup.",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "detail": {
+            "description": "full (default) retains all existing fields; compact omits duplicate evidence and raw live lookup payloads, preserving scope and uncertainty",
+            "enum": [
+              "",
+              "full",
+              "compact"
+            ],
+            "type": "string"
+          },
+          "device": {
+            "description": "Limit candidates to one managed FortiGate",
+            "type": "string"
+          },
+          "historical_hops": {
+            "description": "Historical only. Up to eight ordered hops, each with profile, adom, device and vdom. For one hop supply those four top-level fields instead.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "adom": {
+                  "description": "FortiManager ADOM for this historical hop",
+                  "type": "string"
+                },
+                "device": {
+                  "description": "Managed FortiGate name as shown in inventory_status",
+                  "type": "string"
+                },
+                "profile": {
+                  "description": "FortiManager profile for this historical hop",
+                  "type": "string"
+                },
+                "vdom": {
+                  "description": "Inventoried VDOM of this historical hop",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "profile",
+                "adom",
+                "device",
+                "vdom"
+              ],
+              "type": "object"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "type": [
+              "null",
+              "array"
+            ]
+          },
+          "icmp_code": {
+            "description": "ICMP or ICMPv6 message code, 0-255, when known",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "icmp_type": {
+            "description": "ICMP or ICMPv6 message type, 0-255, when known",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "include_logs": {
+            "description": "Also submit a FortiAnalyzer traffic log search for this flow",
+            "type": "boolean"
+          },
+          "include_return_path": {
+            "description": "Trace inferred reply routing and independent reverse policy from the last managed egress. Requires a destination IP.",
+            "type": "boolean"
+          },
+          "inspection_type": {
+            "description": "Historical inspection log type, webfilter (default), attack (IPS), app-ctrl, dns, virus or ssl",
+            "enum": [
+              "",
+              "webfilter",
+              "attack",
+              "app-ctrl",
+              "dns",
+              "virus",
+              "ssl"
+            ],
+            "type": "string"
+          },
+          "log_adom": {
+            "description": "FortiAnalyzer ADOM. Required in historical mode and for local logs. Omit for the single configured ADOM or root on unrestricted profiles. Required with multiple ADOMs.",
+            "type": "string"
+          },
+          "log_end": {
+            "description": "Log search end as RFC3339 with an explicit offset. Required in historical mode and for local logs. Current mode defaults to now.",
+            "type": "string"
+          },
+          "log_profile": {
+            "description": "Required in historical mode and for local logs. Current log searches default to the configured analyzer.",
+            "type": "string"
+          },
+          "log_start": {
+            "description": "Log search start as RFC3339 with an explicit offset. Required in historical mode and for local logs. Current mode defaults to one hour ago.",
+            "type": "string"
+          },
+          "mode": {
+            "description": "current (default), local for one firewall interface endpoint, or historical. Local requires device, vdom, two IPs and protocol. Historical requires an exact TCP/UDP tuple, log_profile, log_adom and absolute log_start and log_end.",
+            "enum": [
+              "",
+              "current",
+              "historical",
+              "local"
+            ],
+            "type": "string"
+          },
+          "per_hop_logs": {
+            "description": "Replace source-side logging with one search per verified hop. Requires a destination IP. Unverified mappings are skipped.",
+            "type": "boolean"
+          },
+          "profile": {
+            "description": "FortiManager profile name. In current mode all inventoried profiles are searched when omitted.",
+            "type": "string"
+          },
+          "protocol": {
+            "description": "tcp, udp, sctp, icmp, icmpv6, gre, esp, any, or an IP protocol number. Omitted or any evaluates TCP and UDP separately in policy lookup.",
+            "type": "string"
+          },
+          "source_interface": {
+            "description": "Ingress interface or zone in current mode. Use an exact interface name for local ingress.",
+            "type": "string"
+          },
+          "source_ip": {
+            "description": "Source IPv4 or IPv6 address of the flow",
+            "type": "string"
+          },
+          "source_port": {
+            "description": "Source port for configured routing and service matching, and the live policy lookup. Omit only when unknown; source-port constraints then remain tentative.",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "trace_nat": {
+            "description": "Check exact live TCP or UDP sessions at each hop and propagate reported translations. Supply both ports and a destination IP.",
+            "type": "boolean"
+          },
+          "url": {
+            "description": "When set, rate this URL and check web filter profiles for it",
+            "type": "string"
+          },
+          "vdom": {
+            "description": "Limit ownership, routing, policy and web-filter scope to this VDOM",
+            "type": "string"
+          },
+          "vrf": {
+            "description": "Select a configured routing instance, including zero, across the trace",
+            "minimum": 0,
+            "type": [
+              "null",
+              "integer"
+            ]
+          }
+        },
+        "required": [
+          "source_ip",
+          "destination_ip"
+        ],
+        "type": "object"
+      },
+      "name": "investigate_traffic",
+      "title": "Investigate a traffic flow"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "List firewall policies"
+      },
+      "description": "List ADOM IPv4/IPv6 policies in package order; filter package, device packages or policy_id. Device can infer ADOM. Preserves package/policy provenance, match conditions, UUID, NAT, pools, logging, inspection references and install-on scope. limit/offset page across selected policies (default 100); inspect total/truncated. Shares lookup_firewall_policy cache.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adom": {
+            "description": "ADOM containing the policy package; taken from the inventory when device is given",
+            "type": "string"
+          },
+          "device": {
+            "description": "Limit to packages assigned to this managed FortiGate",
+            "type": "string"
+          },
+          "include_raw": {
+            "description": "Include the raw appliance records (large). Parsed fields already carry the evidence; leave false unless a field is missing.",
+            "type": "boolean"
+          },
+          "ip_version": {
+            "description": "ipv4 (default) or ipv6; FortiOS 6.4+ keeps both in one policy table and each policy is listed for the families it has addresses for",
+            "type": "string"
+          },
+          "limit": {
+            "description": "Maximum policies to return across packages, default 100, at most 1000",
+            "type": "integer"
+          },
+          "offset": {
+            "description": "Number of matching policies to skip, for paging",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "package": {
+            "description": "Policy package name or nested path such as folder/package; all packages of the ADOM (or of the device) when omitted",
+            "type": "string"
+          },
+          "policy_id": {
+            "description": "Return only this policy ID (for example one reported by lookup_firewall_policy) Supply a positive ID or omit it. For implicit deny (ID 0), check traffic logs with search_fortianalyzer_logs.",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "profile": {
+            "description": "FortiManager profile name from the server configuration. The default profile is used when omitted.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "list_firewall_policies",
+      "title": "List firewall policies"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "List policy objects"
+      },
+      "description": "Read an ADOM firewall object table or named object, e.g. addresses, groups, VIPs or services. Use list_firewall_policies for policy entries. object_type follows /obj/ and must start firewall/. Appliance-paged limit/offset (default 100); dynamic_mapping is opt-in.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adom": {
+            "description": "ADOM containing the objects; taken from the inventory when device is given",
+            "type": "string"
+          },
+          "device": {
+            "description": "A managed FortiGate name, used only to find the ADOM when adom is omitted",
+            "type": "string"
+          },
+          "include_dynamic_mapping": {
+            "description": "Include per-device mappings (dynamic_mapping), which can be large",
+            "type": "boolean"
+          },
+          "limit": {
+            "description": "Maximum objects per page, default 100, at most 1000; FortiManager returns only this page",
+            "type": "integer"
+          },
+          "name": {
+            "description": "Read one object by exact name instead of the whole table",
+            "type": "string"
+          },
+          "object_type": {
+            "description": "Object path after /obj/, must start with firewall/: firewall/address, firewall/addrgrp, firewall/vip, firewall/service/custom, firewall/service/group, firewall/ippool",
+            "type": "string"
+          },
+          "offset": {
+            "description": "Number of objects to skip, for paging",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "profile": {
+            "description": "FortiManager profile name from the server configuration. The default profile is used when omitted.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "object_type"
+        ],
+        "type": "object"
+      },
+      "name": "list_policy_objects",
+      "title": "List policy objects"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Lookup firewall policy across ADOMs"
+      },
+      "description": "Find configured first-match flow verdicts. Requires source_ip and destination_ip, plus destination_port except for ICMP, ICMPv6, GRE (47) or ESP (50). For ICMP, provide icmp_type and icmp_code when known. Scope profile/adom/device/vdom and known source port/ingress; omitted scope searches inventory candidates. Evaluate DNS alternatives separately. decisions gives scoped package/destination/protocol verdicts; matches preserves order. Unresolved service, identity, schedule and mapping constraints stay tentative. VIPs use scoped mappings, protocol, port and ingress. uncertain_egress can leave the verdict unknown. Local candidates skip transit lookup. Compare live lookups only for the same scope and protocol (max 4, 10s each). ambiguous_configured_verdict: check installed packages. complete=false: missing matches prove nothing; implicit_deny requires verified package assignment and successful reads, including interfaces, zones and routes.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adom": {
+            "description": "Limit candidates to one ADOM",
+            "type": "string"
+          },
+          "destination_ip": {
+            "description": "Destination IP address or FQDN; FQDNs are resolved with the MCP host's DNS and every same-family address is evaluated",
+            "type": "string"
+          },
+          "destination_port": {
+            "description": "Destination port, 1-65535. Omit for ICMP, ICMPv6, GRE or ESP",
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "device": {
+            "description": "Limit candidates to one managed FortiGate name",
+            "type": "string"
+          },
+          "icmp_code": {
+            "description": "ICMP or ICMPv6 message code, 0-255, when known",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "icmp_type": {
+            "description": "ICMP or ICMPv6 message type, 0-255, when known",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
+          "profile": {
+            "description": "FortiManager profile name; all inventoried FortiManager profiles are searched when omitted",
+            "type": "string"
+          },
+          "protocol": {
+            "description": "tcp, udp, sctp, icmp, icmpv6, gre, esp, any, or an IP protocol number 1-255. Omitted or any evaluates TCP and UDP separately",
+            "type": "string"
+          },
+          "source_interface": {
+            "description": "Ingress interface or zone name when inventory cannot infer it, for example for routed sources",
+            "type": "string"
+          },
+          "source_ip": {
+            "description": "Source IPv4 or IPv6 address of the flow",
+            "type": "string"
+          },
+          "source_port": {
+            "description": "Source port for configured service constraints and live lookup; constrained services remain tentative when omitted",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "vdom": {
+            "description": "Limit candidates to one VDOM; overlapping VDOMs remain separate when omitted",
+            "type": "string"
+          },
+          "vrf": {
+            "description": "Select one configured routing instance for interface and egress matching",
+            "minimum": 0,
+            "type": [
+              "null",
+              "integer"
+            ]
+          }
+        },
+        "required": [
+          "source_ip",
+          "destination_ip"
+        ],
+        "type": "object"
+      },
+      "name": "lookup_firewall_policy",
+      "title": "Lookup firewall policy across ADOMs"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Map a FortiGate to its FortiAnalyzer devname"
+      },
+      "description": "Map an inventoried FortiGate to its analyzer devname. Use verified_devname only when verified is true. Otherwise inspect reason and candidate matches for serial conflicts or duplicate names. analyzer_adom defaults to the profile's sole allowed ADOM, or root for unrestricted profiles. Device list caches 5m.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adom": {
+            "description": "FortiManager ADOM; taken from the inventory when omitted",
+            "type": "string"
+          },
+          "analyzer_adom": {
+            "description": "FortiAnalyzer ADOM. Omit for the single configured ADOM or root on unrestricted profiles. Required with multiple ADOMs.",
+            "type": "string"
+          },
+          "analyzer_profile": {
+            "description": "FortiAnalyzer profile. The default profile is used when omitted.",
+            "type": "string"
+          },
+          "device": {
+            "description": "FortiManager FortiGate name",
+            "type": "string"
+          },
+          "profile": {
+            "description": "FortiManager profile of the FortiGate",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "name": "map_analyzer_device",
+      "title": "Map a FortiGate to its FortiAnalyzer devname"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "FortiGuard category of a URL"
+      },
+      "description": "Get URL category (id/name/group) for the host and path without query or fragment via a managed FortiGate through FortiManager; never auto-selects a device. Cached 15m: inspect rating.cached/rated_at and attempt_errors for failures. Pass category and url to check_web_filter for filtering decisions. No dedicated rating FortiGate: device is required.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adom": {
+            "description": "ADOM of the device; resolved from inventory when omitted.",
+            "type": "string"
+          },
+          "device": {
+            "description": "FortiGate that filters the user's web traffic (trace the client with resolve_ip_ownership and resolve_route). Used when the server has no dedicated rating FortiGate configured, or as fallback. Without device and without a configured rating FortiGate no rating is made.",
+            "type": "string"
+          },
+          "profile": {
+            "description": "FortiManager profile. The ADOM or device must identify one manager when omitted. Without either selector the default applies.",
+            "type": "string"
+          },
+          "url": {
+            "description": "Web address to rate, for example https://www.example.com/path or example.com. Host and path are rated; the site is never fetched.",
+            "type": "string"
+          },
+          "vdom": {
+            "description": "VDOM for the rating lookup; root when omitted.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "type": "object"
+      },
+      "name": "rate_url",
+      "title": "FortiGuard category of a URL"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Refresh FortiGate inventory"
+      },
+      "description": "Refresh all FortiManager profiles and clear their object, policy, monitor, live-lookup, web-filter and rating caches; FortiAnalyzer TTLs stay unchanged. Use only for requested current data or known manager changes, not offline devices, timestamps within the refresh interval or loading inventory. Returns the first inventory page. Use its next arguments with inventory_status for further pages. Reuses an overlapping refresh; work continues after the caller stops waiting. Check refresh_in_progress with inventory_status.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "type": "object"
+      },
+      "name": "refresh_inventory",
+      "title": "Refresh FortiGate inventory"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Who holds an address now"
+      },
+      "description": "Match one IPv4 or IPv6 address exactly in live DHCP, ARP, FSSO and firewall-user bindings. Returns selected fields for every matching row, including shared addresses. Check partial, errors and read_at per source. Empty results do not prove past absence. Use resolve_ip_ownership for connected-subnet ownership.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adom": {
+            "description": "ADOM that manages the FortiGate; taken from the inventory when omitted",
+            "type": "string"
+          },
+          "device": {
+            "description": "Managed FortiGate name as shown in inventory_status",
+            "type": "string"
+          },
+          "ip": {
+            "description": "IPv4 or IPv6 address to look up in DHCP leases, ARP, FSSO and firewall user tables",
+            "type": "string"
+          },
+          "profile": {
+            "description": "FortiManager profile. Omit only when the device scope identifies one manager.",
+            "type": "string"
+          },
+          "vdom": {
+            "description": "VDOM; root when omitted",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device",
+          "ip"
+        ],
+        "type": "object"
+      },
+      "name": "resolve_address_identity",
+      "title": "Who holds an address now"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Resolve connected IP ownership"
+      },
+      "description": "Find connected-network candidates for ip in cached inventory, most-specific first; no appliance calls. Filter profile/adom/device/vdom. Returns scoped interfaces, zones, packages, status, timestamps and freshness/errors. Overlaps stay ambiguous; no match does not prove absence. Establishes neither endpoint ownership, routing, ingress/egress nor policy permission. ready=false with refresh_in_progress: retry shortly. Offline devices retain manager data under unavailable_devices; do not refresh solely for them.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adom": {
+            "description": "Limit to one ADOM name",
+            "type": "string"
+          },
+          "device": {
+            "description": "Limit to one managed FortiGate name",
+            "type": "string"
+          },
+          "ip": {
+            "description": "IPv4 or IPv6 address to locate, for example 10.49.0.17",
+            "type": "string"
+          },
+          "profile": {
+            "description": "Limit to one FortiManager profile name",
+            "type": "string"
+          },
+          "vdom": {
+            "description": "Limit to one VDOM name",
+            "type": "string"
+          },
+          "vrf": {
+            "description": "Restrict connected interfaces to this routing instance, including zero",
+            "minimum": 0,
+            "type": [
+              "null",
+              "integer"
+            ]
+          }
+        },
+        "required": [
+          "ip"
+        ],
+        "type": "object"
+      },
+      "name": "resolve_ip_ownership",
+      "title": "Resolve connected IP ownership"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Resolve configured routing for a destination"
+      },
+      "description": "Resolve configured forwarding: ordered policy routes, SD-WAN rules, then connected/static routes by prefix, distance and priority. Supply known source/ingress/protocol/ports; missing conditions stay tentative. With follow=true, inspect every supported hop. Explicit profile and ADOM limit next_hops throughout the path. scope_boundary means the gateway owner is outside scope. Read path.end before last_managed_device. Keep egress pairs together. local_in/local_out need local service or NAT checks. live=true adds active routing-table evidence for an explicit device, VDOM and one destination IP. Select vrf when known. Read live_route status and comparison for scoped prefix and next-hop differences. Check carrying policies, live SD-WAN health, NAT and return-path coverage separately.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adom": {
+            "description": "Limit to one ADOM name",
+            "type": "string"
+          },
+          "destination_port": {
+            "description": "Destination port for rules with a port range",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "device": {
+            "description": "Limit to one managed FortiGate name; use the source-side FortiGate from resolve_ip_ownership",
+            "type": "string"
+          },
+          "follow": {
+            "description": "Walk the configured path through inventoried FortiGates. Read path.end before interpreting the last managed device; identify filtering from policies at each hop. Needs an unambiguous device/VDOM or source_ip.",
+            "type": "boolean"
+          },
+          "ip": {
+            "description": "Destination IPv4 or IPv6 address, or a hostname resolved with the MCP host's DNS (up to 4 addresses of the source's family are evaluated), for example 8.8.8.8 or www.example.com",
+            "type": "string"
+          },
+          "live": {
+            "description": "Also read the FortiGate's active routing table for one concrete destination IP. Requires one unambiguous inventoried device and an explicit VDOM.",
+            "type": "boolean"
+          },
+          "profile": {
+            "description": "Limit to one FortiManager profile name",
+            "type": "string"
+          },
+          "protocol": {
+            "description": "tcp, udp, sctp, icmp, icmpv6, gre, esp or an IP protocol number; rules with a protocol condition stay tentative when omitted",
+            "type": "string"
+          },
+          "source_interface": {
+            "description": "Ingress interface or zone; derived from source_ip ownership when omitted",
+            "type": "string"
+          },
+          "source_ip": {
+            "description": "Source address of the flow; needed to evaluate policy routes and SD-WAN rules with source conditions",
+            "type": "string"
+          },
+          "source_port": {
+            "description": "Source port for policy-route source-port conditions; matching restricted rules remain tentative when omitted",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "vdom": {
+            "description": "Limit to one VDOM name",
+            "type": "string"
+          },
+          "vrf": {
+            "description": "Select one configured and installed routing instance, including zero",
+            "minimum": 0,
+            "type": [
+              "null",
+              "integer"
+            ]
+          }
+        },
+        "required": [
+          "ip"
+        ],
+        "type": "object"
+      },
+      "name": "resolve_route",
+      "title": "Resolve configured routing for a destination"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "Search FortiAnalyzer logs"
+      },
+      "description": "Search Log View in verified analyzer profile/ADOM, logged devname (map_analyzer_device), filter and absolute time window. Returns scope/time, task/progress, newest-first rows and next_action. Validate callable tool/arguments: poll the SAME partial page, page a task or restart an exhausted budget; separate searches may see different snapshots. Submit limit is a match budget. complete requires task_complete and page_readable. Retry unreadable pages at the same offset. total_count may count scanned logs. Partial failures retain evidence with isError=true; unfinished searches are resumable. Correct unknown task scope/persistent permission errors before retrying. Only readable, completed empty pages at offset 0 can attach bounded receipt evidence.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "adom": {
+            "description": "FortiAnalyzer ADOM (not the FortiManager ADOM). Required unless the profile allows exactly one ADOM, which is then used by default.",
+            "type": "string"
+          },
+          "device": {
+            "description": "Logged device name (devname) to filter on; all devices when omitted",
+            "type": "string"
+          },
+          "end": {
+            "description": "Range end as RFC3339 with explicit offset; now when omitted",
+            "type": "string"
+          },
+          "filter": {
+            "description": "FortiAnalyzer Log View filter, for example srcip=10.0.0.5 and dstport=443 and action!=accept. Field names are listed by get_fortianalyzer_data /logview/adom/\u003cadom\u003e/logfields",
+            "type": "string"
+          },
+          "limit": {
+            "description": "Match budget of the submit; omitted, zero or negative defaults to 25; above 500 clamps to 500. FortiAnalyzer stops collecting once it has this many matches. A later page of the same task exists only when this budget is larger than the page.",
+            "type": "integer"
+          },
+          "log_type": {
+            "description": "traffic (default), event, webfilter, app-ctrl, attack (IPS), virus, dns, ssl, emailfilter, dlp, or another Log View log type of the FortiAnalyzer release",
+            "type": "string"
+          },
+          "offset": {
+            "description": "Record offset. On a new search this is where collection starts. With task_id it pages inside the budget of the original submit.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "profile": {
+            "description": "FortiAnalyzer profile name from the server configuration. The default profile is used when omitted.",
+            "type": "string"
+          },
+          "start": {
+            "description": "Range start as RFC3339 with explicit offset, for example 2026-09-22T14:00:00+02:00; one hour ago when omitted",
+            "type": "string"
+          },
+          "task_id": {
+            "description": "Task ID of a search that has not reached 100%, or of a submit whose limit is larger than one page. A full page that used up the submit limit needs a new search without task_id at the next offset. Keep profile and adom the same.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "search_fortianalyzer_logs",
+      "title": "Search FortiAnalyzer logs"
+    }
+  ]
+}

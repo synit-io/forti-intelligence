@@ -1,9 +1,11 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -162,6 +164,8 @@ func TestResultMeasurementsSeparateSerializationOverflowAndState(t *testing.T) {
 	}
 }
 
+var updateTools = flag.Bool("update-tools", false, "regenerate the default tools.json manifest")
+
 func TestCatalogMeasurements(t *testing.T) {
 	for _, ratingDevice := range []string{"", "rating-fgt"} {
 		t.Run("rating="+ratingDevice, func(t *testing.T) {
@@ -169,12 +173,13 @@ func TestCatalogMeasurements(t *testing.T) {
 			cfg.Rating.Device = ratingDevice
 			server := New(service.New(cfg, inventory.NewStore(nil, 0, 1), nil, nil), cfg.Server, nil)
 			session := memorySession(t, server)
-			tools, err := session.ListTools(context.Background(), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
+			var tools []*mcp.Tool
 			total := 0
-			for _, tool := range tools.Tools {
+			for tool, err := range session.Tools(t.Context(), nil) {
+				if err != nil {
+					t.Fatal(err)
+				}
+				tools = append(tools, tool)
 				encoded, err := json.Marshal(tool)
 				if err != nil {
 					t.Fatal(err)
@@ -182,15 +187,51 @@ func TestCatalogMeasurements(t *testing.T) {
 				total += len(encoded)
 				t.Logf("tool=%s definition_bytes=%d description_bytes=%d", tool.Name, len(encoded), len(tool.Description))
 			}
-			catalog, _ := json.Marshal(tools.Tools)
+			if len(tools) == 0 {
+				t.Fatal("empty MCP tool catalog")
+			}
+			catalog, err := json.Marshal(tools)
+			if err != nil {
+				t.Fatal(err)
+			}
+			init := session.InitializeResult()
 			variant := "default"
 			if ratingDevice != "" {
 				variant = "rating"
+			} else {
+				checkToolManifest(t, init, catalog)
 			}
 			writeEvaluationArtifact(t, "catalog-"+variant+".json", catalog)
-			writeEvaluationArtifact(t, "instructions-"+variant+".txt", []byte(session.InitializeResult().Instructions))
-			t.Logf("catalog_tools=%d definitions_bytes=%d catalog_array_bytes=%d instructions_bytes=%d", len(tools.Tools), total, len(catalog), len(session.InitializeResult().Instructions))
+			writeEvaluationArtifact(t, "instructions-"+variant+".txt", []byte(init.Instructions))
+			t.Logf("catalog_tools=%d definitions_bytes=%d catalog_array_bytes=%d instructions_bytes=%d", len(tools), total, len(catalog), len(init.Instructions))
 		})
+	}
+}
+
+func checkToolManifest(t *testing.T, init *mcp.InitializeResult, catalog json.RawMessage) {
+	t.Helper()
+	const path = "../../tools.json"
+	manifest, err := json.MarshalIndent(map[string]any{
+		"name":         init.ServerInfo.Name,
+		"instructions": init.Instructions,
+		"tools":        catalog,
+	}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest = append(manifest, '\n')
+	if *updateTools {
+		if err := os.WriteFile(path, manifest, 0644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	got, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, manifest) {
+		t.Fatal("tools.json does not match the default MCP session. Run go test ./internal/mcpserver -run '^TestCatalogMeasurements$' -update-tools")
 	}
 }
 
