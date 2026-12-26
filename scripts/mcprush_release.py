@@ -201,6 +201,8 @@ def cleanup(release_id, asset_id, pending):
             release = api(f"releases/{release_id}")
             item = next((a for a in release["assets"] if a["id"] == asset_id), None)
             if not item or not owned_upload(item, pending):
+                # A replacement's ID belongs in the warning only. Never retarget DELETE.
+                warn_unverified_temporary(release_id, find_asset(release, pending))
                 return
             api(f"releases/assets/{asset_id}", "--method", "DELETE")
             return
@@ -212,6 +214,12 @@ def cleanup(release_id, asset_id, pending):
 
 def uploaded_by_actions(item):
     return (item.get("uploader") or {}).get("login") == "github-actions[bot]"
+
+
+def warn_unverified_temporary(release_id, item):
+    if item and uploaded_by_actions(item):
+        print(f"::warning::Cannot verify temporary asset {item['id']} on release "
+              f"{release_id}. Left it in place for manual review.")
 
 
 def owned_upload(item, pending):
@@ -232,9 +240,8 @@ def recover(run):
             for item in release["assets"]:
                 if owned_upload(item, pending):
                     cleanup(release["id"], item["id"], pending)
-                elif item["name"] == pending and uploaded_by_actions(item):
-                    print(f"::warning::Cannot verify temporary asset {item['id']} on release "
-                          f"{release['id']}. Left it in place for manual review.")
+                elif item["name"] == pending:
+                    warn_unverified_temporary(release["id"], item)
 
 
 def publish_notes(event, sha, asset_id, label, report):
