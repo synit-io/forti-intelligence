@@ -45,3 +45,17 @@ func TestSnapshotViewAndDeviceIndex(t *testing.T) {
 		t.Fatalf("snapshot during refresh: generated=%v in_progress=%v has=%v", during.GeneratedAt, during.RefreshInProgress, store.HasSnapshot())
 	}
 }
+
+func TestReadOnlySnapshotKeepsOneGeneration(t *testing.T) {
+	store := NewStore(nil, time.Hour, 1)
+	now := time.Now()
+	store.setSnapshot(Snapshot{GeneratedAt: now, Devices: []fortinet.Device{{Name: "edge-1"}}})
+	first := store.ReadOnlySnapshot()
+	if &first.Devices[0] != &store.ReadOnlySnapshot().Devices[0] {
+		t.Fatal("reading the same generation copied device rows")
+	}
+	store.setSnapshot(Snapshot{GeneratedAt: now.Add(time.Minute), Devices: []fortinet.Device{{Name: "edge-2"}}})
+	if !first.GeneratedAt.Equal(now) || first.Devices[0].Name != "edge-1" || store.ReadOnlySnapshot().Devices[0].Name != "edge-2" {
+		t.Fatal("publishing new inventory changed an earlier view")
+	}
+}

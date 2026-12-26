@@ -244,20 +244,12 @@ func (s *Server) registerTools() {
 			if input.View == "exceptions" {
 				return s.app.InventoryExceptions(ctx, input, s.config.MaxResultBytes)
 			}
-			snapshot, err := s.app.InventoryStatus(ctx)
-			if err != nil {
-				return nil, err
-			}
-			return s.app.PageInventory(snapshot, input, s.config.MaxResultBytes)
+			return s.app.InventoryStatus(input, s.config.MaxResultBytes)
 		})
 	addReadTool(s, "refresh_inventory", "Refresh FortiGate inventory",
 		"Refresh all FortiManager profiles and clear their object, policy, monitor, live-lookup, web-filter and rating caches; FortiAnalyzer TTLs stay unchanged. Use only for requested current data or known manager changes, not offline devices, timestamps within the refresh interval or loading inventory. Returns the first inventory page. Use its next arguments with inventory_status for further pages. Reuses an overlapping refresh; work continues after the caller stops waiting. Check refresh_in_progress with inventory_status.",
 		func(ctx context.Context, _ refreshInput) (any, error) {
-			snapshot, err := s.app.RefreshInventory(ctx)
-			if err != nil {
-				return nil, err
-			}
-			return s.app.PageInventory(snapshot, service.InventoryQuery{}, s.config.MaxResultBytes)
+			return s.app.RefreshInventory(ctx, s.config.MaxResultBytes)
 		})
 	addReadTool(s, "get_fortigate_interfaces", "Get FortiGate interfaces",
 		"Read one device's interfaces from cached FortiManager inventory, optionally one VDOM: addresses/networks, IPv6, alias/type, status/role, parent and zone. Check data_as_of; fresh=true verifies ADOM membership and reads the manager database now. Omitted adom is inferred from inventory. With include_live and vdom also compare scoped link counters (30s cache).",

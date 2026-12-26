@@ -9,8 +9,8 @@ import (
 	"github.com/synit-io/forti-intelligence/internal/inventory"
 )
 
-// Refresh uses direct and group assignments. Page and timestamp measurements
-// start with a published snapshot and exclude appliance and transport time.
+// Refresh uses direct and group assignments. Status includes reading the
+// store, while Page isolates projection. Both exclude transport time.
 func BenchmarkFleet(b *testing.B) {
 	const adom = "test-adom-fleet"
 	for _, size := range []int{10, 1200} {
@@ -44,10 +44,34 @@ func BenchmarkFleet(b *testing.B) {
 				}
 			}
 		})
+		app := &Service{store: store}
+		for _, offset := range []int{0, size * 3} {
+			q := InventoryQuery{Limit: 50, Offset: offset}
+			if offset > 0 {
+				q.SnapshotAt = store.GeneratedAt().Format(time.RFC3339Nano)
+			}
+			b.Run(fmt.Sprintf("Status/%d/offset=%d", size, offset), func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					page, err := app.InventoryStatus(q, 512<<10)
+					if err != nil || page.RestartRequired || page.Totals["devices"] != size || len(page.Assignments) == 0 {
+						b.Fatal("bad status page", err)
+					}
+				}
+			})
+		}
+		b.Run(fmt.Sprintf("Exceptions/%d", size), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				page, err := app.InventoryExceptions(b.Context(), InventoryQuery{View: "exceptions", Limit: 50}, 512<<10)
+				if err != nil || page.TotalDevices != size || page.Scanned != min(size, 50) {
+					b.Fatal("bad exceptions page", err)
+				}
+			}
+		})
 		if size == 10 {
 			continue
 		}
-		app := &Service{store: store}
 		b.Run("Timestamp", func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {

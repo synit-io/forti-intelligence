@@ -170,6 +170,25 @@ func TestSettingsReadBoundsTheFortiGateWait(t *testing.T) {
 	}
 }
 
+func TestInventoryPageOwnsItsTopLevelRows(t *testing.T) {
+	app, _ := toolFixture(t)
+	page, err := app.InventoryStatus(InventoryQuery{Limit: 1}, 0)
+	if err != nil || !page.AssignmentsPaged || len(page.Devices) != 1 || len(page.ADOMs) != 1 || len(page.Profiles) != 1 {
+		t.Fatalf("unexpected first page: %v, %v", page, err)
+	}
+	page.Devices[0].Name = "changed"
+	page.ADOMs[0].ADOM.Name = "changed"
+	page.Profiles[0].Profile = "changed"
+
+	again, err := app.InventoryStatus(InventoryQuery{IncludeInterfaces: true}, 0)
+	if err != nil || again.Devices[0].Name != "fgt" || again.ADOMs[0].ADOM.Name != "test-adom-branch" || again.Profiles[0].Profile != "fmg" {
+		t.Fatal("changing the first page affected subsequent reads", err)
+	}
+	if len(again.Devices[0].Interfaces) != 2 || len(again.Devices[0].PackageTargets) != 1 || len(again.ADOMs[0].Packages) != 1 {
+		t.Fatal("page projection stripped published inventory details")
+	}
+}
+
 // slowADOMManager holds the ADOM list until released.
 type slowRefreshManager struct {
 	*fakeManager
@@ -195,7 +214,7 @@ func TestRefreshInventoryOutlivesTheCaller(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	summary, err := app.RefreshInventory(ctx)
+	summary, err := app.RefreshInventory(ctx, cfg.Server.MaxResultBytes)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -112,13 +112,13 @@ func (q *InventoryQuery) validateExceptions() error {
 	return nil
 }
 
-func (s *Service) maintenanceProfiles(q InventoryQuery, snapshot inventory.Snapshot) []profileSummary {
+func (s *Service) maintenanceProfiles(q InventoryQuery, states []inventory.ProfileState, devices []*fortinet.Device) []profileSummary {
 	var profiles []profileSummary
 	for _, p := range s.cfg.Profiles {
 		if q.Profile != "" && q.Profile != p.Name || q.ADOM != "" && !p.AllowsADOM(q.ADOM) {
 			continue
 		}
-		if q.Device != "" && !slices.ContainsFunc(snapshot.Devices, func(d fortinet.Device) bool { return d.Profile == p.Name }) {
+		if q.Device != "" && !slices.ContainsFunc(devices, func(d *fortinet.Device) bool { return d.Profile == p.Name }) {
 			continue
 		}
 		def, _ := s.cfg.Profile("", p.Product)
@@ -126,7 +126,7 @@ func (s *Service) maintenanceProfiles(q InventoryQuery, snapshot inventory.Snaps
 		if p.Product == config.ProductFortiAnalyzer {
 			info.Timezone = p.Timezone
 		}
-		for _, state := range snapshot.Profiles {
+		for _, state := range states {
 			if state.Profile == p.Name {
 				info.Stale, info.LastSuccess = state.Stale, state.LastSuccess
 			}
@@ -144,7 +144,7 @@ func (s *Service) InventoryExceptions(ctx context.Context, q InventoryQuery, max
 	}
 	var snapshot inventory.Snapshot
 	if s.store != nil {
-		snapshot = s.store.Snapshot()
+		snapshot = s.store.ReadOnlySnapshot()
 	}
 	restart := func() maintenancePage {
 		q.Offset, q.SnapshotAt = 0, ""
@@ -154,7 +154,7 @@ func (s *Service) InventoryExceptions(ctx context.Context, q InventoryQuery, max
 	if q.SnapshotAt != "" && q.SnapshotAt != stamp {
 		return restart(), nil
 	}
-	view, err := s.filterInventory(snapshot, q)
+	view, selected, err := s.scopeInventory(snapshot, q)
 	if err != nil {
 		// A configured analyzer has no manager inventory. It can still describe
 		// its default, allowlist and time zone without any network operation.
@@ -164,8 +164,8 @@ func (s *Service) InventoryExceptions(ctx context.Context, q InventoryQuery, max
 		}
 		view = inventory.Snapshot{GeneratedAt: snapshot.GeneratedAt}
 	}
-	profiles := s.maintenanceProfiles(q, view)
-	total := max(len(view.Devices), len(profiles), len(view.Errors))
+	profiles := s.maintenanceProfiles(q, view.Profiles, selected)
+	total := max(len(selected), len(profiles), len(view.Errors))
 	if q.Offset > total {
 		return maintenancePage{}, fmt.Errorf("offset exceeds this inventory. Restart at offset 0")
 	}
@@ -187,7 +187,7 @@ func (s *Service) InventoryExceptions(ctx context.Context, q InventoryQuery, max
 			}
 		}
 	}
-	devices := inventoryWindow(view.Devices, q.Offset, q.Limit)
+	devices := projectDevices(inventoryWindow(selected, q.Offset, q.Limit), q)
 	notices := map[DeviceScope]inventory.DeviceNotice{}
 	for _, n := range view.UnavailableDevices {
 		notices[DeviceScope{Profile: n.Profile, ADOM: n.ADOM, Device: n.Device}] = n
@@ -236,12 +236,12 @@ func (s *Service) InventoryExceptions(ctx context.Context, q InventoryQuery, max
 		page := maintenancePage{
 			View: "exceptions", Profile: q.Profile, ADOM: q.ADOM, Device: q.Device,
 			GeneratedAt: snapshot.GeneratedAt, RefreshInProgress: snapshot.RefreshInProgress,
-			Offset: q.Offset, Limit: limit, TotalDevices: len(view.Devices), Scanned: min(len(rows), limit),
+			Offset: q.Offset, Limit: limit, TotalDevices: len(selected), Scanned: min(len(rows), limit),
 			PageCounts: map[string]int{}, Exceptions: []deviceException{}, Profiles: inventoryWindow(profiles, q.Offset, limit),
 			Checks: q.Checks, Observations: map[string]map[string]any{},
 			Note: "Follow next even on an empty page. Counts cover this page. Omitted checks were not run. Stored synchronization and cached samples do not establish readiness.",
 		}
-		if len(view.Devices) == 0 {
+		if len(selected) == 0 {
 			page.Partial = true
 			page.Note = "No managed devices in this snapshot. Only profile metadata and available discovery failures can be reported."
 		}
