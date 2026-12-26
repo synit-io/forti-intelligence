@@ -53,6 +53,12 @@ func CompactInvestigate(input InvestigateInput, full InvestigateOutput) CompactI
 	}
 	if input.URL != "" {
 		out.Coverage.WebFilter = "inspect per-hop complete, errors and warnings"
+		// A rejected address can contain private query data. Keep the error
+		// and the rest of the flow, including in overflow summaries.
+		if _, err := parseWebTarget(input.URL); err != nil {
+			out.Flow.URL = ""
+			out.Coverage.WebFilter = "skipped: invalid URL"
+		}
 	}
 	if input.TraceNAT {
 		out.Coverage.NAT = "Inspect route.flow, translation and notes for each hop. Session samples may be incomplete."

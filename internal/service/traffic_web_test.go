@@ -67,10 +67,12 @@ func TestInvestigateChecksEveryWebsiteHopAndAddress(t *testing.T) {
 				destination, addresses = "site.example", 2
 				app.resolver = &fakeDNSResolver{ips: []net.IPAddr{{IP: net.ParseIP("8.8.8.8")}, {IP: net.ParseIP("1.1.1.1")}}}
 			}
-			out, err := app.Investigate(context.Background(), InvestigateInput{
+			// Go lowercases the Kelvin sign and dotted capital I to ASCII k and i.
+			input := InvestigateInput{
 				SourceIP: "10.1.0.10", DestinationIP: destination,
-				Protocol: "tcp", SourcePort: 12000, DestinationPort: 443, URL: "https://site.example",
-			})
+				Protocol: "tcp", SourcePort: 12000, DestinationPort: 443, URL: "https://\u212A\u0130.example/docs?q=local#section",
+			}
+			out, err := app.Investigate(context.Background(), input)
 			if err != nil || len(out.Errors) > 0 || len(out.Hops) != 2*addresses {
 				t.Fatalf("investigation hops=%+v errors=%v err=%v", out.Hops, out.Errors, err)
 			}
@@ -93,6 +95,9 @@ func TestInvestigateChecksEveryWebsiteHopAndAddress(t *testing.T) {
 					hop.WebFilter.Query.ADOM != expectedADOM || hop.WebFilter.Query.Device != expectedDevice || hop.WebFilter.Query.VDOM != "root" {
 					t.Fatalf("web-filter scope lost at hop %d: %+v", i, hop.WebFilter)
 				}
+				if hop.WebFilter.Host != "ki.example" || hop.WebFilter.Path != "/docs?q=local" {
+					t.Errorf("local filter lost URL at hop %d: %s%s", i, hop.WebFilter.Host, hop.WebFilter.Path)
+				}
 				result := profileResult(t, *hop.WebFilter, expectedDevice+"-web")
 				if result.Decision != expectedDecision {
 					t.Fatalf("hop %d decision=%s want=%s", i, result.Decision, expectedDecision)
@@ -101,9 +106,27 @@ func TestInvestigateChecksEveryWebsiteHopAndAddress(t *testing.T) {
 			if out.Policy != out.Hops[0].Policy || out.WebFilter != out.Hops[0].WebFilter {
 				t.Fatal("legacy fields must retain the first hop's evidence")
 			}
+			if compact := CompactInvestigate(input, out); compact.Flow.URL != input.URL {
+				t.Error("compact flow lost the valid original URL")
+			}
+
+			input.URL = "/docs?label=query-marker"
+			partial, err := app.Investigate(t.Context(), input)
+			if err != nil || len(partial.Hops) != len(out.Hops) || !strings.Contains(strings.Join(partial.Errors, "\n"), "rating: invalid url") {
+				t.Fatalf("expected the same hops and a rating error, got %d hops, err=%v", len(partial.Hops), err)
+			}
+			for i, hop := range partial.Hops {
+				if hop.Route.Device != out.Hops[i].Route.Device || hop.Policy == nil || len(hop.Policy.Decisions) != 1 ||
+					hop.Policy.Decisions[0].PolicyID != 5 || hop.WebFilter != nil {
+					t.Errorf("invalid URL changed the carrying policy or produced a filter decision at hop %d", i)
+				}
+			}
 			app.WaitBackground()
 			if readers["branch"].ratingCalls != 1 || readers["hub"].ratingCalls != 0 {
 				t.Fatalf("rating repeated: branch=%d hub=%d", readers["branch"].ratingCalls, readers["hub"].ratingCalls)
+			}
+			if got := readers["branch"].ratingTargets; len(got) != 1 || got[0] != "ki.example/docs" {
+				t.Errorf("unexpected rating data: %v", got)
 			}
 		})
 	}

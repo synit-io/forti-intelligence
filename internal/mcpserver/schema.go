@@ -32,6 +32,14 @@ func constrainToolSchema(tool string, schema *jsonschema.Schema) {
 		zero := float64(0)
 		p.Minimum = &zero
 	}
+	// Leave address parsing to the service. Schema pattern errors quote the
+	// submitted URL and would abort an otherwise useful traffic investigation.
+	if p := schema.Properties["url"]; p != nil {
+		p.Examples = []any{"intranet", "https://example.test/docs", "[2001:db8::1]:8443"}
+		if tool == "rate_url" {
+			p.MinLength = new(1)
+		}
+	}
 	switch tool {
 	case "rate_url", "check_web_filter":
 		schema.Properties["profile"].Description = "FortiManager profile. The ADOM or device must identify one manager when omitted. Without either selector the default applies."

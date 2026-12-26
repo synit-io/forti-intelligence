@@ -117,6 +117,11 @@ func TestFortiManagerRatingLookupPostsSelectAndParsesCategories(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		request, parameter := decodeRPC(t, r)
 		data, _ := parameter["data"].(map[string]any)
+		targets, _ := data["target"].([]any)
+		if r.URL.Path != "/jsonrpc" || parameter["url"] != "/sys/proxy/json" ||
+			len(targets) != 1 || targets[0] != "adom/test-adom-primary/device/fgt" {
+			t.Errorf("unexpected rating destination: %s %v %v", r.URL.Path, parameter["url"], targets)
+		}
 		action, _ := data["action"].(string)
 		resource, _ := data["resource"].(string)
 		actions = append(actions, action)

@@ -9,7 +9,7 @@ Explain which configured web-filter profiles allow, block, exempt, or conditiona
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
 | `category` | string | No | FortiGuard category id or name from rate_url, for example 52 or Information Technology; several as a comma-separated list. Optional when url is given, then category actions are reported as unknown. |
-| `url` | string | No | The URL itself. Enables static URL filter entries and FortiGuard local rating overrides, which match the URL rather than its category. Pass it whenever the question is about a concrete site. |
+| `url` | string | No | Original hostname or URL (up to 4,096 bytes after trimming). Include the query for local matching against static entries and rating overrides. |
 | `profile` | string | No | FortiManager profile. The ADOM or device must identify one manager when omitted. Without either selector the default applies. |
 | `adom` | string | No | Limit evaluation to one ADOM. All inventoried ADOMs of the profile are evaluated when omitted and no device is given. |
 | `device` | string | No | One inventoried FortiGate. Specify profile and adom for duplicate names. Only assigned packages are read. |
@@ -42,7 +42,7 @@ The identifiers and values below are fictional. Replace them with your verified 
 
 Static category names work across devices. A name learned from a FortiGate is available for one hour in the same profile, ADOM, device and VDOM (root for category lookup when omitted). Use numeric IDs when checking another scope. Policy install targets can narrow a device-wide package to a VDOM through nested groups.
 
-Local URL matching retains the query string. Use the original URL when checking query-dependent rules. The URL returned by `rate_url` omits the query string.
+The server compares the [web address](rate_url.md) locally with rules read from FortiManager. It does not visit the site or request a new rating. Local URL matching retains the query string. Use the original URL when checking query-dependent rules. The URL returned by `rate_url` omits the query string.
 
 Supply `category`, `url` or both. For a known carrying rule, copy the same hop’s profile, ADOM, device, VDOM, `package`, `table` and `policy_id`. IDs can repeat even within a package. If several rules match, `policy_candidates` includes rules without a filter. Resolve the scope before attributing a profile to this flow. A package outside the device and VDOM assignment is rejected.
 

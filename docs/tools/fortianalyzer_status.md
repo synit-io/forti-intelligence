@@ -24,7 +24,7 @@ The identifiers and values below are fictional. Replace them with your verified 
 
 ## Behavior and limits
 
-The result includes the selected analyzer `profile` and its system `status` response. Omit `profile` to use the default FortiAnalyzer profile.
+The tool reads `/sys/status` on the selected analyzer. The result includes the `profile` and its system `status` response. Treat appliance details in the response as sensitive. Omit `profile` to use the default FortiAnalyzer profile.
 
 A successful status read proves only that this resource was readable. Log View search task creation has separate permissions, and status does not establish device identity, log ingestion, retention, or search completeness.
 

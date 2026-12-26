@@ -52,7 +52,7 @@ func parseWebTarget(raw string) (webTarget, error) {
 	host := strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
 	if net.ParseIP(host) == nil {
 		if err := validateDestinationHostname(host); err != nil {
-			return webTarget{}, fmt.Errorf("invalid url: %w", err)
+			return webTarget{}, fmt.Errorf("invalid url: use a valid hostname or IP address")
 		}
 	}
 	path := parsed.EscapedPath()
