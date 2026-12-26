@@ -20,27 +20,33 @@ import (
 func TestLaneServesInteractiveBeforeBackground(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var lane requestLane
-		if err := lane.acquire(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		order := make(chan string, 2)
-		background := WithBackgroundPriority(t.Context())
-		go func() {
-			_ = lane.acquire(background)
-			order <- "background"
+		checkOrder := func(wait time.Duration, wantFirst, wantSecond string) {
+			t.Helper()
+			if err := lane.acquire(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			order := make(chan string, 2)
+			background := WithBackgroundPriority(t.Context())
+			go func() {
+				_ = lane.acquire(background)
+				order <- "background"
+				lane.release()
+			}()
+			synctest.Wait()
+			time.Sleep(wait)
+			go func() {
+				_ = lane.acquire(t.Context())
+				order <- "interactive"
+				lane.release()
+			}()
+			synctest.Wait()
 			lane.release()
-		}()
-		synctest.Wait()
-		go func() {
-			_ = lane.acquire(t.Context())
-			order <- "interactive"
-			lane.release()
-		}()
-		synctest.Wait()
-		lane.release()
-		if first, second := <-order, <-order; first != "interactive" || second != "background" {
-			t.Fatalf("order = %s, %s; want interactive first", first, second)
+			if first, second := <-order, <-order; first != wantFirst || second != wantSecond {
+				t.Fatalf("after %s, order = %s, %s; want %s, %s", wait, first, second, wantFirst, wantSecond)
+			}
 		}
+		checkOrder(2*time.Second-time.Nanosecond, "interactive", "background")
+		checkOrder(2*time.Second, "background", "interactive")
 
 		// A waiter that gives up leaves the queue; the lane stays usable.
 		if err := lane.acquire(t.Context()); err != nil {
@@ -93,13 +99,39 @@ func TestRequestCounterCountsAppliance(t *testing.T) {
 		if got := stats.Snapshot(); got.Requests != 3 || got.Slowest != 5*time.Second || got.SlowestResource != resource {
 			t.Fatalf("request stats = %+v", got)
 		}
-		var warning struct {
-			Level, Msg, Resource string
-			Background           bool
+		checkWarning := func(items int) {
+			t.Helper()
+			var warning struct {
+				Level, Msg, Resource string
+				Background           bool
+				Items                int
+			}
+			if err := json.Unmarshal(logs.Bytes(), &warning); err != nil || warning.Level != "WARN" || warning.Msg != "slow Fortinet request" || warning.Resource != resource || !warning.Background || warning.Items != items {
+				t.Fatalf("expected one slow background request warning for %d items, got %s", items, logs.Bytes())
+			}
+			logs.Reset()
 		}
-		if err := json.Unmarshal(logs.Bytes(), &warning); err != nil || warning.Level != "WARN" || warning.Msg != "slow Fortinet request" || warning.Resource != resource || !warning.Background {
-			t.Fatalf("expected one slow background request warning, got %s", logs.Bytes())
+		checkWarning(1)
+
+		client.rpc.httpClient.Transport = priorityTransport(func(r *http.Request) (*http.Response, error) {
+			request, _ := decodeRPC(t, r)
+			var results []map[string]any
+			for _, param := range request["params"].([]any) {
+				result := ok([]any{})
+				result["url"] = param.(map[string]any)["url"]
+				results = append(results, result)
+			}
+			var body bytes.Buffer
+			if err := json.NewEncoder(&body).Encode(map[string]any{"result": results}); err != nil {
+				return nil, err
+			}
+			time.Sleep(5 * time.Second)
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(&body)}, nil
+		})
+		if objects := client.ReadWebFilterObjects(ctx, "test-adom-one"); len(objects.Errors) != 0 {
+			t.Fatal(objects.Errors)
 		}
+		checkWarning(6)
 	})
 }
 
