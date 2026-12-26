@@ -227,6 +227,10 @@ func TestMaintenancePagingAndReadBounds(t *testing.T) {
 	if err != nil || last.Next != nil || last.PageCounts["out_of_sync"] != 1 || last.PageCounts["offline"] != 1 || a.calls != 0 || len(m.resources) != 0 || m.targets != 0 {
 		t.Fatal(err, last)
 	}
+	exact, err := app.InventoryExceptions(t.Context(), InventoryQuery{View: "exceptions", Device: "branch-07"}, 0)
+	if err != nil || exact.TotalDevices != 1 || exact.PageCounts["out_of_sync"] != 1 || len(exact.Profiles) != 1 || exact.Profiles[0].Name != "fmg" {
+		t.Fatal("exact device must only include its manager profile", err, exact)
+	}
 	q = InventoryQuery{View: "exceptions", Profile: "fmg", ADOM: forwardingADOM, Checks: []string{"packages", "support"}, Limit: 92}
 	checked, err := app.InventoryExceptions(t.Context(), q, 0)
 	if err != nil || checked.Limit != 5 || len(m.resources) != 5 || m.targets != 20 || !checked.Partial || checked.Next == nil || checked.Next.Offset != 5 || checked.Next.Checks[0] != "packages" {

@@ -111,7 +111,7 @@ func TestRefreshSeparatesLiveLookupFlights(t *testing.T) {
 		})
 	}()
 	<-oldStarted
-	if _, err := app.RefreshInventory(context.Background()); err != nil {
+	if _, err := app.RefreshInventory(context.Background(), app.cfg.Server.MaxResultBytes); err != nil {
 		t.Fatal(err)
 	}
 	freshStarted := make(chan struct{})

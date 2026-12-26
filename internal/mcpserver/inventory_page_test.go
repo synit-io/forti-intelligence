@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -57,7 +59,7 @@ func (m *fleetManager) ProxyGet(context.Context, string, string, string, string)
 	m.calls.Add(1)
 	return fortinet.ProxyResult{Data: []any{map[string]any{"src": "192.0.2.7", "policyid": 4}, map[string]any{"src": "192.0.2.8", "policyid": 8}}}, nil
 }
-func fleetClient(t *testing.T, size, capBytes int) (*mcp.ClientSession, *inventory.Store, *fleetManager) {
+func fleetClient(t testing.TB, size, capBytes int) (*mcp.ClientSession, *inventory.Store, *fleetManager) {
 	t.Helper()
 	manager := &fleetManager{size: size}
 	managers := map[string]fortinet.Manager{"fmg": manager}
@@ -67,7 +69,31 @@ func fleetClient(t *testing.T, size, capBytes int) (*mcp.ClientSession, *invento
 	cfg.Server.MaxResultBytes = capBytes
 	cfg.Profiles = []config.ProfileConfig{{Name: "fmg", Product: config.ProductFortiManager, ADOMs: []string{"test-adom-fleet"}}}
 	app := service.New(cfg, store, managers, nil)
-	return memorySession(t, New(app, cfg.Server, nil)), store, manager
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	audit := &AuditLog{output: io.Discard, logger: logger}
+	return memorySession(t, NewWithAudit(app, cfg.Server, logger, audit)), store, manager
+}
+
+// Include response encoding and the in-memory MCP round trip, without
+// charging the call for session setup, inventory refresh or log I/O.
+func BenchmarkClientStatus(b *testing.B) {
+	for _, size := range []int{10, 1200} {
+		session, _, _ := fleetClient(b, size, config.DefaultMaxResultBytes)
+		for _, view := range []string{"inventory", "exceptions"} {
+			b.Run(fmt.Sprintf("%d/%s", size, view), func(b *testing.B) {
+				req := &mcp.CallToolParams{Name: "inventory_status", Arguments: map[string]any{
+					"adom": "test-adom-fleet", "limit": 50, "view": view,
+				}}
+				b.ReportAllocs()
+				for b.Loop() {
+					result, err := session.CallTool(b.Context(), req)
+					if err != nil || result.IsError || len(result.Content) == 0 {
+						b.Fatal("bad inventory response", err, result)
+					}
+				}
+			})
+		}
+	}
 }
 
 func TestMCPPolicyIDPresence(t *testing.T) {

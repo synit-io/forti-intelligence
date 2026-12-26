@@ -228,7 +228,7 @@ func TestCheckWebFilterMapsPoliciesForCategoryAndURL(t *testing.T) {
 	if manager.ratingCalls != 0 || manager.profileReads != 1 || manager.globalReads != 1 || manager.statusReads != 1 {
 		t.Fatalf("reads rating=%d profiles=%d global=%d status=%d", manager.ratingCalls, manager.profileReads, manager.globalReads, manager.statusReads)
 	}
-	if _, err := app.RefreshInventory(context.Background()); err != nil {
+	if _, err := app.RefreshInventory(context.Background(), app.cfg.Server.MaxResultBytes); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := app.CheckWebFilter(context.Background(), CheckWebFilterInput{Category: "52", URL: "www.example.com"}); err != nil {

@@ -334,7 +334,7 @@ func (s *Store) Refresh(ctx context.Context) Snapshot {
 
 	// Deep copy: retained devices keep their interface and route slices, and
 	// later appends must not write into the published snapshot.
-	previous := s.cloneLocked()
+	previous := cloneSnapshot(s.ReadOnlySnapshot())
 	if s.lastCompletedAt().After(requestedAt) {
 		// A refresh that was already running when this request arrived has
 		// published a snapshot newer than the request. Re-running it would
@@ -1131,31 +1131,21 @@ func retryableInterfaceResult(result fortinet.InterfaceBatchResult) bool {
 	return false
 }
 
-// Snapshot returns the published inventory. Top-level slices are copies of
-// the struct headers, so replacing a device or ADOM in the result does not
-// change the store. Interface, route, and SD-WAN slices are shared with the
-// published snapshot and must not be mutated.
+// Snapshot copies the top-level rows so replacing a device or ADOM in the
+// result does not change the store. Nested slices and maps are shared with
+// the published snapshot and must not be mutated.
 func (s *Store) Snapshot() Snapshot {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.viewLocked()
+	return viewSnapshot(s.ReadOnlySnapshot())
 }
 
-// cloneLocked is the refresh's private copy. It does not share slices with
-// the published snapshot.
-func (s *Store) cloneLocked() Snapshot {
+// ReadOnlySnapshot borrows one published generation. Refresh replaces the
+// snapshot, so readers can keep using it after releasing the lock. All
+// rows, including top-level slice elements, must be treated as immutable.
+// Use Snapshot when returning or modifying top-level rows directly.
+func (s *Store) ReadOnlySnapshot() Snapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	snapshot := cloneSnapshot(s.snapshot)
-	if !s.startedAt.IsZero() {
-		snapshot.RefreshInProgress = true
-		snapshot.RefreshStartedAt = s.startedAt
-	}
-	return snapshot
-}
-
-func (s *Store) viewLocked() Snapshot {
-	snapshot := viewSnapshot(s.snapshot)
+	snapshot := s.snapshot
 	if !s.startedAt.IsZero() {
 		snapshot.RefreshInProgress = true
 		snapshot.RefreshStartedAt = s.startedAt

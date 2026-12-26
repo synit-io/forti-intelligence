@@ -363,11 +363,11 @@ func (s *Service) evictDNSLocked() {
 	}
 }
 
-func (s *Service) InventoryStatus(ctx context.Context) (inventory.Snapshot, error) {
+func (s *Service) InventoryStatus(q InventoryQuery, maxBytes int) (InventoryPage, error) {
 	if s.store == nil {
-		return inventory.Snapshot{}, fmt.Errorf("inventory store is not configured")
+		return InventoryPage{}, fmt.Errorf("inventory store is not configured")
 	}
-	return s.store.Snapshot(), nil
+	return s.PageInventory(s.store.ReadOnlySnapshot(), q, maxBytes)
 }
 
 // RefreshInventory refreshes the inventory and drops cached FortiManager
@@ -377,20 +377,18 @@ func (s *Service) InventoryStatus(ctx context.Context) (inventory.Snapshot, erro
 //
 // The refresh runs detached from the caller: a client that stops waiting
 // does not cancel it, which would publish a partial snapshot marked stale.
-// The call returns the inventory summary (as inventory_status without
-// interfaces, routes or raw records) when the refresh finished, or the
-// current summary with refresh_in_progress when the caller's wait ended
-// first.
-func (s *Service) RefreshInventory(ctx context.Context) (inventory.Snapshot, error) {
+// Return the first inventory page, using the current generation with
+// refresh_in_progress if the caller stops waiting.
+func (s *Service) RefreshInventory(ctx context.Context, maxBytes int) (InventoryPage, error) {
 	if s.store == nil {
-		return inventory.Snapshot{}, fmt.Errorf("inventory store is not configured")
+		return InventoryPage{}, fmt.Errorf("inventory store is not configured")
 	}
 	// Use a mutex to prevent concurrent refresh calls from spawning duplicate
 	// background refreshes. Only one caller triggers the actual refresh.
 	if !s.refreshMu.TryLock() {
 		// Another refresh is already in progress; return the current state
 		// and let the caller know a refresh is running
-		return s.ListFortiGates(ctx, "", "", false, false, false)
+		return s.InventoryStatus(InventoryQuery{}, maxBytes)
 	}
 	defer s.refreshMu.Unlock()
 	done := make(chan struct{})
@@ -410,7 +408,7 @@ func (s *Service) RefreshInventory(ctx context.Context) (inventory.Snapshot, err
 	case <-done:
 	case <-ctx.Done():
 	}
-	return s.ListFortiGates(ctx, "", "", false, false, false)
+	return s.InventoryStatus(InventoryQuery{}, maxBytes)
 }
 
 // WaitBackground blocks until refresh_inventory calls and web filter loads
@@ -470,15 +468,11 @@ func (s *Service) cacheWriteAllowed(epoch uint64) bool {
 }
 
 func (s *Service) ListFortiGates(ctx context.Context, profile, adom string, includeInterfaces, includeRoutes, includeRaw bool) (inventory.Snapshot, error) {
-	snapshot, err := s.InventoryStatus(ctx)
-	if err != nil {
-		return inventory.Snapshot{}, err
+	if s.store == nil {
+		return inventory.Snapshot{}, fmt.Errorf("inventory store is not configured")
 	}
-	return s.filterInventory(snapshot, InventoryQuery{Profile: profile, ADOM: adom, IncludeInterfaces: includeInterfaces, IncludeRoutes: includeRoutes, IncludeRaw: includeRaw})
-}
-
-func (s *Service) filterInventory(snapshot inventory.Snapshot, q InventoryQuery) (inventory.Snapshot, error) {
-	view, devices, err := s.scopeInventory(snapshot, q)
+	q := InventoryQuery{Profile: profile, ADOM: adom, IncludeInterfaces: includeInterfaces, IncludeRoutes: includeRoutes, IncludeRaw: includeRaw}
+	view, devices, err := s.scopeInventory(s.store.ReadOnlySnapshot(), q)
 	if err != nil {
 		return inventory.Snapshot{}, err
 	}
