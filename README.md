@@ -122,14 +122,16 @@ Fortinet’s [FortiOS 8.0 agentic AI protocol inspection](https://docs.fortinet.
 
 **Upgrading from 4.x?** Read the [5.0 upgrade guide](docs/configuration.md#upgrade-from-4x) before switching. Inventory is now paged, several results are smaller and some inputs have stricter checks.
 
-The commands below use [v5.0.1](https://github.com/synit-io/forti-intelligence/releases/tag/v5.0.1). This patch reduces memory use when paging through large inventories. No client or configuration changes are required when upgrading from 5.0.0. For a development build from an existing checkout, skip the first two commands and run `make build`. See [MCP evaluation](docs/mcp-evaluation.md) for repeatable offline checks.
+The commands below use [v5.0.2](https://github.com/synit-io/forti-intelligence/releases/tag/v5.0.2). This patch publishes the 33 default tool definitions in [tools.json](tools.json) and attaches the [MCPRush catalog](docs/mcp-evaluation.md#update-mcprush-for-a-release) to the GitHub release. The tools are unchanged from 5.0.1. No client or configuration changes are required.
+
+For a development build from an existing checkout, skip the first two commands and run `make build`. See [MCP evaluation](docs/mcp-evaluation.md) for repeatable offline checks.
 
 For the source build below, use Make and Go 1.27.5 or newer. CI and the release container build use Go 1.27.5. You can also run the container. You need an MCP client, network access to your appliances, and [least-privilege API accounts](docs/configuration.md#create-api-accounts). Core FortiManager reads target 7.4.x or newer. FortiAnalyzer 7.x or newer is optional for log workflows. Release-specific proxy resources and permissions still need verification on your appliances.
 
 Use [config.example.yaml](config.example.yaml) from the release you install. The commands below create a private copy for a new installation. Set the appliance URLs and allowed ADOMs, then supply its credential variables through your shell, MCP client, or deployment secret store. A `.env` file is not loaded automatically. If using FortiAnalyzer, set its profile `timezone`. Remove that profile for FortiManager-only use.
 
 ```sh
-git clone --branch v5.0.1 https://github.com/synit-io/forti-intelligence.git
+git clone --branch v5.0.2 https://github.com/synit-io/forti-intelligence.git
 cd forti-intelligence
 (umask 077; cat config.example.yaml > forti-intelligence.yaml)
 export FMG_USERNAME=api-readonly
@@ -137,7 +139,7 @@ export FMG_PASSWORD='replace-with-your-FortiManager-password'
 # Only if you retain the FortiAnalyzer profile:
 export FAZ_USERNAME=api-readonly
 export FAZ_PASSWORD='replace-with-your-FortiAnalyzer-password'
-make build VERSION=5.0.1
+make build VERSION=5.0.2
 ./bin/forti-intelligence --version
 ```
 
@@ -147,7 +149,7 @@ Edit the copied YAML and replace placeholder credentials before starting. Valida
 ./bin/forti-intelligence --check-config --config ./forti-intelligence.yaml
 ```
 
-The CLI and MCP initialization report the same version. Unversioned builds report `dev`. Pass `VERSION=5.0.1` to Make or `--build-arg VERSION=5.0.1` to Docker for this release. Follow the [deployment acceptance checklist](docs/operations.md#deployment-acceptance-checklist) after connecting.
+The CLI and MCP initialization report the same version. Unversioned builds report `dev`. Pass `VERSION=5.0.2` to Make or `--build-arg VERSION=5.0.2` to Docker for this release. Follow the [deployment acceptance checklist](docs/operations.md#deployment-acceptance-checklist) after connecting.
 
 Point your MCP client’s stdio configuration at the built binary.
 
@@ -171,7 +173,7 @@ If the client starts with a clean environment, add the credential variables to i
 
 For multiple appliance profiles, permissions, private CAs, Streamable HTTP, bearer authentication, and Docker, follow the [configuration and deployment guide](docs/configuration.md). For freshness, caching, partial reads, or slow requests, see [operations and diagnostics](docs/operations.md). Restrict MCP access to intended users and review your client's model-provider data-sharing settings before sending sensitive inventory, identities, or logs.
 
-For Linux on AMD64 or ARM64, [build locally](docs/configuration.md#build-the-container-locally) or [run `synitio/forti-intelligence:5.0.1`](docs/configuration.md#run-with-docker) from Docker Hub. Both use a shell-free [Docker Hardened Image](https://hub.docker.com/hardened-images/catalog/dhi/static/guides) and run as a non-root user. Running the published image requires no `dhi.io` account.
+For Linux on AMD64 or ARM64, [build locally](docs/configuration.md#build-the-container-locally) or [run `synitio/forti-intelligence:5.0.2`](docs/configuration.md#run-with-docker) from Docker Hub. Both use a shell-free [Docker Hardened Image](https://hub.docker.com/hardened-images/catalog/dhi/static/guides) and run as a non-root user. Running the published image requires no `dhi.io` account.
 
 ## MCP audit log
 

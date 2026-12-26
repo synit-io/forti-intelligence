@@ -157,12 +157,12 @@ For persistent `code -11: No permission for the resource` errors, use the profil
 
 ## Configure
 
-For a new installation, copy the [example configuration](../config.example.yaml) from the same checkout as the server. The first two commands check out `v5.0.1`. Skip them when you already have this checkout. Edit its appliance URLs, profile names, permitted ADOMs, and FortiAnalyzer timezone. Remove unused profiles and their environment references. For FortiAnalyzer alone, keep only the analyzer profile and set only its credential variables.
+For a new installation, copy the [example configuration](../config.example.yaml) from the same checkout as the server. The first two commands check out `v5.0.2`. Skip them when you already have this checkout. Edit its appliance URLs, profile names, permitted ADOMs, and FortiAnalyzer timezone. Remove unused profiles and their environment references. For FortiAnalyzer alone, keep only the analyzer profile and set only its credential variables.
 
 The loader rejects unknown keys and expands only references of the form `${ENV_VAR}`, **including ones in YAML comments**. Referenced variables must be present and nonempty. Remove unused references instead of commenting them out.
 
 ```sh
-git clone --branch v5.0.1 https://github.com/synit-io/forti-intelligence.git
+git clone --branch v5.0.2 https://github.com/synit-io/forti-intelligence.git
 cd forti-intelligence
 (umask 077; cat config.example.yaml > forti-intelligence.yaml)
 export FMG_USERNAME=api-readonly
@@ -181,7 +181,7 @@ Shared YAML settings can be defined under a top-level `defaults` anchor. Use a Y
 Build from the release checkout. Validate with the same configuration, transport and listen address you plan to use.
 
 ```sh
-make build VERSION=5.0.1
+make build VERSION=5.0.2
 ./bin/forti-intelligence --check-config --config ./forti-intelligence.yaml --transport http --listen 127.0.0.1:8080
 ```
 
@@ -308,7 +308,7 @@ With `http_trusted_proxy: true`, a proxy that terminates TLS or changes Host mus
 
 ### Run with Docker
 
-Use `synitio/forti-intelligence:5.0.1` from Docker Hub, or [build this checkout locally](#build-the-container-locally). The 5.0 release image uses Docker Hardened Images (DHI). Running the published image requires no `dhi.io` account. The earlier `4.1.0` image uses Distroless.
+Use `synitio/forti-intelligence:5.0.2` from Docker Hub, or [build this checkout locally](#build-the-container-locally). The 5.0 release image uses Docker Hardened Images (DHI). Running the published image requires no `dhi.io` account. The earlier `4.1.0` image uses Distroless.
 
 For this example add the following setting under the **existing** `server:` block and set a nonempty `FORTI_MCP_HTTP_TOKEN` in the shell or deployment secret store. Exporting the variable alone does not enable bearer authentication.
 
@@ -320,7 +320,7 @@ server:
 Set `server.listen_address` to `"0.0.0.0:8080"` for this container so the automatic health check uses the same address/port settings as the server. Provide the credentials for the profiles you kept. The command below publishes the authenticated service on host localhost only.
 
 ```sh
-docker pull synitio/forti-intelligence:5.0.1
+docker pull synitio/forti-intelligence:5.0.2
 docker run --rm \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
   --user "$(id -u):$(id -g)" \
@@ -329,7 +329,7 @@ docker run --rm \
   --env FMG_USERNAME --env FMG_PASSWORD \
   --env FAZ_USERNAME --env FAZ_PASSWORD \
   --env FORTI_MCP_HTTP_TOKEN \
-  synitio/forti-intelligence:5.0.1
+  synitio/forti-intelligence:5.0.2
 ```
 
 The image starts Streamable HTTP on `0.0.0.0:8080` and loads `/etc/forti-intelligence/config.yaml` by default. The image user is UID 65532. This example uses your non-root host UID/GID to read the owner-only configuration. Mount any private CA files at their YAML paths and make them readable by the container user.
