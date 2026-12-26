@@ -423,16 +423,7 @@ func (s *Store) Refresh(ctx context.Context) Snapshot {
 		}
 		return next.ADOMs[i].ADOM.Name < next.ADOMs[j].ADOM.Name
 	})
-	sort.Slice(next.Devices, func(i, j int) bool {
-		left, right := next.Devices[i], next.Devices[j]
-		if left.Profile != right.Profile {
-			return left.Profile < right.Profile
-		}
-		if left.ADOM != right.ADOM {
-			return left.ADOM < right.ADOM
-		}
-		return left.Name < right.Name
-	})
+	slices.SortFunc(next.Devices, compareDeviceScope)
 	sort.Slice(next.Profiles, func(i, j int) bool {
 		return next.Profiles[i].Profile < next.Profiles[j].Profile
 	})
@@ -846,6 +837,14 @@ func (s *Store) refreshADOM(ctx context.Context, name string, manager fortinet.M
 		result.errors = append(result.errors, refreshErrorFrom(name, adom.Name, device.Name, "", stage, err, attempts))
 	}
 
+	// Group and package names are local to this ADOM. Index the edges once
+	// and keep incomplete reads on the existing per-device fallback path.
+	var parents map[string][]fortinet.PackageMember
+	if !groupsIncomplete {
+		parents = groupParents(groups)
+	}
+	targets := packageTargetsByMember(packages)
+	result.devices = make([]fortinet.Device, 0, len(devices))
 	routeTargets := make([]fortinet.RouteTarget, 0, len(devices))
 	for index := range devices {
 		device := &devices[index]
@@ -888,7 +887,7 @@ func (s *Store) refreshADOM(ctx context.Context, name string, manager fortinet.M
 				device.Groups = append([]string(nil), previousDevice.Groups...)
 			}
 		} else {
-			device.Groups, device.GroupScopes = groupsForDevice(groups, device.Name)
+			device.Groups, device.GroupScopes = groupsForDevice(parents, device.Name)
 		}
 		if packageErr != nil {
 			if hasPrevious {
@@ -896,7 +895,7 @@ func (s *Store) refreshADOM(ctx context.Context, name string, manager fortinet.M
 				device.Packages = append([]string(nil), previousDevice.Packages...)
 			}
 		} else {
-			device.PackageTargets = packageTargetsForDevice(packages, *device)
+			device.PackageTargets = packageTargetsForDevice(targets, *device)
 			device.Packages = packageNamesForTargets(device.PackageTargets)
 		}
 		result.devices = append(result.devices, *device)
@@ -1361,35 +1360,56 @@ func (s *Store) lastCompletedAt() time.Time {
 	return s.completedAt
 }
 
-func packageTargetsForDevice(packages []fortinet.PolicyPackage, device fortinet.Device) []fortinet.PackageTarget {
-	result := make([]fortinet.PackageTarget, 0, len(packages))
-	seen := make(map[string]struct{})
+func packageTargetsByMember(packages []fortinet.PolicyPackage) map[string][]fortinet.PackageTarget {
+	targets := make(map[string][]fortinet.PackageTarget)
 	for _, pkg := range packages {
-		if len(pkg.Members) == 0 {
-			// FortiManager reports a package scope only for the devices a
-			// package is installed on; a package without scope members is
-			// unassigned. Treating it as installed everywhere would report its
-			// policies as active on every device.
-			continue
-		}
+		// A package with no members is unassigned.
 		for _, member := range pkg.Members {
-			for _, vdom := range MemberVDOMs(device, member) {
-				target := fortinet.PackageTarget{Package: pkg.Name, VDOM: vdom}
-				if _, exists := seen[target.Package+"\x00"+target.VDOM]; exists {
-					continue
-				}
-				result = append(result, target)
-				seen[target.Package+"\x00"+target.VDOM] = struct{}{}
+			targets[member.Device] = append(targets[member.Device], fortinet.PackageTarget{Package: pkg.Name, VDOM: member.VDOM})
+		}
+	}
+	return targets
+}
+
+func packageTargetsForDevice(targets map[string][]fortinet.PackageTarget, device fortinet.Device) []fortinet.PackageTarget {
+	result := make([]fortinet.PackageTarget, 0, len(targets[device.Name]))
+	seen := make(map[fortinet.PackageTarget]bool)
+	add := func(target fortinet.PackageTarget) {
+		if !seen[target] {
+			seen[target] = true
+			result = append(result, target)
+		}
+	}
+	for _, target := range targets[device.Name] {
+		add(target)
+	}
+	if device.GroupScopes == nil {
+		for _, group := range device.Groups {
+			for _, target := range targets[group] {
+				add(target)
 			}
 		}
 	}
-	sort.Slice(result, func(i, j int) bool {
-		if result[i].Package != result[j].Package {
-			return result[i].Package < result[j].Package
+	for _, group := range device.GroupScopes {
+		// A name matching the device itself is always a direct assignment.
+		if group.Device == device.Name {
+			continue
 		}
-		return result[i].VDOM < result[j].VDOM
+		for _, target := range targets[group.Device] {
+			if vdom, ok := intersectVDOM(target.VDOM, group.VDOM); ok {
+				target.VDOM = vdom
+				add(target)
+			}
+		}
+	}
+	slices.SortFunc(result, func(a, b fortinet.PackageTarget) int {
+		return cmp.Or(strings.Compare(a.Package, b.Package), strings.Compare(a.VDOM, b.VDOM))
 	})
 	return result
+}
+
+func intersectVDOM(a, b string) (string, bool) {
+	return cmp.Or(a, b), a == "" || b == "" || a == b
 }
 
 func packageNamesForTargets(targets []fortinet.PackageTarget) []string {
@@ -1417,29 +1437,37 @@ func MemberVDOMs(device fortinet.Device, member fortinet.PackageMember) []string
 	}
 	var result []string
 	for _, group := range device.GroupScopes {
-		if group.Device == member.Device && (member.VDOM == "" || group.VDOM == "" || group.VDOM == member.VDOM) {
-			result = append(result, cmp.Or(member.VDOM, group.VDOM))
+		if group.Device != member.Device {
+			continue
+		}
+		if vdom, ok := intersectVDOM(member.VDOM, group.VDOM); ok {
+			result = append(result, vdom)
 		}
 	}
 	return result
 }
 
-func groupsForDevice(groups []fortinet.DeviceGroup, device string) ([]string, []fortinet.PackageMember) {
+func groupParents(groups []fortinet.DeviceGroup) map[string][]fortinet.PackageMember {
 	parents := map[string][]fortinet.PackageMember{}
 	for _, group := range groups {
 		for _, member := range group.Members {
 			parents[member.Device] = append(parents[member.Device], fortinet.PackageMember{Device: group.Name, VDOM: member.VDOM})
 		}
 	}
+	return parents
+}
+
+func groupsForDevice(parents map[string][]fortinet.PackageMember, device string) ([]string, []fortinet.PackageMember) {
 	seen := map[fortinet.PackageMember]bool{}
 	queue := []fortinet.PackageMember{{Device: device}}
 	for i := 0; i < len(queue); i++ {
 		child := queue[i]
 		for _, parent := range parents[child.Device] {
-			if child.VDOM != "" && parent.VDOM != "" && child.VDOM != parent.VDOM {
+			vdom, ok := intersectVDOM(parent.VDOM, child.VDOM)
+			if !ok {
 				continue
 			}
-			parent.VDOM = cmp.Or(parent.VDOM, child.VDOM)
+			parent.VDOM = vdom
 			if !seen[parent] {
 				seen[parent] = true
 				queue = append(queue, parent)
@@ -1563,14 +1591,27 @@ func previousADOMDevices(snapshot Snapshot, profile, adom string) []fortinet.Dev
 	return result
 }
 
+// Publication and lookup must use the same ordering. Serial numbers
+// distinguish devices within a run of identical names in one scope.
+func compareDeviceScope(a, b fortinet.Device) int {
+	return cmp.Or(strings.Compare(a.Profile, b.Profile), strings.Compare(a.ADOM, b.ADOM), strings.Compare(a.Name, b.Name))
+}
+
 func previousDevice(snapshot Snapshot, current fortinet.Device) (fortinet.Device, bool) {
 	// A missing serial, a replacement or a changed HA member cannot prove
 	// continuity. Keep the newly read metadata and discard old associations.
 	if strings.TrimSpace(current.Serial) == "" {
 		return fortinet.Device{}, false
 	}
-	for _, device := range snapshot.Devices {
-		if device.Profile == current.Profile && device.ADOM == current.ADOM && device.Name == current.Name && device.Serial == current.Serial {
+	start, found := slices.BinarySearchFunc(snapshot.Devices, current, compareDeviceScope)
+	if !found {
+		return fortinet.Device{}, false
+	}
+	for _, device := range snapshot.Devices[start:] {
+		if compareDeviceScope(device, current) != 0 {
+			break
+		}
+		if device.Serial == current.Serial {
 			return device, true
 		}
 	}
