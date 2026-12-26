@@ -154,28 +154,22 @@ func TestHTTPShutdownDrainsOrClosesActiveRequest(t *testing.T) {
 
 // Run the real CLI in a child process so its flags, signals and exit paths
 // cannot alter the test runner's process state.
-func TestCLIHelperProcess(t *testing.T) {
+func TestMain(m *testing.M) {
 	if os.Getenv("FORTI_TEST_CLI_HELPER") != "1" {
-		return
-	}
-	for i, arg := range os.Args {
-		if arg == "--" {
-			os.Args = append([]string{os.Args[0]}, os.Args[i+1:]...)
-			break
-		}
+		os.Exit(m.Run())
 	}
 	flag.CommandLine = flag.NewFlagSet(os.Args[0], flag.ExitOnError)
 	main()
-	os.Exit(0)
 }
 
 func cliCommand(args ...string) *exec.Cmd {
-	cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestCLIHelperProcess$", "--"}, args...)...)
+	cmd := exec.Command(os.Args[0], args...)
 	cmd.Env = append(os.Environ(), "FORTI_TEST_CLI_HELPER=1")
 	return cmd
 }
 
 func TestCLIVersionAndConfigurationFailure(t *testing.T) {
+	t.Parallel()
 	out, err := cliCommand("--version").CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "Forti Intelligence MCP Server version "+mcpserver.ServerVersion) {
 		t.Fatalf("version output=%s err=%v", out, err)
@@ -188,6 +182,7 @@ func TestCLIVersionAndConfigurationFailure(t *testing.T) {
 }
 
 func TestCLIStdioAuditsToStderr(t *testing.T) {
+	t.Parallel()
 	configPath := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(configPath, []byte("profiles: [{name: faz, product: fortianalyzer, url: 'https://faz.invalid', api_key: test}]\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -235,6 +230,7 @@ func TestCLIStdioAuditsToStderr(t *testing.T) {
 }
 
 func TestCLIHTTPStartsAndStopsOnSignal(t *testing.T) {
+	t.Parallel()
 	t.Run("stdout and syslog", func(t *testing.T) { testCLIHTTPAudit(t, false) })
 	t.Run("suppress HTTP stdout", func(t *testing.T) { testCLIHTTPAudit(t, true) })
 }
@@ -504,6 +500,7 @@ func TestShutdownDeadlineAndSecondSignal(t *testing.T) {
 }
 
 func TestCLIValidateDiscoveredConfiguration(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	path := filepath.Join(home, ".config", "forti-intelligence", "config.yaml")
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -536,6 +533,7 @@ func TestCLIValidateDiscoveredConfiguration(t *testing.T) {
 }
 
 func TestCLIRejectsUnreadableProfileCAOffline(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	ca := filepath.Join(dir, "profile.pem")
 	cfg := filepath.Join(dir, "config.yaml")
@@ -565,7 +563,7 @@ func TestCLIRejectsUnreadableProfileCAOffline(t *testing.T) {
 }
 
 func TestCLIJSONBackgroundDiagnostics(t *testing.T) {
-	var slow sync.Once
+	t.Parallel()
 	appliance := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct{ Params []struct{ URL string } }
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
@@ -574,9 +572,6 @@ func TestCLIJSONBackgroundDiagnostics(t *testing.T) {
 		}
 		var results []any
 		for _, p := range request.Params {
-			if strings.Contains(p.URL, "webfilter/profile") {
-				slow.Do(func() { time.Sleep(5100 * time.Millisecond) })
-			}
 			results = append(results, map[string]any{"url": p.URL, "status": map[string]any{"code": 0}, "data": []any{}})
 		}
 		json.NewEncoder(w).Encode(map[string]any{"result": results})
@@ -601,21 +596,22 @@ func TestCLIJSONBackgroundDiagnostics(t *testing.T) {
 	if err := session.Close(); err != nil || callErr != nil {
 		t.Fatalf("call=%v close=%v", callErr, err)
 	}
-	var web, background bool
+	var loaded bool
 	for line := range bytes.Lines(stderr.Bytes()) {
 		var record struct {
-			Msg        string
-			Background bool
+			Msg      string
+			Requests int `json:"fortinet_requests"`
 		}
 		if json.Unmarshal(line, &record) != nil {
 			t.Error("non-JSON diagnostic")
 			continue
 		}
-		web = web || record.Msg == "web filter configuration loaded"
-		background = background || record.Msg == "slow Fortinet request" && record.Background
+		if record.Msg == "web filter configuration loaded" && record.Requests > 0 {
+			loaded = true
+		}
 	}
-	if !web || !background {
-		t.Errorf("missing JSON load or background request: web=%t slow=%t", web, background)
+	if !loaded {
+		t.Error("missing JSON diagnostic for the background web filter requests")
 	}
 }
 

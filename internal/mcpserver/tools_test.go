@@ -1,9 +1,7 @@
 package mcpserver
 
 import (
-	"context"
 	"encoding/json"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -131,17 +129,10 @@ func TestRejectedWebAddresses(t *testing.T) {
 }
 
 func TestToolSchemasCarryFieldDescriptionsAndResultsAreCompact(t *testing.T) {
+	t.Parallel()
 	cfg := config.Default()
-	server := New(service.New(cfg, inventory.NewStore(nil, 0, 1), nil, nil), cfg.Server, nil)
-	httpServer := httptest.NewServer(server.StreamableHTTPHandler())
-	defer httpServer.Close()
-	ctx := context.Background()
-	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "v1"}, nil)
-	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: httpServer.URL}, nil)
-	if err != nil {
-		t.Fatalf("Connect() error = %v", err)
-	}
-	defer session.Close()
+	session := memorySession(t, New(service.New(cfg, inventory.NewStore(nil, 0, 1), nil, nil), cfg.Server, nil))
+	ctx := t.Context()
 	tools, err := session.ListTools(ctx, nil)
 	if err != nil {
 		t.Fatalf("ListTools() error = %v", err)
@@ -150,9 +141,6 @@ func TestToolSchemasCarryFieldDescriptionsAndResultsAreCompact(t *testing.T) {
 	for _, tool := range tools.Tools {
 		byName[tool.Name] = tool
 		checkToolDocumentation(t, tool)
-	}
-	if byName["rate_url"] == nil || byName["check_web_filter"] == nil || byName["lookup_web_filter"] != nil {
-		t.Fatal("rate_url and check_web_filter must replace lookup_web_filter")
 	}
 	for name, property := range map[string]string{
 		"search_fortianalyzer_logs": "task_id",

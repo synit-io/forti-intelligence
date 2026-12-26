@@ -37,6 +37,7 @@ func decodeRPC(t *testing.T, r *http.Request) (map[string]any, map[string]any) {
 }
 
 func TestRPCRetriesTransientGetFailures(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		request, _ := decodeRPC(t, r)
@@ -283,13 +284,6 @@ func TestCategoryReferenceParsing(t *testing.T) {
 	}
 }
 
-func TestLogSearchStateReadsTotalLinesAndReturnLines(t *testing.T) {
-	progress, total, complete := logSearchState(map[string]any{"percentage": 100, "total-lines": 7, "return-lines": 2, "data": []any{map[string]any{}, map[string]any{}}})
-	if progress != 100 || total != 7 || !complete {
-		t.Fatalf("state = %d %d %v", progress, total, complete)
-	}
-}
-
 func TestFortiAnalyzerSearchConvertsTimezoneAndResumesTask(t *testing.T) {
 	var submits, fetches int
 	var sentRange map[string]any
@@ -504,6 +498,7 @@ func TestFortiAnalyzerSearchFallsBackToLegacyTimeFormat(t *testing.T) {
 // polling; a search still running at the deadline is reported as timed out
 // with its task ID, never as a finished search without records.
 func TestFortiAnalyzerRunningSearchIsNotReportedAsEmpty(t *testing.T) {
+	t.Parallel()
 	var polls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		request, parameter := decodeRPC(t, r)
@@ -544,6 +539,7 @@ func TestFortiAnalyzerRunningSearchIsNotReportedAsEmpty(t *testing.T) {
 }
 
 func TestFortiAnalyzerSearchReturnsPartialDataWhenPollBudgetEnds(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		request, parameter := decodeRPC(t, r)
 		resource, _ := parameter["url"].(string)

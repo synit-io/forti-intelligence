@@ -97,6 +97,7 @@ func BenchmarkClientStatus(b *testing.B) {
 }
 
 func TestMCPPolicyIDPresence(t *testing.T) {
+	t.Parallel()
 	session, _, m := fleetClient(t, 1, config.DefaultMaxResultBytes)
 	for _, tool := range []string{"list_firewall_policies", "get_policy_usage", "get_firewall_sessions"} {
 		for _, id := range []any{0, -1, nil, 4} {
@@ -124,6 +125,7 @@ func TestMCPPolicyIDPresence(t *testing.T) {
 }
 
 func TestMCPInventoryContinuation(t *testing.T) {
+	t.Parallel()
 	const size = 1200
 	session, store, _ := fleetClient(t, size, config.DefaultMaxResultBytes)
 	full, _ := json.Marshal(store.Snapshot())
@@ -201,6 +203,7 @@ func TestMCPInventoryContinuation(t *testing.T) {
 }
 
 func TestInventoryShrinksPagesWithoutSkippingRows(t *testing.T) {
+	t.Parallel()
 	const capBytes = 64 << 10
 	session, _, m := fleetClient(t, 140, capBytes)
 	for _, args := range []map[string]any{{"destination_ip": "not-an-ip"}, {"source_ip": "192.0.2.0/24"}, {"source_port": 0}, {"destination_port": 65536}, {"policy_id": nil}} {

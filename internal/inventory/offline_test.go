@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -75,13 +74,13 @@ func TestOfflineDeviceReadFailureKeepsProfileFreshAndRetainsData(t *testing.T) {
 }
 
 type blockingManager struct {
-	slowADOMManager
+	refreshTestManager
 	release chan struct{}
-	entered atomic.Bool
+	entered chan struct{}
 }
 
 func (m *blockingManager) ListADOMs(ctx context.Context) ([]fortinet.ADOM, error) {
-	m.entered.Store(true)
+	close(m.entered)
 	select {
 	case <-m.release:
 	case <-ctx.Done():
@@ -91,16 +90,17 @@ func (m *blockingManager) ListADOMs(ctx context.Context) ([]fortinet.ADOM, error
 }
 
 func TestSnapshotReportsLoadingUntilFirstRefreshCompletes(t *testing.T) {
-	manager := &blockingManager{release: make(chan struct{})}
+	manager := &blockingManager{release: make(chan struct{}), entered: make(chan struct{})}
 	store := NewStore(map[string]fortinet.Manager{"fmg": manager}, time.Hour, 1)
 	refreshed := make(chan struct{})
 	store.SetAfterRefresh(func(context.Context, Snapshot) { close(refreshed) })
 	ctx := t.Context()
 	defer store.Stop()
 	store.Start(ctx)
-	deadline := time.Now().Add(time.Second)
-	for !manager.entered.Load() && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+	select {
+	case <-manager.entered:
+	case <-time.After(time.Second):
+		t.Fatal("first refresh did not start")
 	}
 	snapshot := store.Snapshot()
 	if !snapshot.GeneratedAt.IsZero() || !snapshot.RefreshInProgress || snapshot.RefreshStartedAt.IsZero() {

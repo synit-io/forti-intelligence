@@ -1,11 +1,13 @@
 package fortinet
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"log"
+	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,64 +18,89 @@ import (
 )
 
 func TestLaneServesInteractiveBeforeBackground(t *testing.T) {
-	var lane requestLane
-	if err := lane.acquire(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	order := make(chan string, 2)
-	background := WithBackgroundPriority(context.Background())
-	go func() {
-		_ = lane.acquire(background)
-		order <- "background"
+	synctest.Test(t, func(t *testing.T) {
+		var lane requestLane
+		if err := lane.acquire(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		order := make(chan string, 2)
+		background := WithBackgroundPriority(t.Context())
+		go func() {
+			_ = lane.acquire(background)
+			order <- "background"
+			lane.release()
+		}()
+		synctest.Wait()
+		go func() {
+			_ = lane.acquire(t.Context())
+			order <- "interactive"
+			lane.release()
+		}()
+		synctest.Wait()
 		lane.release()
-	}()
-	time.Sleep(20 * time.Millisecond)
-	go func() {
-		_ = lane.acquire(context.Background())
-		order <- "interactive"
-		lane.release()
-	}()
-	time.Sleep(20 * time.Millisecond)
-	lane.release()
-	if first, second := <-order, <-order; first != "interactive" || second != "background" {
-		t.Fatalf("order = %s, %s; want interactive first", first, second)
-	}
+		if first, second := <-order, <-order; first != "interactive" || second != "background" {
+			t.Fatalf("order = %s, %s; want interactive first", first, second)
+		}
 
-	// A waiter that gives up leaves the queue; the lane stays usable.
-	if err := lane.acquire(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
-	if err := lane.acquire(ctx); err == nil {
-		t.Fatal("acquire on a busy lane must fail when its context ends")
-	}
-	lane.release()
-	if err := lane.acquire(context.Background()); err != nil {
-		t.Fatalf("lane unusable after abandoned waiter: %v", err)
-	}
-	lane.release()
+		// A waiter that gives up leaves the queue; the lane stays usable.
+		if err := lane.acquire(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		defer cancel()
+		if err := lane.acquire(ctx); err == nil {
+			t.Fatal("acquire on a busy lane must fail when its context ends")
+		}
+		lane.release()
+		if err := lane.acquire(t.Context()); err != nil {
+			t.Fatalf("lane unusable after abandoned waiter: %v", err)
+		}
+		lane.release()
+	})
 }
 
 func TestRequestCounterCountsAppliance(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		request, _ := decodeRPC(t, r)
-		_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": []any{map[string]any{"status": map[string]any{"code": 0}, "data": []any{}}}})
-	}))
-	defer server.Close()
-	client, err := NewFortiManager(apiKeyProfile("fmg", config.ProductFortiManager, server.URL))
+	client, err := NewFortiManager(apiKeyProfile("fmg", config.ProductFortiManager, "https://lab.invalid"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, stats := WithRequestStats(context.Background())
-	for range 3 {
-		if _, err := client.Read(ctx, "/sys/status", nil); err != nil {
-			t.Fatal(err)
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		defer log.SetFlags(log.Flags())
+		defer log.SetOutput(log.Writer())
+		defer slog.SetDefault(slog.Default())
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+
+		// Only the request at the documented five-second boundary should log a warning.
+		const resource = "/pm/config/adom/test-adom-one/obj/webfilter/profile"
+		ctx, stats := WithRequestStats(WithBackgroundPriority(t.Context()))
+		for _, req := range []struct {
+			path  string
+			delay time.Duration
+		}{
+			{"/sys/status", 0},
+			{"/sys/status", 5*time.Second - time.Nanosecond},
+			{resource, 5 * time.Second},
+		} {
+			client.rpc.httpClient.Transport = priorityTransport(func(*http.Request) (*http.Response, error) {
+				time.Sleep(req.delay)
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"result":[{"data":[],"status":{"code":0}}]}`))}, nil
+			})
+			if _, err := client.Read(ctx, req.path, nil); err != nil {
+				t.Fatal(err)
+			}
 		}
-	}
-	if snapshot := stats.Snapshot(); snapshot.Requests != 3 || snapshot.SlowestResource != "/sys/status" {
-		t.Fatalf("stats = %#v, want 3 requests with /sys/status as slowest resource", snapshot)
-	}
+		if got := stats.Snapshot(); got.Requests != 3 || got.Slowest != 5*time.Second || got.SlowestResource != resource {
+			t.Fatalf("request stats = %+v", got)
+		}
+		var warning struct {
+			Level, Msg, Resource string
+			Background           bool
+		}
+		if err := json.Unmarshal(logs.Bytes(), &warning); err != nil || warning.Level != "WARN" || warning.Msg != "slow Fortinet request" || warning.Resource != resource || !warning.Background {
+			t.Fatalf("expected one slow background request warning, got %s", logs.Bytes())
+		}
+	})
 }
 
 type priorityTransport func(*http.Request) (*http.Response, error)

@@ -50,6 +50,7 @@ func (a *recoveryAnalyzer) SearchLogs(context.Context, fortinet.LogSearchRequest
 func (*recoveryAnalyzer) Read(context.Context, string, map[string]any) (any, error) { return nil, nil }
 
 func TestMCPLogFailureRetainsTypedState(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		result      fortinet.LogSearchResult
@@ -236,6 +237,7 @@ func checkToolManifest(t *testing.T, init *mcp.InitializeResult, catalog json.Ra
 }
 
 func TestAdvertisedConstraintsPreserveNormalization(t *testing.T) {
+	t.Parallel()
 	cfg := config.Default()
 	server := New(service.New(cfg, inventory.NewStore(nil, 0, 1), nil, nil), cfg.Server, nil)
 	tools, err := memorySession(t, server).ListTools(context.Background(), nil)

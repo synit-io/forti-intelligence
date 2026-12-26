@@ -15,6 +15,7 @@ import (
 )
 
 func TestInterfaceRetryBudget(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		status int
@@ -24,6 +25,7 @@ func TestInterfaceRetryBudget(t *testing.T) {
 		{"mixed failures", 429, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var interfaces, root, blue atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var request struct{ Params []struct{ URL string } }

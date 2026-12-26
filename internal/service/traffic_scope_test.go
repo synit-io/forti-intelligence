@@ -42,12 +42,14 @@ func TestSourcePortBoundsGroupsAndNegation(t *testing.T) {
 			})
 		}
 	}
-	app, _ := lookupFixture(t, []fortinet.FirewallPolicy{lanToWAN(1, "accept", "paired")}, nil, []fortinet.ServiceObject{
-		{Name: "paired", Protocol: "TCP", TCPPortRange: "443:1000-2000 443:3000-4000"},
+	app, _ := lookupFixture(t, []fortinet.FirewallPolicy{lanToWAN(1, "accept", "paired"), lanToWAN(2, "deny", "ALL")}, nil, []fortinet.ServiceObject{
+		{Name: "paired", Protocol: "TCP/UDP/SCTP", TCPPortRange: "443:1000-2000 443:3000-4000"},
 	})
-	out := lookup(t, app, PolicyLookupInput{SourcePort: 3500})
-	if out.Decisions[0].PolicyID != 1 {
-		t.Fatalf("second paired range ignored: %+v", out.Decisions)
+	for _, tc := range []struct{ port, policyID int }{{53, 2}, {3500, 1}} {
+		out := lookup(t, app, PolicyLookupInput{SourcePort: tc.port})
+		if len(out.Decisions) != 1 || out.Decisions[0].PolicyID != tc.policyID {
+			t.Fatalf("source port %d: decisions=%+v, want policy %d", tc.port, out.Decisions, tc.policyID)
+		}
 	}
 }
 
@@ -96,13 +98,15 @@ func TestPolicyLookupSeparatesOverlappingVDOMs(t *testing.T) {
 	if len(out.Decisions) != 2 || len(out.LiveLookups) != 2 {
 		t.Fatalf("overlap collapsed: %+v", out)
 	}
+	want := map[string]int{"root": 7, "blue": 9}
 	for _, decision := range out.Decisions {
-		if decision.VDOM == "blue" && decision.PolicyID != 9 || decision.VDOM == "root" && decision.PolicyID != 7 {
+		if id, ok := want[decision.VDOM]; !ok || decision.PolicyID != id {
 			t.Fatalf("decision crossed VDOMs: %+v", decision)
 		}
+		delete(want, decision.VDOM)
 	}
 	for _, live := range out.LiveLookups {
-		if live.Agreement != "agrees" {
+		if live.Agreement != "agrees" || live.StaticFirstMatch == nil || live.PolicyID == nil || *live.StaticFirstMatch != *live.PolicyID {
 			t.Fatalf("wrong scoped comparison: %+v", live)
 		}
 	}

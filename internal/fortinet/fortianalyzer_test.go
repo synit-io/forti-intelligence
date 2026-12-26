@@ -13,14 +13,18 @@ import (
 )
 
 func TestLogSearchCountDescribesReturnedPage(t *testing.T) {
-	for _, size := range []int{0, 2} {
+	for _, tc := range []struct {
+		totalKey string
+		size     int
+	}{{"total-count", 0}, {"total-lines", 2}} {
+		size := tc.size
 		records := make([]any, size)
 		for i := range records {
 			records[i] = map[string]any{"srcip": "10.0.0.1"}
 		}
-		result := logSearchResult("faz", LogSearchRequest{Limit: 25}, "", "42", 0, 25, map[string]any{"total-count": 100, "percentage": 100, "data": records}, false, nil)
-		if result.Count != size || result.TotalCount != 100 {
-			t.Fatalf("count=%d total=%d, want %d/100", result.Count, result.TotalCount, size)
+		result := logSearchResult("faz", LogSearchRequest{Limit: 25}, "", "42", 0, 25, map[string]any{tc.totalKey: 100, "return-lines": size, "percentage": 100, "data": records}, false, nil)
+		if !result.Complete || result.Progress != 100 || result.Count != size || result.TotalCount != 100 {
+			t.Fatalf("%s: expected a complete page with %d of 100 records, got %+v", tc.totalKey, size, result)
 		}
 	}
 }
