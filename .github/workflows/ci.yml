@@ -46,6 +46,8 @@ jobs:
           go-version-file: go.mod
       - run: go test -race ./...
       - run: go vet ./...
+      - name: Test release catalog preparation
+        run: python3 -B -m unittest discover -s scripts
       - name: Exercise catalog and result fixtures
         run: scripts/evaluate-mcp.sh "$RUNNER_TEMP/forti-evaluation"
       - name: Test Prometheus alert rules

@@ -1,0 +1,27 @@
+name: Prepare MCPRush tools
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+concurrency: mcprush-release-${{ github.event.release.id }}
+
+jobs:
+  catalog:
+    if: github.repository == 'synit-io/forti-intelligence'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Attach the default catalog and summarize tool changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/mcprush_release.py
