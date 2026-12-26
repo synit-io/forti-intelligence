@@ -67,22 +67,34 @@ def previous_stable(current, pages):
     )
 
 
-def asset_catalog(release):
-    for item in release["assets"]:
-        if item["name"] == ASSET:
-            return catalog(api(f"releases/assets/{item['id']}", "-H", "Accept: application/octet-stream"))
-    return None
+def find_asset(release, name=ASSET):
+    return next((a for a in release["assets"] if a["name"] == name), None)
+
+
+def check_asset(release, asset_id, name=ASSET):
+    item = find_asset(release, name)
+    if not item or item["id"] != asset_id or item["state"] != "uploaded":
+        raise ValueError(f"{name} is missing, incomplete or replaced")
+    return item
+
+
+def read_catalog(asset_id):
+    return catalog(api(f"releases/assets/{asset_id}", "-H", "Accept: application/octet-stream"))
 
 
 def baseline(previous):
     if previous is None:
         return None
-    old = asset_catalog(previous)
-    if old is None and previous["tag_name"] == "v5.0.1":
+    item = find_asset(previous)
+    if item is not None:
+        if item["state"] != "uploaded" or is_pending(item):
+            return None
+        return read_catalog(item["id"])
+    if previous["tag_name"] == "v5.0.1":
         manifest = api(f"contents/tools.json?ref={FIRST_MANIFEST}", "-H",
                        "Accept: application/vnd.github.raw+json")
         return catalog(manifest["tools"])
-    return old
+    return None
 
 
 def summary(current, previous, old):
@@ -132,16 +144,82 @@ def verified_release(event, sha):
     return release
 
 
-def upload_catalog(release_id, tools):
-    # Upload by release ID. The returned asset ID lets us undo just this upload.
+def pending_name(release_id, run_id, attempt):
+    return f"mcprush-pending-{release_id}-{run_id}-{attempt}.json"
+
+
+def pending_label(pending, asset_id):
+    # A replacement must not inherit cleanup eligibility by copying a label.
+    return f"{pending} (asset {asset_id})"
+
+
+def is_pending(item):
+    return (item.get("label") or "").startswith("mcprush-pending-")
+
+
+def upload_catalog(release_id, name, tools):
     repo = os.environ["GITHUB_REPOSITORY"]
-    url = f"https://uploads.github.com/repos/{repo}/releases/{release_id}/assets?name={ASSET}"
+    url = f"https://uploads.github.com/repos/{repo}/releases/{release_id}/assets?name={name}"
     with tempfile.TemporaryDirectory() as directory:
         file = Path(directory) / ASSET
         file.write_text(json.dumps(tools, separators=(",", ":")) + "\n")
         result = subprocess.check_output(["gh", "api", url, "--method", "POST",
                                           "-H", "Content-Type: application/json", "--input", str(file)])
     return json.loads(result)["id"]
+
+
+def cleanup(release_id, asset_id, pending):
+    # Re-read ownership on every retry, including when a DELETE response was lost.
+    for attempt in range(3):
+        try:
+            release = api(f"releases/{release_id}")
+            item = next((a for a in release["assets"] if a["id"] == asset_id), None)
+            if not item or not owned_upload(item, pending):
+                return
+            api(f"releases/assets/{asset_id}", "--method", "DELETE")
+            return
+        except subprocess.CalledProcessError:
+            if attempt == 2:
+                raise
+            time.sleep(2 ** attempt)
+
+
+def owned_upload(item, pending):
+    if (item.get("uploader") or {}).get("login") != "github-actions[bot]":
+        return False
+    return item["name"] == pending or (
+        item["name"] == ASSET and item.get("label") == pending_label(pending, item["id"])
+    )
+
+
+def recover(run):
+    # An interrupted runner may never have received the upload response.
+    pages = api("releases?per_page=100", "--paginate", "--slurp")
+    for page in pages:
+        for release in page:
+            pending = pending_name(release["id"], run["id"], run["run_attempt"])
+            for item in release["assets"]:
+                if owned_upload(item, pending):
+                    cleanup(release["id"], item["id"], pending)
+
+
+def publish_notes(event, sha, asset_id, pending, report):
+    latest = verified_release(event, sha)
+    item = check_asset(latest, asset_id)
+    if (pending and not owned_upload(item, pending)) or (not pending and is_pending(item)):
+        raise ValueError("Catalog upload marker changed")
+
+    body = latest["body"] or ""
+    updated = update_notes(body, report)
+    if updated != body:
+        api(f"releases/{event['id']}", "--method", "PATCH", "--input", "-", body={"body": updated})
+    if pending:
+        # A concurrent edit can change the tag or file while GitHub saves the notes.
+        if not owned_upload(check_asset(verified_release(event, sha), asset_id), pending):
+            raise ValueError("Catalog upload marker changed during release note update")
+        api(f"releases/assets/{asset_id}", "--method", "PATCH", "--input", "-", body={"label": ""})
+    if is_pending(check_asset(verified_release(event, sha), asset_id)):
+        raise ValueError("Catalog upload is still pending")
 
 
 def publish(event, tools):
@@ -152,29 +230,38 @@ def publish(event, tools):
 
     previous = previous_stable(release, api("releases?per_page=100", "--paginate", "--slurp"))
     report = summary(current, previous, baseline(previous))
-    existing = asset_catalog(verified_release(event, sha))
-    uploaded_id = None
-    if existing is None:
-        uploaded_id = upload_catalog(event["id"], tools)
-    elif existing != current:
-        raise ValueError(f"Existing {ASSET} differs from the release catalog")
+    existing = find_asset(verified_release(event, sha))
+    if existing and (is_pending(existing) or existing["state"] != "uploaded"):
+        raise ValueError("Unfinished MCPRush upload. Check the recovery workflow before retrying.")
 
-    # GitHub cannot condition the upload on the tag still pointing at this SHA.
+    pending = None
+    if existing:
+        asset_id = existing["id"]
+    else:
+        pending = pending_name(event["id"], os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"])
+        asset_id = upload_catalog(event["id"], pending, tools)
     try:
-        latest = verified_release(event, sha)
-    except Exception:
-        if uploaded_id is not None:
-            api(f"releases/assets/{uploaded_id}", "--method", "DELETE")
+        if pending:
+            check_asset(verified_release(event, sha), asset_id, pending)
+        if read_catalog(asset_id) != current:
+            raise ValueError(f"{ASSET} differs from the release catalog")
+        if pending:
+            # Keep the attempt marker through the rename and release note update.
+            api(f"releases/assets/{asset_id}", "--method", "PATCH", "--input", "-",
+                body={"name": ASSET, "label": pending_label(pending, asset_id)})
+        publish_notes(event, sha, asset_id, pending, report)
+    except (Exception, KeyboardInterrupt):
+        if pending:
+            cleanup(event["id"], asset_id, pending)
         raise
 
-    body = latest["body"] or ""
-    updated = update_notes(body, report)
-    if updated != body:
-        api(f"releases/{event['id']}", "--method", "PATCH", "--input", "-", body={"body": updated})
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
         print(report, file=out)
 
 
 if __name__ == "__main__":
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
-    publish(event["release"], json.loads(Path("tools.json").read_bytes())["tools"])
+    if os.environ["GITHUB_EVENT_NAME"] == "workflow_run":
+        recover(event["workflow_run"])
+    else:
+        publish(event["release"], json.loads(Path("tools.json").read_bytes())["tools"])

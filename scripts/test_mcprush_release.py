@@ -91,100 +91,243 @@ class PublishTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.summary = Path(directory.name) / "summary"
         self.enterContext(patch.dict(os.environ, GITHUB_REPOSITORY="example/repo",
-                                     GITHUB_SHA="commit", GITHUB_STEP_SUMMARY=str(self.summary)))
-        self.api = self.enterContext(patch.object(m, "api"))
+                                     GITHUB_SHA="commit", GITHUB_STEP_SUMMARY=str(self.summary),
+                                     GITHUB_RUN_ID="51", GITHUB_RUN_ATTEMPT="2"))
         self.verify = self.enterContext(patch.object(m, "wait_for_verification"))
-        self.upload = self.enterContext(patch.object(m.subprocess, "check_output"))
-        self.upload.return_value = b'{"id": 42}'
+        self.upload = self.enterContext(patch.object(m.subprocess, "check_output", side_effect=self.post))
+        self.enterContext(patch.object(m.time, "sleep"))
+        self.api = self.enterContext(patch.object(m, "api", side_effect=self.request))
+        self.event = release(2)
         self.current = release(2)
+        self.sha = "commit"
         self.tools = [tool("a")]
-        self.sha = {"sha": "commit"}
-        self.checked = [self.current, self.sha]
+        self.contents = self.tools
+        self.pending = "mcprush-pending-2-51-2.json"
+        self.run = {"id": 51, "run_attempt": 2}
+        self.deletes = []
+        self.delete_failures = 0
+        self.edits = []
         self.pages = [[]]
-        self.ready = self.checked + [self.pages] + self.checked
+        self.hooks = {}
 
-    def test_first_upload_uses_default_array_and_preserves_fresh_notes(self):
+    def add_asset(self, asset_id, name=m.ASSET, label="", owner="github-actions[bot]"):
+        item = {"id": asset_id, "name": name, "label": label,
+                "state": "uploaded", "uploader": {"login": owner}}
+        self.current["assets"].append(item)
+        return item
+
+    def post(self, command):
+        url = f"https://uploads.github.com/repos/example/repo/releases/2/assets?name={self.pending}"
+        self.assertEqual(command[:3], ["gh", "api", url])
+        self.assertIn("POST", command)
+        self.assertEqual(command[-2], "--input")
+        self.assertEqual(json.loads(Path(command[-1]).read_bytes()), self.tools)
+        self.add_asset(42, self.pending)
+        if "upload" in self.hooks:
+            self.hooks["upload"]()
+        return b'{"id": 42}'
+
+    def request(self, path, *args, body=None):
+        if path == "releases/2":
+            if body is not None:
+                self.edits.append(body["body"])
+                self.current.update(body)
+                if "notes" in self.hooks:
+                    self.hooks["notes"]()
+            return self.current
+        if path == "commits/refs/tags/v1.0.2":
+            if self.sha is None:
+                raise subprocess.CalledProcessError(1, "gh")
+            return {"sha": self.sha}
+        if path == "releases?per_page=100":
+            if "compare" in self.hooks:
+                self.hooks["compare"]()
+            return self.pages
+        if path == f"contents/tools.json?ref={m.FIRST_MANIFEST}":
+            return {"tools": self.tools}
+        if path.startswith("releases/assets/"):
+            asset_id = int(path.rsplit("/", 1)[1])
+            item = next(a for a in self.current["assets"] if a["id"] == asset_id)
+            if args == ("--method", "DELETE"):
+                self.deletes.append(asset_id)
+                if self.delete_failures:
+                    self.delete_failures -= 1
+                    raise subprocess.CalledProcessError(1, "gh")
+                self.current["assets"].remove(item)
+            elif body is not None:
+                item.update(body)
+                if "name" in body and "rename" in self.hooks:
+                    self.hooks["rename"]()
+            else:
+                if "read" in self.hooks:
+                    self.hooks["read"]()
+                return self.contents
+            return None
+        self.fail(f"Unexpected GitHub request {path}")
+
+    def move_tag(self):
+        self.sha = "moved"
+
+    def replace_asset(self):
+        self.current["assets"].clear()
+        self.add_asset(99)
+
+    def test_first_upload_preserves_fresh_notes_and_retry_reuses_asset(self):
         self.pages = [[release(1, tag_name="v5.0.1")]]
-        self.api.side_effect = (
-            self.checked + [self.pages, {"tools": self.tools}] + self.checked
-            + [release(2, body="Edited notes"), self.sha, {}]
-        )
-
-        def check_upload(command):
-            url = "https://uploads.github.com/repos/example/repo/releases/2/assets?name=mcprush-tools.json"
-            self.assertEqual(command[:3], ["gh", "api", url])
-            self.assertIn("POST", command)
-            self.assertEqual(command[-2], "--input")
-            file = Path(command[-1])
-            self.assertEqual(file.name, "mcprush-tools.json")
-            self.assertEqual(json.loads(file.read_bytes()), self.tools)
-            return b'{"id": 42}'
-
-        self.upload.side_effect = check_upload
-        m.publish(self.current, self.tools)
+        self.hooks["upload"] = lambda: self.current.update(body="Edited notes")
+        m.publish(self.event, self.tools)
         self.verify.assert_called_once_with("commit")
-        self.upload.assert_called_once()
         report = self.summary.read_text().strip()
         self.assertIn("Verify MCPRush Studio", report)
-        self.api.assert_called_with("releases/2", "--method", "PATCH", "--input", "-",
-                                    body={"body": m.update_notes("Edited notes", report)})
-
-    def test_retry_reuses_asset_and_notes(self):
-        self.current["assets"] = [{"name": m.ASSET, "id": 12}]
-        report = m.summary(m.catalog(self.tools), None, None)
-        self.current["body"] = m.update_notes("Notes", report)
-        self.api.side_effect = self.ready + [self.tools] + self.checked
-        m.publish(self.current, self.tools)
-        self.upload.assert_not_called()
+        self.assertEqual(self.edits, [m.update_notes("Edited notes", report)])
+        item = m.find_asset(self.current)
+        self.assertEqual((item["id"], item["label"]), (42, ""))
+        m.publish(self.event, self.tools)
+        self.upload.assert_called_once()
+        self.assertEqual(len(self.edits), 1)
+        self.assertEqual(self.deletes, [])
 
     def test_conflict_does_not_report_success(self):
-        self.current["assets"] = [{"name": m.ASSET, "id": 12}]
-        self.api.side_effect = self.ready + [[tool("different")]]
+        self.add_asset(12)
+        self.contents = [tool("different")]
         with self.assertRaisesRegex(ValueError, "differs"):
-            m.publish(self.current, self.tools)
+            m.publish(self.event, self.tools)
         self.upload.assert_not_called()
         self.assertFalse(self.summary.exists())
+        self.assertEqual(self.deletes, [])
 
     def test_moved_tag_stops_before_upload(self):
-        self.api.side_effect = [self.current, {"sha": "different"}]
+        self.move_tag()
         with self.assertRaisesRegex(ValueError, "tag moved"):
-            m.publish(self.current, self.tools)
+            m.publish(self.event, self.tools)
         self.upload.assert_not_called()
 
     def test_tag_moves_while_comparing_catalogs(self):
-        self.api.side_effect = self.checked + [self.pages, self.current, {"sha": "moved"}]
+        self.hooks["compare"] = self.move_tag
         with self.assertRaisesRegex(ValueError, "tag moved"):
-            m.publish(self.current, self.tools)
+            m.publish(self.event, self.tools)
         self.upload.assert_not_called()
         self.assertFalse(self.summary.exists())
 
-    def test_tag_moves_during_upload(self):
-        self.api.side_effect = self.ready + [self.current, {"sha": "moved"}, None]
+    def test_tag_moves_during_upload_and_cleanup_retries(self):
+        self.hooks["upload"] = self.move_tag
+        self.delete_failures = 1
         with self.assertRaisesRegex(ValueError, "tag moved"):
-            m.publish(self.current, self.tools)
-        self.upload.assert_called_once()
-        self.api.assert_called_with("releases/assets/42", "--method", "DELETE")
+            m.publish(self.event, self.tools)
+        self.assertEqual(self.deletes, [42, 42])
+        self.assertFalse(self.current["assets"])
         self.assertFalse(self.summary.exists())
 
     def test_release_changes_during_upload(self):
-        self.api.side_effect = self.ready + [release(2, draft=True), None]
+        self.hooks["upload"] = lambda: self.current.update(draft=True)
         with self.assertRaisesRegex(ValueError, "no longer published"):
-            m.publish(self.current, self.tools)
-        self.api.assert_called_with("releases/assets/42", "--method", "DELETE")
-        self.assertFalse(self.summary.exists())
-
-    def test_existing_asset_survives_tag_move_during_retry(self):
-        self.current["assets"] = [{"name": m.ASSET, "id": 12}]
-        self.api.side_effect = self.ready + [self.tools, self.current, {"sha": "moved"}]
-        with self.assertRaisesRegex(ValueError, "tag moved"):
-            m.publish(self.current, self.tools)
-        self.upload.assert_not_called()
-        self.api.assert_called_with("commits/refs/tags/v1.0.2")
+            m.publish(self.event, self.tools)
+        self.assertEqual(self.deletes, [42])
         self.assertFalse(self.summary.exists())
 
     def test_failed_tag_lookup_after_upload_removes_only_new_asset(self):
-        self.api.side_effect = self.ready + [self.current, subprocess.CalledProcessError(1, "gh"), None]
+        def lose_tag():
+            self.sha = None
+
+        self.add_asset(11, name="other-file")
+        self.hooks["upload"] = lose_tag
         with self.assertRaises(subprocess.CalledProcessError):
-            m.publish(self.current, self.tools)
-        self.api.assert_called_with("releases/assets/42", "--method", "DELETE")
+            m.publish(self.event, self.tools)
+        self.assertEqual(self.deletes, [42])
+        self.assertFalse(self.edits or self.summary.exists())
+
+    def test_existing_asset_survives_tag_move_during_retry(self):
+        self.add_asset(12)
+        self.hooks["read"] = self.move_tag
+        with self.assertRaisesRegex(ValueError, "tag moved"):
+            m.publish(self.event, self.tools)
+        self.upload.assert_not_called()
+        self.assertFalse(self.deletes)
         self.assertFalse(self.summary.exists())
+
+    def test_missing_new_upload_stops_before_notes(self):
+        self.hooks["rename"] = self.current["assets"].clear
+        with self.assertRaisesRegex(ValueError, "missing"):
+            m.publish(self.event, self.tools)
+        self.assertFalse(self.edits or self.deletes or self.summary.exists())
+
+    def test_replaced_new_upload_survives_cleanup(self):
+        self.hooks["rename"] = self.replace_asset
+        with self.assertRaisesRegex(ValueError, "replaced"):
+            m.publish(self.event, self.tools)
+        self.assertFalse(self.edits or self.deletes or self.summary.exists())
+        self.assertEqual(m.find_asset(self.current)["id"], 99)
+
+    def test_replaced_existing_asset_stops_before_notes(self):
+        self.add_asset(12)
+        self.hooks["read"] = self.replace_asset
+        with self.assertRaisesRegex(ValueError, "replaced"):
+            m.publish(self.event, self.tools)
+        self.assertFalse(self.edits or self.deletes or self.summary.exists())
+
+    def test_replacement_during_notes_blocks_success(self):
+        self.add_asset(12)
+        self.hooks["notes"] = self.replace_asset
+        with self.assertRaisesRegex(ValueError, "replaced"):
+            m.publish(self.event, self.tools)
+        self.assertFalse(self.deletes or self.summary.exists())
+
+    def test_new_asset_replaced_during_notes_stays_untouched(self):
+        self.hooks["notes"] = self.replace_asset
+        with self.assertRaisesRegex(ValueError, "replaced"):
+            m.publish(self.event, self.tools)
+        self.assertFalse(self.deletes or self.summary.exists())
+        self.assertEqual(m.find_asset(self.current)["id"], 99)
+
+    def test_tag_moved_during_notes_removes_pending_upload(self):
+        self.hooks["notes"] = self.move_tag
+        with self.assertRaisesRegex(ValueError, "tag moved"):
+            m.publish(self.event, self.tools)
+        self.assertEqual(self.deletes, [42])
+        self.assertFalse(self.summary.exists())
+
+    def test_mismatched_download_stops_promotion(self):
+        self.contents = [tool("different")]
+        with self.assertRaisesRegex(ValueError, "differs"):
+            m.publish(self.event, self.tools)
+        self.assertEqual(self.deletes, [42])
+        self.assertFalse(self.edits or self.summary.exists())
+
+    def test_interrupted_upload_recovered_by_run_and_attempt(self):
+        def interrupt():
+            raise KeyboardInterrupt
+
+        self.hooks["upload"] = interrupt
+        with self.assertRaises(KeyboardInterrupt):
+            m.publish(self.event, self.tools)
+        self.pages = [[], [self.current]]
+        self.add_asset(1)
+        self.add_asset(2, "mcprush-pending-2-51-1.json")
+        self.add_asset(3, "mcprush-pending-2-52-2.json")
+        self.add_asset(4, label=m.pending_label(self.pending, 4), owner="other-user")
+        self.add_asset(5, "mcprush-pending-3-51-2.json")
+        self.add_asset(6, label=m.pending_label(self.pending, 42))
+        m.recover(self.run)
+        m.recover(self.run)
+        self.assertEqual(self.deletes, [42])
+        self.assertFalse(self.edits or self.summary.exists())
+
+    def test_recovery_after_rename_and_exhausted_cleanup(self):
+        self.hooks["rename"] = self.move_tag
+        self.delete_failures = 3
+        with self.assertRaises(subprocess.CalledProcessError):
+            m.publish(self.event, self.tools)
+        self.assertEqual(self.deletes, [42] * 3)
+        self.assertEqual(m.find_asset(self.current)["label"], m.pending_label(self.pending, 42))
+        self.pages = [[self.current]]
+        m.recover(self.run)
+        self.assertFalse(self.current["assets"])
+        self.assertFalse(self.edits or self.summary.exists())
+
+    def test_cleanup_rechecks_ownership_after_lost_response(self):
+        self.add_asset(42, self.pending)
+        self.delete_failures = 1
+        m.time.sleep.side_effect = lambda _: self.replace_asset()
+        m.cleanup(2, 42, self.pending)
+        self.assertEqual(self.deletes, [42])
+        self.assertEqual(m.find_asset(self.current)["id"], 99)

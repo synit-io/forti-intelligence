@@ -1,0 +1,31 @@
+name: Recover unfinished MCPRush uploads
+
+on:
+  workflow_run:
+    workflows: ["Prepare MCPRush tools"]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  recover:
+    if: >-
+      github.repository == 'synit-io/forti-intelligence' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.event == 'release' &&
+      github.event.workflow_run.path == '.github/workflows/mcprush-release.yml' &&
+      github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      # workflow_run uses the default branch. Never run code from the failed tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Remove only this attempt's unfinished catalog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/mcprush_release.py
