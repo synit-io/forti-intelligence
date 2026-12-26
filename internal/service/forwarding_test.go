@@ -111,6 +111,25 @@ func TestZoneWithoutProvenMember(t *testing.T) {
 	}
 }
 
+func TestZoneIngressIgnoresSameNamedInterfaceInOtherVDOM(t *testing.T) {
+	app, m := forwardingFixture(t)
+	key := forwardingADOM + "/fgt"
+	ifaces := m.interfaces[key]
+	ifaces[0].Zone, ifaces[1].Zone = "access", "access"
+	m.interfaces[key] = append(ifaces, fortinet.Interface{Name: "lan", VDOM: "blue", Networks: []string{"192.0.2.0/24"}})
+	m.devices[forwardingADOM][0].PolicyRoutes = []fortinet.PolicyRoute{{InputDevices: []string{"lan"}, OutputDevice: "dmz"}}
+	app.store.Refresh(t.Context())
+	out, err := app.ResolveRoute(t.Context(), RouteLookupInput{
+		Device: "fgt", VDOM: "root", SourceInterface: "access", SourceIP: "192.0.2.10", IP: "203.0.113.50", Follow: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Path == nil || out.Path.End != "tentative_decision" {
+		t.Fatalf("blue/lan must not establish the root ingress: %+v", out.Path)
+	}
+}
+
 func TestGatewayWithoutAttachmentDoesNotAdvance(t *testing.T) {
 	app := twoHopFixture(t)
 	m := app.managers["fmg"].(*multiRouteManager)

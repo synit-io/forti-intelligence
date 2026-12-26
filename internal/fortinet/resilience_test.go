@@ -26,7 +26,8 @@ func decodeRPC(t *testing.T, r *http.Request) (map[string]any, map[string]any) {
 	t.Helper()
 	var request map[string]any
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-		t.Fatalf("decode request: %v", err)
+		t.Errorf("decode request: %v", err)
+		panic(http.ErrAbortHandler)
 	}
 	params, _ := request["params"].([]any)
 	if len(params) == 0 {
@@ -530,7 +531,7 @@ func TestFortiAnalyzerRunningSearchIsNotReportedAsEmpty(t *testing.T) {
 	if count := polls.Load(); count < 2 || count > 4 {
 		t.Fatalf("polls = %d, want backoff instead of a poll every 0.5 s", count)
 	}
-	if result.Limit != maxLogSearchLimit || len(result.Warnings) == 0 || !strings.Contains(result.Warnings[0], "lowered") {
+	if result.Limit != MaxLogSearchLimit || len(result.Warnings) == 0 || !strings.Contains(result.Warnings[0], "lowered") {
 		t.Fatalf("limit = %d warnings = %v, want the page size capped with a warning", result.Limit, result.Warnings)
 	}
 	if _, _, complete := logSearchState(map[string]any{"status": map[string]any{"message": "succeeded"}, "percentage": 40, "data": []any{}}); complete {

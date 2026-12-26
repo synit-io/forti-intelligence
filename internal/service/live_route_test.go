@@ -4,7 +4,70 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/synit-io/forti-intelligence/internal/fortinet"
 )
+
+type routeMonitorManager struct {
+	trafficRouteManager
+	reply fortinet.ProxyResult
+}
+
+func (m *routeMonitorManager) ProxyGet(context.Context, string, string, string, string) (fortinet.ProxyResult, error) {
+	return m.reply, nil
+}
+
+func TestLiveRouteReconcilesVRFLabels(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+	}{
+		{"raw envelope", "inconclusive"},
+		{"decoded envelope", "inconclusive"},
+		{"nested details", "inconclusive"},
+		{"merged tables", "inconclusive"},
+		{"ambiguous envelope", "inconclusive"},
+		{"row alias", "inconclusive"},
+		{"inherited VRF", "match"},
+		{"consistent aliases", "match"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, base, _ := deskFixture(t)
+			row := map[string]any{"ip_mask": "10.1.1.0/24", "interface": "lan", "vrf": 0}
+			rows := []any{row}
+			m := &routeMonitorManager{trafficRouteManager{base.fakeManager}, fortinet.ProxyResult{Data: rows}}
+			switch tc.name {
+			case "raw envelope":
+				m.reply.Raw = []any{map[string]any{"target": "fgt", "response": map[string]any{"vrf": 7, "results": rows}}}
+			case "decoded envelope":
+				m.reply.Data = map[string]any{"vrf_id": 7, "results": rows}
+			case "nested details":
+				m.reply.Data = map[string]any{"vrf": 7, "details": rows}
+			case "ambiguous envelope":
+				m.reply.Raw = map[string]any{"results": []any{}, "data": map[string]any{"vrf": 7, "results": rows}}
+			case "merged tables":
+				m.reply.Raw = []any{
+					map[string]any{"vrf": 7, "data": rows},
+					map[string]any{"vrf": 0, "data": []any{}},
+				}
+			case "row alias":
+				row["vrf_id"] = 7
+			case "inherited VRF":
+				delete(row, "vrf")
+				m.reply.Raw = map[string]any{"vrf-id": 0, "data": rows}
+			case "consistent aliases":
+				row["vrf_id"] = "0"
+			}
+			app := trafficRoutingService(t, map[string]fortinet.Manager{"fmg": m})
+			out, err := app.ResolveRoute(t.Context(), RouteLookupInput{Device: "fgt", VDOM: "root", IP: "10.1.1.2", Live: true, VRF: new(0)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out.Comparison.Status != tc.want || tc.want == "inconclusive" && (len(out.LiveRoute.Matches) != 0 || out.LiveRoute.Status == "available") {
+				t.Fatalf("comparison=%+v live=%+v", out.Comparison, out.LiveRoute)
+			}
+		})
+	}
+}
 
 func TestLiveRoutePreservesConfiguredEvidenceAndInstalledNextHops(t *testing.T) {
 	app, manager, _ := deskFixture(t)

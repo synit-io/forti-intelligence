@@ -48,6 +48,56 @@ func TestProxyStatusIgnoresMonitorRecords(t *testing.T) {
 	}
 }
 
+func TestRepeatedHTTPForbiddenDoesNotInventManagerCode(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+	client, err := NewFortiManager(apiKeyProfile("manager", config.ProductFortiManager, server.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	_, err = client.ListDevices(t.Context(), "test-adom-one")
+	info := DescribeError(err)
+	if info.Kind != ErrorKindPermission || info.HTTPStatus != http.StatusForbidden || info.Code != 0 || strings.Contains(err.Error(), "-11") {
+		t.Fatalf("unexpected permission diagnostic: %v", err)
+	}
+}
+
+func TestDeviceDatabaseHTTPForbiddenKeepsCauseOpen(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, param := decodeRPC(t, r)
+		switch param["url"] {
+		case "/dvmdb/adom/test-adom-one/device":
+			fmt.Fprint(w, `{"result":[{"data":[{"name":"edge"},{"name":"branch"}]}]}`)
+		case "/pm/config/device/branch/global/system/interface":
+			fmt.Fprint(w, `{"result":[{"data":[{"name":"lan","vdom":"root"}]}]}`)
+		default:
+			w.WriteHeader(http.StatusForbidden)
+		}
+	}))
+	defer server.Close()
+	client, err := NewFortiManager(apiKeyProfile("manager", config.ProductFortiManager, server.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	_, interfaceErr := client.ListInterfaces(t.Context(), "test-adom-one", "edge")
+	_, zoneErr := client.ListInterfaces(t.Context(), "test-adom-one", "branch")
+	routes, err := client.ListRoutesBatch(t.Context(), "test-adom-one", []RouteTarget{{Device: "edge", VDOM: "root"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, readErr := range map[string]error{"/system/interface": interfaceErr, "/system/zone": zoneErr, "/router/static": routes["edge"].Err} {
+		info := DescribeError(readErr)
+		if info.Kind != ErrorKindPermission || info.HTTPStatus != http.StatusForbidden || info.Code != 0 || !strings.HasSuffix(info.Resource, path) ||
+			!strings.Contains(info.Hint, "Device Manager") || strings.Contains(info.Hint, "-11") || strings.Contains(info.Hint, "lacks read permission") {
+			t.Errorf("%s unexpected permission diagnostic: %+v", path, info)
+		}
+	}
+}
+
 func TestMissingGroupMemberDataIsUnknown(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct{ Params []struct{ URL string } }

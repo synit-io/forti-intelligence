@@ -5,9 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/synit-io/forti-intelligence/internal/config"
 	"github.com/synit-io/forti-intelligence/internal/fortinet"
-	"github.com/synit-io/forti-intelligence/internal/inventory"
 )
 
 func TestLookupPoliciesDerivesDestinationInterfaceFromConfiguredRoutes(t *testing.T) {
@@ -32,13 +30,8 @@ func TestLookupPoliciesDerivesDestinationInterfaceFromConfiguredRoutes(t *testin
 			{PolicyID: 1, Status: "enable", Action: "accept", SourceInterfaces: []string{"z_lan"}, DestinationInterfaces: []string{"z_wan"}, SourceAddresses: []string{"all"}, DestinationAddresses: []string{"all"}, Services: []string{"DNS"}},
 			{PolicyID: 2, Status: "enable", Action: "accept", SourceInterfaces: []string{"z_lan"}, DestinationInterfaces: []string{"wan2"}, SourceAddresses: []string{"all"}, DestinationAddresses: []string{"all"}, Services: []string{"DNS"}},
 		}},
-		live: map[string]fortinet.ProxyResult{},
 	}
-	cfg := config.Default()
-	cfg.Profiles = []config.ProfileConfig{{Name: "fmg-a", Product: config.ProductFortiManager, URL: "https://fmg.invalid", Username: "u", Password: "p", Default: true}}
-	store := inventory.NewStore(map[string]fortinet.Manager{"fmg-a": manager}, 0, 1)
-	store.Refresh(context.Background())
-	app := New(cfg, store, map[string]fortinet.Manager{"fmg-a": manager}, nil)
+	app := trafficRoutingService(t, map[string]fortinet.Manager{"fmg-a": manager})
 
 	output, err := app.LookupPolicies(context.Background(), PolicyLookupInput{SourceIP: "10.49.0.17", DestinationIP: "8.8.8.8", DestinationPort: 53, Protocol: "udp"})
 	if err != nil {
@@ -80,11 +73,11 @@ func TestLookupPoliciesDerivesDestinationInterfaceFromConfiguredRoutes(t *testin
 	if err != nil || len(route.Candidates) != 1 || route.Candidates[0].Interface != "wan1" || route.Candidates[0].OtherMatchingRoutes != 1 || len(route.Decisions) != 1 || route.Decisions[0].Stage != "routing_table" {
 		t.Fatalf("ResolveRoute() = %#v, %v", route, err)
 	}
-	status, err := app.ListFortiGates(context.Background(), "", "", false, false, false)
+	status, err := app.InventoryStatus(InventoryQuery{}, 0)
 	if err != nil || status.Devices[0].Routes != nil {
 		t.Fatalf("routes must be omitted by default: %#v %v", status.Devices[0].Routes, err)
 	}
-	status, _ = app.ListFortiGates(context.Background(), "", "", false, true, false)
+	status, _ = app.InventoryStatus(InventoryQuery{IncludeRoutes: true}, 0)
 	if len(status.Devices[0].Routes) != 2 {
 		t.Fatalf("include_routes = %#v", status.Devices[0].Routes)
 	}

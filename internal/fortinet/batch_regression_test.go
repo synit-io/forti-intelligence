@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/synit-io/forti-intelligence/internal/config"
@@ -78,8 +79,8 @@ func TestBatchMatchesResources(t *testing.T) {
 				t.Fatalf("items=%v err=%v", items, err)
 			}
 			if mode == "missing" {
-				if items[0].Err == nil {
-					t.Fatal("missing item accepted")
+				if info := DescribeError(items[0].Err); info.Kind != ErrorKindResponse || info.Resource != "/a" {
+					t.Fatalf("missing item should retain its resource: %+v", info)
 				}
 			} else if items[0].Value.(map[string]any)["url"] != "/a" {
 				t.Fatal("wrong resource assigned")
@@ -119,5 +120,69 @@ func TestBatchRenewsExpiredItemSession(t *testing.T) {
 	items, err := client.callBatch(context.Background(), "get", []map[string]any{{"url": "/a"}})
 	if err != nil || len(items) != 1 || items[0].Err != nil || logins != 1 || reads != 2 {
 		t.Fatalf("items=%v err=%v logins=%d reads=%d", items, err, logins, reads)
+	}
+}
+
+func TestBatchSessionRenewalPreservesCompletedReads(t *testing.T) {
+	for _, mode := range []string{"renewed", "login failed", "retry failed"} {
+		t.Run(mode, func(t *testing.T) {
+			var completed, expired, logins atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				req, param := decodeRPC(t, r)
+				if param["url"] == "/sys/login/user" {
+					logins.Add(1)
+					if mode == "login failed" {
+						w.WriteHeader(http.StatusUnauthorized)
+						return
+					}
+					fmt.Fprint(w, `{"session":"fresh"}`)
+					return
+				}
+				var result []any
+				for _, item := range req["params"].([]any) {
+					resource := item.(map[string]any)["url"]
+					row := map[string]any{"url": resource, "data": resource}
+					switch resource {
+					case "/sys/status":
+						completed.Add(1)
+					case "/dvmdb/adom":
+						expired.Add(1)
+						if req["session"] != "fresh" {
+							row["status"] = map[string]any{"code": -11, "message": "Invalid session"}
+						} else if mode == "retry failed" {
+							w.WriteHeader(http.StatusUnauthorized)
+							return
+						}
+					}
+					result = append(result, row)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"result": result})
+			}))
+			defer server.Close()
+			client, err := newRPCClient(config.ProfileConfig{Name: "test", URL: server.URL, Username: "test", Password: "test", AllowInsecureHTTP: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.setSession("expired")
+			params := []map[string]any{{"url": "/sys/status"}, {"url": "/dvmdb/adom"}}
+			items, err := client.callBatch(t.Context(), "get", params)
+			if err != nil || len(items) != 2 || items[0].Err != nil || dataFromResult(items[0].Value) != "/sys/status" {
+				t.Fatalf("completed read lost: items=%v err=%v", items, err)
+			}
+			wantReads := int32(2)
+			if mode == "login failed" {
+				wantReads = 1
+			}
+			if completed.Load() != 1 || logins.Load() != 1 || expired.Load() != wantReads {
+				t.Errorf("completed reads=%d logins=%d expired reads=%d", completed.Load(), logins.Load(), expired.Load())
+			}
+			if mode == "renewed" {
+				if items[1].Err != nil || dataFromResult(items[1].Value) != "/dvmdb/adom" {
+					t.Errorf("renewed read: %+v", items[1])
+				}
+			} else if DescribeError(items[1].Err).HTTPStatus != http.StatusUnauthorized {
+				t.Errorf("missing renewal error: %+v", items[1])
+			}
+		})
 	}
 }

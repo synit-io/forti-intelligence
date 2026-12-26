@@ -122,11 +122,7 @@ func TestLookupPoliciesUsesInterfaceForLiveAndZoneForStaticPolicy(t *testing.T) 
 		},
 	}
 
-	cfg := config.Default()
-	cfg.Profiles = []config.ProfileConfig{{Name: "fmg-zone", Product: config.ProductFortiManager, URL: "https://fmg.invalid", Username: "u", Password: "p"}}
-	store := inventory.NewStore(map[string]fortinet.Manager{"fmg-zone": manager}, 0, 1)
-	store.Refresh(context.Background())
-	app := New(cfg, store, map[string]fortinet.Manager{"fmg-zone": manager}, nil)
+	app := trafficRoutingService(t, map[string]fortinet.Manager{"fmg-zone": manager})
 
 	output, err := app.LookupPolicies(context.Background(), PolicyLookupInput{
 		Profile: "fmg-zone", SourceIP: "10.0.0.50", DestinationIP: "192.0.2.10", DestinationPort: 443, Protocol: "tcp",
@@ -160,7 +156,6 @@ func TestLookupPoliciesUsesInterfaceForLiveAndZoneForStaticPolicy(t *testing.T) 
 	if len(explicit.LiveLookups) != 1 || explicit.LiveLookups[0].SourceInterface != "lan" {
 		t.Fatalf("explicit zone live lookups = %#v, want member interface lan", explicit.LiveLookups)
 	}
-	manager.policyLookupCalls = 1
 	if manager.policyLookupCalls != 1 || len(output.Matches) != 1 || len(output.Matches[0].SourceZones) != 1 || output.Matches[0].SourceZones[0] != "inside" {
 		t.Fatalf("zone policy lookup = calls %d matches %#v, want one zone-aware match", manager.policyLookupCalls, output.Matches)
 	}
@@ -198,11 +193,7 @@ func TestLookupPoliciesResolvesFQDNAndEvaluatesEachAddress(t *testing.T) {
 		live: map[string]fortinet.ProxyResult{},
 	}
 
-	cfg := config.Default()
-	cfg.Profiles = []config.ProfileConfig{{Name: "fmg-dns", Product: config.ProductFortiManager, URL: "https://fmg.invalid", Username: "u", Password: "p"}}
-	store := inventory.NewStore(map[string]fortinet.Manager{"fmg-dns": manager}, 0, 1)
-	store.Refresh(context.Background())
-	app := New(cfg, store, map[string]fortinet.Manager{"fmg-dns": manager}, nil)
+	app := trafficRoutingService(t, map[string]fortinet.Manager{"fmg-dns": manager})
 	resolver := &fakeDNSResolver{
 		ips:   []net.IPAddr{{IP: net.ParseIP("192.0.2.10")}, {IP: net.ParseIP("192.0.2.11")}},
 		cname: "canonical.example.",
@@ -259,11 +250,7 @@ func TestLookupPoliciesRestrictsDeviceAndInfersInterface(t *testing.T) {
 		},
 	}
 
-	cfg := config.Default()
-	cfg.Profiles = []config.ProfileConfig{{Name: "fmg-device", Product: config.ProductFortiManager, URL: "https://fmg.invalid", Username: "u", Password: "p"}}
-	store := inventory.NewStore(map[string]fortinet.Manager{"fmg-device": manager}, 0, 1)
-	store.Refresh(context.Background())
-	app := New(cfg, store, map[string]fortinet.Manager{"fmg-device": manager}, nil)
+	app := trafficRoutingService(t, map[string]fortinet.Manager{"fmg-device": manager})
 
 	output, err := app.LookupPolicies(context.Background(), PolicyLookupInput{
 		Profile: "fmg-device", ADOM: "test-adom-primary", Device: "edge-1",
@@ -289,11 +276,7 @@ func TestLookupPoliciesReportsOfflineDeviceWithStructuredError(t *testing.T) {
 			"test-adom-primary": {{Name: "edge-offline", ADOM: "test-adom-primary", Profile: "fmg-offline", ConnectionStatus: "down", VDOMs: []string{"root"}}},
 		},
 	}
-	cfg := config.Default()
-	cfg.Profiles = []config.ProfileConfig{{Name: "fmg-offline", Product: config.ProductFortiManager, URL: "https://fmg.invalid", Username: "u", Password: "p"}}
-	store := inventory.NewStore(map[string]fortinet.Manager{"fmg-offline": manager}, 0, 1)
-	store.Refresh(context.Background())
-	app := New(cfg, store, map[string]fortinet.Manager{"fmg-offline": manager}, nil)
+	app := trafficRoutingService(t, map[string]fortinet.Manager{"fmg-offline": manager})
 
 	output, err := app.LookupPolicies(context.Background(), PolicyLookupInput{
 		Profile: "fmg-offline", ADOM: "test-adom-primary", Device: "edge-offline",
@@ -340,11 +323,7 @@ func TestLookupPoliciesReportsLiveLookupErrorDetails(t *testing.T) {
 		},
 	}
 	manager := &failingPolicyLookupManager{fakeManager: base}
-	cfg := config.Default()
-	cfg.Profiles = []config.ProfileConfig{{Name: "fmg-live-error", Product: config.ProductFortiManager, URL: "https://fmg.invalid", Username: "u", Password: "p"}}
-	store := inventory.NewStore(map[string]fortinet.Manager{"fmg-live-error": manager}, 0, 1)
-	store.Refresh(context.Background())
-	app := New(cfg, store, map[string]fortinet.Manager{"fmg-live-error": manager}, nil)
+	app := trafficRoutingService(t, map[string]fortinet.Manager{"fmg-live-error": manager})
 
 	output, err := app.LookupPolicies(context.Background(), PolicyLookupInput{
 		Profile: "fmg-live-error", SourceIP: "10.0.0.10", DestinationIP: "192.0.2.1", DestinationPort: 443, Protocol: "tcp",
@@ -360,31 +339,23 @@ func TestLookupPoliciesReportsLiveLookupErrorDetails(t *testing.T) {
 	}
 }
 
-func TestLookupPoliciesRejectsInvalidDestinationPort(t *testing.T) {
-	app := New(config.Default(), inventory.NewStore(nil, 0, 1), nil, nil)
-	_, err := app.LookupPolicies(context.Background(), PolicyLookupInput{SourceIP: "192.0.2.1", DestinationIP: "198.51.100.1", DestinationPort: 0})
-	if err == nil {
-		t.Fatal("LookupPolicies() error = nil, want invalid port error")
-	}
-}
-
-func TestLookupPoliciesRejectsInvalidProtocol(t *testing.T) {
-	app := New(config.Default(), inventory.NewStore(nil, 0, 1), nil, nil)
-	_, err := app.LookupPolicies(context.Background(), PolicyLookupInput{
-		SourceIP: "192.0.2.1", DestinationIP: "198.51.100.1", DestinationPort: 443, Protocol: "not-a-protocol",
-	})
-	if err == nil {
-		t.Fatal("LookupPolicies() error = nil, want invalid protocol error")
-	}
-}
-
-func TestLookupPoliciesRejectsMixedIPVersions(t *testing.T) {
-	app := New(config.Default(), inventory.NewStore(nil, 0, 1), nil, nil)
-	_, err := app.LookupPolicies(context.Background(), PolicyLookupInput{
-		SourceIP: "192.0.2.1", DestinationIP: "2001:db8::1", DestinationPort: 443,
-	})
-	if err == nil {
-		t.Fatal("LookupPolicies() error = nil, want mixed IP version error")
+func TestLookupPoliciesRejectsInvalidFlow(t *testing.T) {
+	app, _ := lookupFixture(t, nil, nil, nil)
+	for _, tc := range []struct {
+		destination, protocol string
+		port                  int
+		want                  string
+	}{
+		{"198.51.100.1", "tcp", 0, "destination_port must be between 1 and 65535"},
+		{"198.51.100.1", "not-a-protocol", 443, "unsupported protocol"},
+		{"2001:db8::1", "tcp", 443, "no address matching source IP version"},
+	} {
+		_, err := app.LookupPolicies(t.Context(), PolicyLookupInput{
+			SourceIP: "192.0.2.1", DestinationIP: tc.destination, DestinationPort: tc.port, Protocol: tc.protocol,
+		})
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("error = %v, want %q", err, tc.want)
+		}
 	}
 }
 
@@ -472,11 +443,7 @@ func TestLookupPoliciesKeepsUnresolvedObjectsAsTentativeMatches(t *testing.T) {
 		},
 	}
 
-	cfg := config.Default()
-	cfg.Profiles = []config.ProfileConfig{{Name: "fmg-a", Product: config.ProductFortiManager, URL: "https://fmg.invalid", Username: "u", Password: "p"}}
-	store := inventory.NewStore(map[string]fortinet.Manager{"fmg-a": manager}, 0, 1)
-	store.Refresh(context.Background())
-	app := New(cfg, store, map[string]fortinet.Manager{"fmg-a": manager}, nil)
+	app := trafficRoutingService(t, map[string]fortinet.Manager{"fmg-a": manager})
 
 	output, err := app.LookupPolicies(context.Background(), PolicyLookupInput{
 		SourceIP: "10.10.0.50", DestinationIP: "192.0.2.10", DestinationPort: 443, Protocol: "tcp",
@@ -523,11 +490,7 @@ func TestLookupPoliciesUsesIPv6PolicyFamily(t *testing.T) {
 		},
 	}
 
-	cfg := config.Default()
-	cfg.Profiles = []config.ProfileConfig{{Name: "fmg-v6", Product: config.ProductFortiManager, URL: "https://fmg.invalid", Username: "u", Password: "p"}}
-	store := inventory.NewStore(map[string]fortinet.Manager{"fmg-v6": manager}, 0, 1)
-	store.Refresh(context.Background())
-	app := New(cfg, store, map[string]fortinet.Manager{"fmg-v6": manager}, nil)
+	app := trafficRoutingService(t, map[string]fortinet.Manager{"fmg-v6": manager})
 
 	output, err := app.LookupPolicies(context.Background(), PolicyLookupInput{
 		SourceIP: "2001:db8:1::42", DestinationIP: "2001:db8:2::42", DestinationPort: 443, Protocol: "tcp",
@@ -568,9 +531,9 @@ func TestDirectFortiManagerScopeInferenceAndInventoryFiltering(t *testing.T) {
 	if value.(map[string]any)["profile"] != "fmg-a" {
 		t.Fatalf("inferred profile result = %#v, want fmg-a", value)
 	}
-	filtered, err := app.ListFortiGates(context.Background(), "", "test-adom-customer-a", false, false, false)
+	filtered, err := app.InventoryStatus(InventoryQuery{ADOM: "test-adom-customer-a"}, 0)
 	if err != nil {
-		t.Fatalf("ListFortiGates() error = %v", err)
+		t.Fatalf("InventoryStatus() error = %v", err)
 	}
 	if len(filtered.ADOMs) != 1 || filtered.ADOMs[0].Profile != "fmg-a" || len(filtered.Devices) != 1 || filtered.Devices[0].Name != "branch-a" || len(filtered.Profiles) != 1 || filtered.Profiles[0].Profile != "fmg-a" {
 		t.Fatalf("filtered inventory = %#v, want only test-adom-customer-a/fmg-a", filtered)
@@ -631,11 +594,7 @@ func TestListPoliciesReturnsStructuredPackageAccessError(t *testing.T) {
 		packages: map[string][]fortinet.PolicyPackage{"test-adom-primary": {{Name: "default", Members: []fortinet.PackageMember{{Device: "edge-1", VDOM: "root"}}}}},
 	}
 	manager := &failingPolicyListManager{fakeManager: base}
-	cfg := config.Default()
-	cfg.Profiles = []config.ProfileConfig{{Name: "fmg-package-error", Product: config.ProductFortiManager, URL: "https://fmg.invalid", Username: "u", Password: "p"}}
-	store := inventory.NewStore(map[string]fortinet.Manager{"fmg-package-error": manager}, 0, 1)
-	store.Refresh(context.Background())
-	app := New(cfg, store, map[string]fortinet.Manager{"fmg-package-error": manager}, nil)
+	app := trafficRoutingService(t, map[string]fortinet.Manager{"fmg-package-error": manager})
 
 	value, err := app.ListPolicies(context.Background(), PolicyListInput{Profile: "fmg-package-error", ADOM: "test-adom-primary", Package: "default", Device: "edge-1", IPVersion: "ipv4"})
 	if err != nil {
@@ -764,7 +723,7 @@ func TestOfflineDeviceDoesNotMakePackageScopeTentative(t *testing.T) {
 	if result["package_scope_verified"] != true || result["warnings"] != nil {
 		t.Fatalf("result = %#v, an offline peer must not make package scope tentative", result)
 	}
-	status, err := app.ListFortiGates(context.Background(), "", "test-adom-primary", false, false, false)
+	status, err := app.InventoryStatus(InventoryQuery{ADOM: "test-adom-primary"}, 0)
 	if err != nil || len(status.UnavailableDevices) != 1 || status.UnavailableDevices[0].Device != "edge-2" || len(status.Errors) != 0 {
 		t.Fatalf("inventory_status = %#v, %v", status, err)
 	}

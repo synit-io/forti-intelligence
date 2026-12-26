@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"runtime/debug"
-	"strings"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -47,7 +46,7 @@ type refreshInput struct{}
 
 type interfacesInput struct {
 	IncludeLive bool   `json:"include_live,omitempty" jsonschema:"Also read link state and error/drop counters. Requires vdom. Check live.partial, read_at and reset warnings."`
-	Profile     string `json:"profile,omitempty" jsonschema:"FortiManager profile name from the server configuration. The default profile is used when omitted."`
+	Profile     string `json:"profile,omitempty" jsonschema:"FortiManager profile. Omit only when the device scope identifies one manager."`
 	ADOM        string `json:"adom,omitempty" jsonschema:"ADOM that manages the FortiGate; taken from the inventory when omitted"`
 	Device      string `json:"device" jsonschema:"Managed FortiGate name as shown in inventory_status"`
 	VDOM        string `json:"vdom,omitempty" jsonschema:"Return only interfaces of this VDOM"`
@@ -56,7 +55,7 @@ type interfacesInput struct {
 }
 
 type settingsInput struct {
-	Profile  string `json:"profile,omitempty" jsonschema:"FortiManager profile name from the server configuration. The default profile is used when omitted."`
+	Profile  string `json:"profile,omitempty" jsonschema:"FortiManager profile. Omit only when the device scope identifies one manager."`
 	ADOM     string `json:"adom,omitempty" jsonschema:"ADOM that manages the FortiGate; taken from the inventory when omitted"`
 	Device   string `json:"device" jsonschema:"Managed FortiGate name; the read is proxied live to this device"`
 	VDOM     string `json:"vdom,omitempty" jsonschema:"VDOM for the FortiOS request; root when omitted"`
@@ -67,29 +66,6 @@ type managerReadInput struct {
 	Profile  string         `json:"profile,omitempty" jsonschema:"FortiManager profile name from the server configuration. The default profile is used when omitted."`
 	Resource string         `json:"resource" jsonschema:"FortiManager JSON-RPC path under /sys, /dvmdb, /pm, /task or /securityconsole, for example /sys/status, /dvmdb/adom/<adom>/device, /task/task/<id>, /pm/config/adom/<adom>/_package/status/<device>/<vdom>. Profiles with an ADOM allowlist accept /sys/status and paths scoped to an allowed ADOM."`
 	Data     map[string]any `json:"data,omitempty" jsonschema:"Optional extra JSON-RPC parameters for the get request such as fields, filter, loadsub, option, range"`
-}
-
-type policiesInput struct {
-	Profile    string `json:"profile,omitempty" jsonschema:"FortiManager profile name from the server configuration. The default profile is used when omitted."`
-	ADOM       string `json:"adom,omitempty" jsonschema:"ADOM containing the policy package; taken from the inventory when device is given"`
-	Package    string `json:"package,omitempty" jsonschema:"Policy package name or nested path such as folder/package; all packages of the ADOM (or of the device) when omitted"`
-	Device     string `json:"device,omitempty" jsonschema:"Limit to packages assigned to this managed FortiGate"`
-	IPVersion  string `json:"ip_version,omitempty" jsonschema:"ipv4 (default) or ipv6; FortiOS 6.4+ keeps both in one policy table and each policy is listed for the families it has addresses for"`
-	PolicyID   *int   `json:"policy_id,omitempty" jsonschema:"Return only this policy ID (for example one reported by lookup_firewall_policy)"`
-	Limit      int    `json:"limit,omitempty" jsonschema:"Maximum policies to return across packages, default 100, at most 1000"`
-	Offset     int    `json:"offset,omitempty" jsonschema:"Number of matching policies to skip, for paging"`
-	IncludeRaw bool   `json:"include_raw,omitempty" jsonschema:"Include the raw appliance records (large). Parsed fields already carry the evidence; leave false unless a field is missing."`
-}
-
-type objectsInput struct {
-	Profile               string `json:"profile,omitempty" jsonschema:"FortiManager profile name from the server configuration. The default profile is used when omitted."`
-	ADOM                  string `json:"adom,omitempty" jsonschema:"ADOM containing the objects; taken from the inventory when device is given"`
-	Device                string `json:"device,omitempty" jsonschema:"A managed FortiGate name, used only to find the ADOM when adom is omitted"`
-	ObjectType            string `json:"object_type" jsonschema:"Object path after /obj/, must start with firewall/: firewall/address, firewall/addrgrp, firewall/vip, firewall/service/custom, firewall/service/group, firewall/ippool"`
-	Name                  string `json:"name,omitempty" jsonschema:"Read one object by exact name instead of the whole table"`
-	Limit                 int    `json:"limit,omitempty" jsonschema:"Maximum objects per page, default 100, at most 1000; FortiManager returns only this page"`
-	Offset                int    `json:"offset,omitempty" jsonschema:"Number of objects to skip, for paging"`
-	IncludeDynamicMapping bool   `json:"include_dynamic_mapping,omitempty" jsonschema:"Include per-device mappings (dynamic_mapping), which can be large"`
 }
 
 type analyzerInput struct {
@@ -176,7 +152,6 @@ func addReadTool[In any](s *Server, name, title, description string, run func(co
 				// Return a constructed error result with a nil Go error: the SDK
 				// otherwise replaces it with a plain error and loses task state.
 				s.toolError(ctx, req, name, runErr)
-				value = logs
 			}
 			response, output, err = s.encodeResult(name, value)
 			if response != nil && runErr != nil {
@@ -194,11 +169,11 @@ func (s *Server) registerTools() {
 	addReadTool(s, "investigate_traffic", "Investigate a traffic flow",
 		"Investigate ownership, configured paths and policy across hops/destinations. In current mode, url adds a FortiGate category lookup and local filter checks without visiting the site. Requires source_ip/destination_ip. A destination_port or explicit ICMP, ICMPv6, GRE or ESP enables policy lookup. For ICMP, provide icmp_type and icmp_code when known. Scope profile/adom/device/vdom. Read hops for every supported hop and path.end for the stopping reason. Compact removes duplicates/raw live payloads but retains fallback policy when no hops exist. include_logs searches the known tuple and source-side analyzer identity with a unique serial match and logged name; inspect scope warnings and next_action. Keep ambiguous scopes and DNS alternatives separate. Routing alone proves neither delivery nor policy permission. For one destination IP use trace_nat for current sessions, include_return_path for inferred return-path routing and reverse policy, and per_hop_logs for verified device searches. Check hop notes and errors. Only a unique exact session without unresolved competitors can supply translation. Compare reported_fields with assumed_unchanged. For traffic to or from a firewall choose mode=local, one device and vdom, concrete addresses, protocol and applicable ports. Check interface permissions, local-in candidates, possible VIP overlap and optional scoped local logs. For past incidents choose mode=historical to correlate scoped logs only. Supply historical_hops in order. Check first_missing_link and competing traffic events.",
 		func(ctx context.Context, input investigateToolInput) (any, error) {
-			start, err := parseTime(input.LogStart)
+			start, err := service.ParseLogTime(input.LogStart)
 			if err != nil {
 				return nil, err
 			}
-			end, err := parseTime(input.LogEnd)
+			end, err := service.ParseLogTime(input.LogEnd)
 			if err != nil {
 				return nil, err
 			}
@@ -271,26 +246,16 @@ func (s *Server) registerTools() {
 		})
 	addReadTool(s, "list_firewall_policies", "List firewall policies",
 		"List ADOM IPv4/IPv6 policies in package order; filter package, device packages or policy_id. Device can infer ADOM. Preserves package/policy provenance, match conditions, UUID, NAT, pools, logging, inspection references and install-on scope. limit/offset page across selected policies (default 100); inspect total/truncated. Shares lookup_firewall_policy cache.",
-		func(ctx context.Context, input policiesInput) (any, error) {
-			return s.app.ListPolicies(ctx, service.PolicyListInput{
-				Profile: input.Profile, ADOM: input.ADOM, Package: input.Package, Device: input.Device, IPVersion: input.IPVersion,
-				PolicyID: input.PolicyID, Limit: input.Limit, Offset: input.Offset, IncludeRaw: input.IncludeRaw,
-			})
-		})
+		s.app.ListPolicies)
 	addReadTool(s, "list_policy_objects", "List policy objects",
 		"Read an ADOM firewall object table or named object, e.g. addresses, groups, VIPs or services. Use list_firewall_policies for policy entries. object_type follows /obj/ and must start firewall/. Appliance-paged limit/offset (default 100); dynamic_mapping is opt-in.",
-		func(ctx context.Context, input objectsInput) (any, error) {
-			return s.app.ListObjects(ctx, service.ObjectListInput{
-				Profile: input.Profile, ADOM: input.ADOM, Device: input.Device, ObjectType: input.ObjectType, Name: input.Name,
-				Limit: input.Limit, Offset: input.Offset, IncludeDynamicMappings: input.IncludeDynamicMapping,
-			})
-		})
+		s.app.ListObjects)
 	addReadTool(s, "lookup_firewall_policy", "Lookup firewall policy across ADOMs",
 		"Find configured first-match flow verdicts. Requires source_ip and destination_ip, plus destination_port except for ICMP, ICMPv6, GRE (47) or ESP (50). For ICMP, provide icmp_type and icmp_code when known. Scope profile/adom/device/vdom and known source port/ingress; omitted scope searches inventory candidates. Evaluate DNS alternatives separately. decisions gives scoped package/destination/protocol verdicts; matches preserves order. Unresolved service, identity, schedule and mapping constraints stay tentative. VIPs use scoped mappings, protocol, port and ingress. uncertain_egress can leave the verdict unknown. Local candidates skip transit lookup. Compare live lookups only for the same scope and protocol (max 4, 10s each). ambiguous_configured_verdict: check installed packages. complete=false: missing matches prove nothing; implicit_deny requires verified package assignment and successful reads, including interfaces, zones and routes.",
 		func(ctx context.Context, input service.PolicyLookupInput) (any, error) {
 			return s.app.LookupPolicies(ctx, input)
 		})
-	ratingDescription := "Get the FortiGuard category (id/name/group) via a managed FortiGate through FortiManager. Only the host and escaped path go to the rating service. The server never visits the site or auto-selects a device. Cached 15m: inspect rating.cached/rated_at and attempt_errors for failures. Pass category and url to check_web_filter for filtering decisions."
+	ratingDescription := "Get the FortiGuard category (id/name/group) via a managed FortiGate through FortiManager. Only the host and escaped path go to the rating service. The server never visits the site or auto-selects a device. Ratings are cached for 15 minutes. Check rating.cached, rating.rated_at and attempt_errors. Pass the original URL and verified category IDs to check_web_filter. Omit category if no ID is verified."
 	if device := s.app.RatingDevice(); device != "" {
 		ratingDescription += " Configured rating FortiGate: " + device + "; device is optional. Rating can run during path discovery."
 	} else {
@@ -314,11 +279,11 @@ func (s *Server) registerTools() {
 	addReadTool(s, "search_fortianalyzer_logs", "Search FortiAnalyzer logs",
 		"Search Log View in verified analyzer profile/ADOM, logged devname (map_analyzer_device), filter and absolute time window. Returns scope/time, task/progress, newest-first rows and next_action. Validate callable tool/arguments: poll the SAME partial page, page a task or restart an exhausted budget; separate searches may see different snapshots. Submit limit is a match budget. complete requires task_complete and page_readable. Retry unreadable pages at the same offset. total_count may count scanned logs. Partial failures retain evidence with isError=true; unfinished searches are resumable. Correct unknown task scope/persistent permission errors before retrying. Only readable, completed empty pages at offset 0 can attach bounded receipt evidence.",
 		func(ctx context.Context, input logSearchInput) (any, error) {
-			start, err := parseTime(input.Start)
+			start, err := service.ParseLogTime(input.Start)
 			if err != nil {
 				return nil, err
 			}
-			end, err := parseTime(input.End)
+			end, err := service.ParseLogTime(input.End)
 			if err != nil {
 				return nil, err
 			}
@@ -334,104 +299,53 @@ func (s *Server) registerTools() {
 		})
 	addReadTool(s, "get_firewall_sessions", "Filtered live firewall sessions",
 		"Read an uncached live session sample. Request supported source, destination, port, protocol and policy filters from FortiOS and check all requested fields locally. Count defaults to 50, max 200. Check read_at, inspected, indeterminate_rows, unreadable_rows, limit_reached and appliance_filter_status before relying on a sample. Returns tuples, policy and translation. Duration, expiry, total bytes and directional bytes are independent fields.",
-		func(ctx context.Context, input service.SessionQuery) (any, error) {
-			return s.app.GetFirewallSessions(ctx, input)
-		})
+		s.app.GetFirewallSessions)
 	addReadTool(s, "resolve_address_identity", "Who holds an address now",
 		"Match one IPv4 or IPv6 address exactly in live DHCP, ARP, FSSO and firewall-user bindings. Returns selected fields for every matching row, including shared addresses. Check partial, errors and read_at per source. Empty results do not prove past absence. Use resolve_ip_ownership for connected-subnet ownership.",
-		func(ctx context.Context, input service.AddressIdentityQuery) (any, error) {
-			return s.app.ResolveAddressIdentity(ctx, input)
-		})
+		s.app.ResolveAddressIdentity)
 	addReadTool(s, "compare_configuration_revisions", "Check device revisions before manual comparison",
 		"Verify two device revision IDs and available timestamps in one device and VDOM context. Metadata only. Check comparison, errors and next_action for FortiManager Revision Diff. Never exports configurations or establishes rule changes or installation.",
-		func(ctx context.Context, input service.RevisionQuery) (any, error) {
-			return s.app.CompareConfigurationRevisions(ctx, input)
-		})
+		s.app.CompareConfigurationRevisions)
 	addReadTool(s, "get_device_health", "FortiGate health and session capacity",
 		"Read selected current CPU, memory, uptime, conserve mode, session and HA evidence. For an HA member supply its serial. Check scope, partial and read_at. Missing limits leave utilization unknown. One sample cannot establish sustained overload or session loss.",
-		func(ctx context.Context, input service.HealthQuery) (any, error) {
-			return s.app.GetDeviceHealth(ctx, input)
-		})
+		s.app.GetDeviceHealth)
 	addReadTool(s, "get_vpn_status", "IPsec and SSL-VPN status",
 		"Read one FortiGate's IPsec tunnel status/gateway/bytes and SSL-VPN user/host, duration and separate last_login when available. Monitors cached 30s. With tunnel, omit users and compare phase-2 selectors, reported associations and counters. Add an exact inner TCP/UDP tuple to check routes and policy. Check partial, errors and read_at.",
-		func(ctx context.Context, input service.VPNQuery) (any, error) {
-			return s.app.VPNStatus(ctx, input)
-		})
+		s.app.VPNStatus)
 	addReadTool(s, "get_ha_status", "HA role, peers and checksums",
 		"Read device-wide HA peers, checksums and configuration, cached 30s. Check partial, errors and read_at. checksum_sync requires at least two distinct peers with matching checksums for every reported scope. Check checksum_status and checksum_reason for mismatch or unknown coverage. Role, mode and priority are separate.",
-		func(ctx context.Context, input service.DeviceScope) (any, error) {
-			return s.app.GetHAStatus(ctx, input)
-		})
+		s.app.GetHAStatus)
 	addReadTool(s, "get_package_install_status", "Package install state of one FortiGate",
 		"Read manager-stored package install state (installed/modified/unknown), not running FortiGate checksum. Empty vdom covers inventoried VDOMs, max 48. Shares check_web_filter cache.",
-		func(ctx context.Context, input service.DeviceScope) (any, error) {
-			return s.app.GetPackageInstallStatus(ctx, input)
-		})
+		s.app.GetPackageInstallStatus)
 	addReadTool(s, "count_fortianalyzer_logs", "Count FortiAnalyzer matches before rows",
 		"Run a Log View search plus its count read. Retain the absolute window, page state and warnings without log rows. focus selects all/deny/webfilter/ips. Submit limit is a match budget (default/max 500), so counts may understate matches; total_count may count scanned logs. If count fails, retain search total_count with count_error. Not an exhaustive log answer. Use map_analyzer_device for device.",
-		func(ctx context.Context, input service.LogFocusQuery) (any, error) {
-			return s.app.CountFortiAnalyzerLogs(ctx, input)
-		})
+		s.app.CountFortiAnalyzerLogs)
 	addReadTool(s, "map_analyzer_device", "Map a FortiGate to its FortiAnalyzer devname",
 		"Map an inventoried FortiGate to its analyzer devname. Use verified_devname only when verified is true. Otherwise inspect reason and candidate matches for serial conflicts or duplicate names. analyzer_adom defaults to the profile's sole allowed ADOM, or root for unrestricted profiles. Device list caches 5m.",
-		func(ctx context.Context, input service.AnalyzerDeviceQuery) (any, error) {
-			return s.app.MapAnalyzerDevice(ctx, input)
-		})
+		s.app.MapAnalyzerDevice)
 	addReadTool(s, "get_nat_for_flow", "Central SNAT, IP pool and VIP for a flow",
 		"Find configured central SNAT, pool and VIP candidates by address, reference and destination port. Use one address family. IPv6 checks VIP6 and pool6 only, leaving central SNAT incomplete. Check coverage and errors (up to 1000 objects per table). Confirm with get_firewall_sessions or traffic logs.",
-		func(ctx context.Context, input service.NATQuery) (any, error) {
-			return s.app.GetNATMapping(ctx, input)
-		})
+		s.app.GetNATMapping)
 	addReadTool(s, "get_routing_neighbors", "Routing neighbors and learned prefixes",
 		"Read BGP/OSPF neighbors and SD-WAN SLA. Filters skip SLA. Supply an exact prefix to compare BGP paths, peer state and installed routes by VRF. Peer filters learned-from, never gateway. Established does not prove selection or advertisement. Check source_status, partial and read_at (30s cache). For a host use resolve_route.",
-		func(ctx context.Context, input service.RoutingNeighborQuery) (any, error) {
-			return s.app.RoutingNeighbors(ctx, input)
-		})
+		s.app.RoutingNeighbors)
 	addReadTool(s, "get_sdwan_status", "Check SD-WAN members, probes and forwarding",
 		"Compare configured SD-WAN rules and candidates with link counters, health checks and SLA samples. Filter by member, rule_id or a complete TCP/UDP tuple. Only a unique exact session can show observed egress. Check partial, errors and read_at. Probe health alone cannot establish forwarding.",
-		func(ctx context.Context, input service.SDWANQuery) (any, error) {
-			return s.app.GetSDWANStatus(ctx, input)
-		})
+		s.app.GetSDWANStatus)
 	addReadTool(s, "get_package_history", "Package oid, install state and device revision",
 		"Return inventory package oid, stored install status, device conf_status and best-effort revision for one FortiGate. Up to 100 revision IDs and available times only. Failed reads appear in errors. No exec-based install history.",
-		func(ctx context.Context, input service.PackageHistoryQuery) (any, error) {
-			return s.app.GetPackageHistory(ctx, input)
-		})
+		s.app.GetPackageHistory)
 	addReadTool(s, "get_policy_inspection", "Inspect protection profiles and related events",
 		"Read one assigned rule by device, vdom, package, table and policy_id. Resolve individual or grouped application control, IPS, DNS and antivirus actions. Supply incident only to join scoped traffic with one inspection log type. Check partial, errors and observed.link. A configured block action alone cannot explain a connection failure.",
-		func(ctx context.Context, input service.PolicyInspectionQuery) (any, error) {
-			return s.app.GetPolicyInspection(ctx, input)
-		})
+		s.app.GetPolicyInspection)
 	addReadTool(s, "get_policy_usage", "Policy hit counts and where an object is used",
 		"Read uncached policy hits, packets, bytes and last-used separately. Check partial, errors and read_at. With name, scan direct ADOM firewall/IPv6/security/proxy fields. object_type selects reference fields and address family. Omit it for all supported fields. Use recursive=true with name and object_type for bounded dependency paths, exclusions, targets and direct/indirect coverage. Zero hits or no references cannot prove safe deletion.",
-		func(ctx context.Context, input service.PolicyUsageQuery) (any, error) {
-			return s.app.GetPolicyUsage(ctx, input)
-		})
+		s.app.GetPolicyUsage)
 	addReadTool(s, "get_ssl_ssh_profile", "SSL/SSH inspection profile",
 		"Read an ADOM ssl-ssh profile: inspection mode, HTTPS/SSH settings, untrusted-certificate action, separate anomaly logging and raw object. Determines certificate versus deep inspection per protocol; distinct from policy inspection-mode.",
-		func(ctx context.Context, input service.SSLProfileQuery) (any, error) {
-			return s.app.GetSSLSSHProfile(ctx, input)
-		})
+		s.app.GetSSLSSHProfile)
 	addReadTool(s, "get_log_receipt", "When a device last sent logs",
 		"Read analyzer /logview/adom/<adom>/logstats (5m cache); optionally match device by name/serial/devname. Missing or old receipt may explain empty searches as logging gaps. Completed empty pages at offset 0 can attach up to 10 receipt rows (8 KiB) with read_at and truncation metadata.",
-		func(ctx context.Context, input service.LogReceiptQuery) (any, error) {
-			return s.app.GetLogReceipt(ctx, input)
-		})
-}
-
-func parseTime(value string) (time.Time, error) {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return time.Time{}, nil
-	}
-	if parsed, err := time.Parse(time.RFC3339, value); err == nil {
-		return parsed, nil
-	}
-	return time.Time{}, &timeParseError{value: value}
-}
-
-type timeParseError struct{ value string }
-
-func (e *timeParseError) Error() string {
-	return "invalid time " + e.value + "; use RFC3339 with an explicit timezone, for example 2026-09-22T14:05:00+02:00"
+		s.app.GetLogReceipt)
 }

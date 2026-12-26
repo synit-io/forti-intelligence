@@ -1,8 +1,52 @@
 package fortinet
 
-import "slices"
+import (
+	"slices"
+	"testing"
+)
 
-import "testing"
+func TestValidateNestedPolicyTable(t *testing.T) {
+	const resource = "/pm/config/adom/test-adom-one/pkg/branch/firewall/policy"
+	policy := map[string]any{"policyid": 7}
+	for _, tc := range []struct {
+		rows  []any
+		valid bool
+	}{
+		{[]any{nil}, false},
+		{[]any{policy, nil}, false},
+		{[]any{policy, 1}, false},
+		{[]any{}, true},
+		{[]any{policy}, true},
+	} {
+		result := []any{map[string]any{"url": resource, "data": map[string]any{"records": tc.rows}}}
+		err := validateTableData(result, resource)
+		if (err == nil) != tc.valid || err != nil && DescribeError(err).Kind != ErrorKindResponse {
+			t.Errorf("records %v: got %v, want valid=%v", tc.rows, err, tc.valid)
+		}
+	}
+	result := map[string]any{"url": resource, "records": []any{policy, nil}, "results": []any{}}
+	if err := validateTableData(result, resource); err == nil {
+		t.Error("empty results masked a malformed records collection")
+	}
+	result["records"] = map[string]any{"truncated": true, "records": []any{policy}}
+	if err := validateTableData(result, resource); err == nil {
+		t.Error("empty results masked a truncated records collection")
+	}
+}
+
+func TestRecordMapsPreservesInput(t *testing.T) {
+	member := map[string]any{"vdom": "root"}
+	mixed := map[string]any{"test-device": member, "id": 3}
+	if rows := recordMaps(mixed); len(rows) != 1 || rows[0]["id"] != 3 || member["name"] != nil {
+		t.Errorf("mixed record changed: %v", rows)
+	}
+
+	keyed := map[string]any{"test-device": member}
+	rows := recordMaps(keyed)
+	if len(rows) != 1 || rows[0]["name"] != "test-device" || rows[0]["vdom"] != "root" || member["name"] != nil {
+		t.Errorf("expected a name only on the returned record, got rows %v and input %v", rows, keyed)
+	}
+}
 
 func TestParseAddressesIncludesGroupsAndVIPRanges(t *testing.T) {
 	result := []any{map[string]any{
@@ -156,7 +200,7 @@ func TestParseInterfacesComputesNetworksAndZone(t *testing.T) {
 		t.Fatalf("interface = %#v, want primary network and zone", iface)
 	}
 	for _, want := range []string{"10.0.0.0/24", "10.0.1.0/24", "2001:db8:1::/64"} {
-		if !containsString(iface.Networks, want) {
+		if !slices.Contains(iface.Networks, want) {
 			t.Fatalf("interface networks = %#v, missing %q", iface.Networks, want)
 		}
 	}
@@ -201,32 +245,24 @@ func TestParseInterfacesHandlesFortiOSVDOMArraysAndUnconfiguredNetworks(t *testi
 }
 
 func TestParseInterfaceZonesMapsMembers(t *testing.T) {
-	interfaces := []Interface{{Name: "port1"}, {Name: "port2"}, {Name: "port3"}}
 	memberships := parseInterfaceZones([]any{map[string]any{
 		"status": map[string]any{"code": 0},
 		"data": []any{map[string]any{
 			"name": "inside", "interface": []any{"port1", "port2"},
 		}},
 	}})
-	applyInterfaceZones(interfaces, memberships)
-	if interfaces[0].Zone != "inside" || interfaces[1].Zone != "inside" || interfaces[2].Zone != "" {
-		t.Fatalf("interfaces = %#v, want port1/port2 in inside zone", interfaces)
+	if !slices.Equal(memberships, []interfaceZoneMembership{{"port1", "inside"}, {"port2", "inside"}}) {
+		t.Fatalf("memberships = %#v, want port1/port2 in inside zone", memberships)
 	}
 }
 
 func TestParseInterfaceZonesReadsMapKeyedMembers(t *testing.T) {
-	interfaces := []Interface{{Name: "port1"}}
 	memberships := parseInterfaceZones([]any{map[string]any{
 		"data": []any{map[string]any{"name": "inside", "interface": map[string]any{"port1": map[string]any{}}}},
 	}})
-	applyInterfaceZones(interfaces, memberships)
-	if interfaces[0].Zone != "inside" {
-		t.Fatalf("interfaces = %#v, want port1 in inside zone", interfaces)
+	if !slices.Equal(memberships, []interfaceZoneMembership{{"port1", "inside"}}) {
+		t.Fatalf("memberships = %#v, want port1 in inside zone", memberships)
 	}
-}
-
-func containsString(values []string, want string) bool {
-	return slices.Contains(values, want)
 }
 
 func TestParseRoutingInstances(t *testing.T) {

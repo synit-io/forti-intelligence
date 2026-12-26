@@ -55,10 +55,7 @@ func buildOwnershipIndex(snapshot Snapshot) map[netip.Prefix][]OwnershipCandidat
 	index := make(map[netip.Prefix][]OwnershipCandidate)
 	for _, device := range snapshot.Devices {
 		for _, iface := range device.Interfaces {
-			vdom := iface.VDOM
-			if vdom == "" {
-				vdom = "root"
-			}
+			vdom := firstNonEmptyVDOM(iface.VDOM)
 			candidate := OwnershipCandidate{VRF: iface.VRF, Profile: device.Profile, ADOM: device.ADOM, Device: device.Name, Serial: device.Serial, VDOM: vdom, Interface: iface.Name, Zone: iface.Zone, InterfaceIP: iface.IP, ConnectionStatus: device.ConnectionStatus, InterfaceStatus: iface.Status, DataAsOf: device.DataAsOf}
 			for _, target := range device.PackageTargets {
 				if target.VDOM == "" || target.VDOM == vdom {
@@ -94,7 +91,7 @@ func (s *Store) ResolveIPOwnership(query OwnershipQuery) (OwnershipResult, error
 		return OwnershipResult{}, fmt.Errorf("vrf must not be negative")
 	}
 	ip, err := netip.ParseAddr(strings.TrimSpace(query.IP))
-	if err != nil || ip.Zone() != "" || ip.IsUnspecified() {
+	if err != nil || ip.Zone() != "" || ip.Unmap().IsUnspecified() {
 		return OwnershipResult{}, fmt.Errorf("ip must be a concrete IPv4 or IPv6 address without a zone")
 	}
 	ip = ip.Unmap()

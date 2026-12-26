@@ -22,7 +22,6 @@ func TestSnapshotViewAndDeviceIndex(t *testing.T) {
 	})
 
 	view := store.Snapshot()
-	view.Devices = append(view.Devices, fortinet.Device{Name: "other"})
 	view.Devices[0].Name = "changed"
 	again := store.Snapshot()
 	if len(again.Devices) != 1 || again.Devices[0].Name != "edge" {

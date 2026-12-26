@@ -101,7 +101,7 @@ func TestPackageChangeDuringPolicyRead(t *testing.T) {
 	first := app.store.Refresh(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		_, err := app.cachedPolicies(t.Context(), m, adom, "pkg", false, first.GeneratedAt)
+		_, _, err := app.familyPolicies(t.Context(), m, adom, "pkg", false, first.GeneratedAt)
 		done <- err
 	}()
 	<-m.started
@@ -109,10 +109,10 @@ func TestPackageChangeDuringPolicyRead(t *testing.T) {
 	second := app.store.Refresh(t.Context())
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	fresh, err := app.cachedPolicies(ctx, m, adom, "pkg", false, second.GeneratedAt)
+	fresh, _, err := app.familyPolicies(ctx, m, adom, "pkg", false, second.GeneratedAt)
 	close(m.release)
 	oldErr := <-done
-	cached, cacheErr := app.cachedPolicies(t.Context(), m, adom, "pkg", false, second.GeneratedAt)
+	cached, _, cacheErr := app.familyPolicies(t.Context(), m, adom, "pkg", false, second.GeneratedAt)
 	if oldErr == nil || err != nil || cacheErr != nil || len(fresh) != 1 || fresh[0].PolicyID != 8 || len(cached) != 1 || cached[0].PolicyID != 8 {
 		t.Fatalf("package identity crossed refresh: first=%v, new=%v/%v, cached=%v/%v", oldErr, fresh, err, cached, cacheErr)
 	}

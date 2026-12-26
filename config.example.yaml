@@ -1,4 +1,4 @@
-# Forti Intelligence v3.0.0. Copy to a private file and set the variables for
+# Forti Intelligence. Copy to a private file and set the variables for
 # the enabled profiles. Expansion happens before YAML parsing, including in
 # comments; optional settings below deliberately contain no env references.
 server:

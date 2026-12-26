@@ -223,7 +223,6 @@ func Load(path string) (Config, error) {
 		path = os.Getenv("FORTI_INTELLIGENCE_CONFIG")
 	}
 	if path == "" {
-		// Try XDG locations
 		path = tryConfigPath("~/.config/forti-intelligence/config.yaml")
 	}
 	if path == "" {
@@ -304,23 +303,18 @@ func (c *Config) normalizeAndValidate() error {
 	if c.Server.MaxResultBytes < 64<<10 {
 		return fmt.Errorf("max_result_bytes must be at least 65536 (64 KiB), got %d", c.Server.MaxResultBytes)
 	}
-	if duration, err := time.ParseDuration(c.Server.RefreshInterval); err != nil || duration <= 0 {
-		if err == nil {
+	for _, setting := range []struct{ name, value string }{
+		{"refresh_interval", c.Server.RefreshInterval},
+		{"request_timeout", c.Server.RequestTimeout},
+		{"refresh_timeout", c.Server.RefreshTimeout},
+	} {
+		duration, err := time.ParseDuration(setting.value)
+		if err == nil && duration <= 0 {
 			err = fmt.Errorf("must be greater than zero")
 		}
-		return fmt.Errorf("refresh_interval: %w", err)
-	}
-	if duration, err := time.ParseDuration(c.Server.RequestTimeout); err != nil || duration <= 0 {
-		if err == nil {
-			err = fmt.Errorf("must be greater than zero")
+		if err != nil {
+			return fmt.Errorf("%s: %w", setting.name, err)
 		}
-		return fmt.Errorf("request_timeout: %w", err)
-	}
-	if duration, err := time.ParseDuration(c.Server.RefreshTimeout); err != nil || duration <= 0 {
-		if err == nil {
-			err = fmt.Errorf("must be greater than zero")
-		}
-		return fmt.Errorf("refresh_timeout: %w", err)
 	}
 
 	if err := c.validateRating(); err != nil {
@@ -498,16 +492,7 @@ func (c Config) RefreshIntervalDuration() time.Duration {
 	return d
 }
 
-func (c Config) RequestTimeoutDuration() time.Duration {
-	d, err := time.ParseDuration(c.Server.RequestTimeout)
-	if err != nil {
-		return 30 * time.Second
-	}
-	return d
-}
-
 // RequestTimeoutDuration returns the configured request timeout as a duration.
-// This is a helper on ServerConfig to match the pattern used by Config.
 func (s ServerConfig) RequestTimeoutDuration() time.Duration {
 	d, err := time.ParseDuration(s.RequestTimeout)
 	if err != nil {
@@ -551,11 +536,8 @@ func (c Config) Profile(name, product string) (ProfileConfig, error) {
 }
 
 func (c Config) Validate() error {
-	clone := c
-	if err := clone.normalizeAndValidate(); err != nil {
-		return err
-	}
-	return nil
+	c.Profiles = slices.Clone(c.Profiles)
+	return c.normalizeAndValidate()
 }
 
 var ErrNoProfiles = errors.New("no FortiManager or FortiAnalyzer profiles configured")

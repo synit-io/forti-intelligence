@@ -48,7 +48,7 @@ Check both fields before interpreting a zero count.
 | `true` | `false` | The task ended but the page is missing, null or malformed. Follow `next_action` at the same offset. A reported total cannot fill this gap. |
 | `true` | `true` | `complete` is true. An explicit empty collection means zero rows retrieved at this offset. Check delivery, scope, time, retention and logging before drawing conclusions. |
 
-Explicit progress must reach 100%. A synchronous readable collection can finish without progress. A status message of "succeeded" alone is insufficient. Direct and nested arrays retain row fields such as `id` and `data`. `count` counts retrieved rows. `total_count` can count scanned lines.
+Task summaries do not count as log rows. An empty page with a task ID and unfinished progress still needs polling. Explicit progress must reach 100%. A synchronous readable collection can finish without progress. A status message of "succeeded" alone is insufficient. Direct and nested arrays retain row fields such as `id` and `data`. `count` counts retrieved rows. `total_count` can count scanned lines.
 
 Log View search creates a search task (JSON-RPC method `add`), so the FortiAnalyzer API administrator needs an admin profile with Log View access, assignment to the searched ADOM, and JSON API access that permits task creation. On many releases that means JSON API Read-Write; keep every other admin-profile permission at None or Read so the account still cannot change configuration. When FortiAnalyzer refuses it, the tool reports `permission_denied` with `Access denied … userfrom=JSON(<admin>)`, while status and other reads with the same key may still work.
 

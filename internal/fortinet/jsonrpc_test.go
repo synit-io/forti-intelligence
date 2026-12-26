@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +18,16 @@ import (
 
 	"github.com/synit-io/forti-intelligence/internal/config"
 )
+
+func testKeyManager(t *testing.T, name, url string) *FortiManager {
+	t.Helper()
+	client, err := NewFortiManager(config.ProfileConfig{Name: name, Product: config.ProductFortiManager, URL: url, APIKey: "key-123", AllowInsecureHTTP: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { client.Close() })
+	return client
+}
 
 func TestDescribeErrorClassifiesUnsupportedPolicyObjectPath(t *testing.T) {
 	info := DescribeError(errors.New(`unsupported object_type "firewall-policy"; use a firewall/... read-only object path`))
@@ -41,7 +52,7 @@ func TestFortiManagerPolicyLookupSendsICMPTypeAndCodeWithoutPorts(t *testing.T) 
 			return
 		}
 		query := parsed.Query()
-		if query.Get("protocol") != "58" || query.Get("ipv6") != "true" || query.Get("icmptype") != "128" ||
+		if query.Get("vdom") != "blue" || query.Get("protocol") != "58" || query.Get("ipv6") != "true" || query.Get("icmptype") != "128" ||
 			query.Get("icmpcode") != "0" || query.Has("sourceport") || query.Has("destport") {
 			t.Errorf("policy lookup parameters = %v", query)
 		}
@@ -53,7 +64,7 @@ func TestFortiManagerPolicyLookupSendsICMPTypeAndCodeWithoutPorts(t *testing.T) 
 		t.Fatal(err)
 	}
 	messageType, code := 128, 0
-	if _, err := client.PolicyLookup(context.Background(), "test-adom-primary", "fgt", "root", PolicyLookupRequest{
+	if _, err := client.PolicyLookup(context.Background(), "test-adom-primary", "fgt", "blue", PolicyLookupRequest{
 		SourceIP: "2001:db8:1::42", DestinationIP: "2001:db8:2::50", SourceInterface: "lan",
 		SourcePort: 34567, DestinationPort: 443, Protocol: "icmpv6", ICMPType: &messageType, ICMPCode: &code,
 	}); err != nil {
@@ -159,33 +170,24 @@ func TestRPCPreservesLargeIntegersInSingleAndBatchResults(t *testing.T) {
 
 func TestFortiManagerSessionAuthenticationAndInventoryRoutes(t *testing.T) {
 	var mu sync.Mutex
-	var requests []map[string]any
+	var paths []string
 	var proxyResource string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var request map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Errorf("decode request: %v", err)
-			return
-		}
+		request, parameter := decodeRPC(t, r)
+		resource, _ := parameter["url"].(string)
 		if request["verbose"] != float64(1) {
 			t.Errorf("verbose = %#v, want 1", request["verbose"])
 		}
-		mu.Lock()
-		requests = append(requests, request)
-		mu.Unlock()
-		params, _ := request["params"].([]any)
-		resource := ""
-		if len(params) > 0 {
-			if parameter, ok := params[0].(map[string]any); ok {
-				resource, _ = parameter["url"].(string)
-			}
+		if resource != "/sys/login/user" && request["session"] != "session-1" {
+			t.Errorf("missing or incorrect session for %q", resource)
 		}
+		mu.Lock()
+		paths = append(paths, resource)
+		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		switch resource {
 		case "/sys/login/user":
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "session": "session-1", "result": []any{map[string]any{"status": map[string]any{"code": 0, "message": "OK"}}}})
-		case "/sys/logout":
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": []any{map[string]any{"status": map[string]any{"code": 0}}}})
 		case "/dvmdb/adom":
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": []any{map[string]any{"status": map[string]any{"code": 0}, "data": []any{map[string]any{"name": "test-adom-primary", "version": "7.6"}}}}})
 		case "/dvmdb/adom/test-adom-primary/device":
@@ -202,9 +204,7 @@ func TestFortiManagerSessionAuthenticationAndInventoryRoutes(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": []any{map[string]any{"status": map[string]any{"code": 0}, "data": []any{map[string]any{"name": "inside", "interface": []any{"port1"}}}}}})
 		case "/sys/proxy/json":
 			// Proxy responses are deliberately left generic; the client must retain raw data.
-			params, _ := request["params"].([]any)
-			proxyParam, _ := params[0].(map[string]any)
-			proxyData, _ := proxyParam["data"].(map[string]any)
+			proxyData, _ := parameter["data"].(map[string]any)
 			proxyResource, _ = proxyData["resource"].(string)
 			targets, _ := proxyData["target"].([]any)
 			if len(targets) != 1 || targets[0] != "adom/test-adom-primary/device/fgt-1" {
@@ -261,23 +261,21 @@ func TestFortiManagerSessionAuthenticationAndInventoryRoutes(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(requests) < 7 {
-		t.Fatalf("request count = %d, want login plus reads and logout", len(requests))
+	want := []string{
+		"/sys/login/user", "/dvmdb/adom", "/dvmdb/adom/test-adom-primary/device",
+		"/dvmdb/adom/test-adom-primary/group", "/pm/pkg/adom/test-adom-primary",
+		"/pm/config/adom/test-adom-primary/pkg/default/firewall/policy6",
+		"/dvmdb/adom/test-adom-primary/device", "/pm/config/device/fgt-1/global/system/interface",
+		"/pm/config/device/fgt-1/vdom/root/system/zone", "/sys/proxy/json", "/sys/logout",
 	}
-	for _, request := range requests[1:] {
-		if session, ok := request["session"].(string); !ok || session != "session-1" {
-			t.Errorf("request session = %#v, want session-1", request["session"])
-		}
+	if !slices.Equal(paths, want) {
+		t.Fatalf("session request sequence = %v, want %v", paths, want)
 	}
 }
 
 func TestFortiManagerRPCErrorIncludesResourceAndClassification(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var request map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Errorf("decode request: %v", err)
-			return
-		}
+		request, _ := decodeRPC(t, r)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"id": request["id"],
 			"result": []any{map[string]any{
@@ -288,16 +286,9 @@ func TestFortiManagerRPCErrorIncludesResourceAndClassification(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client, err := NewFortiManager(config.ProfileConfig{
-		Name: "fmg-errors", Product: config.ProductFortiManager, URL: server.URL,
-		APIKey: "key-123", AllowInsecureHTTP: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
+	client := testKeyManager(t, "fmg-errors", server.URL)
 
-	_, err = client.ListDevices(context.Background(), "test-adom-secondary")
+	_, err := client.ListDevices(context.Background(), "test-adom-secondary")
 	if err == nil {
 		t.Fatal("ListDevices() error = nil, want permission error")
 	}
@@ -316,11 +307,7 @@ func TestFortiManagerBatchesInterfaceAndZoneReads(t *testing.T) {
 	var mu sync.Mutex
 	var resources []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var request map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Errorf("decode request: %v", err)
-			return
-		}
+		request, _ := decodeRPC(t, r)
 		params, _ := request["params"].([]any)
 		response := make([]any, 0, len(params))
 		for _, rawParam := range params {
@@ -357,14 +344,7 @@ func TestFortiManagerBatchesInterfaceAndZoneReads(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client, err := NewFortiManager(config.ProfileConfig{
-		Name: "fmg-batch", Product: config.ProductFortiManager, URL: server.URL,
-		APIKey: "key-123", AllowInsecureHTTP: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
+	client := testKeyManager(t, "fmg-batch", server.URL)
 
 	results, err := client.ListInterfacesBatch(context.Background(), "test-adom-secondary", []string{"allowed", "denied"})
 	if err != nil {
@@ -395,11 +375,7 @@ func TestFortiManagerFallsBackToSingleInterfaceReadsWhenBatchIsRejected(t *testi
 	var mu sync.Mutex
 	var requestSizes []int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var request map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Errorf("decode request: %v", err)
-			return
-		}
+		request, _ := decodeRPC(t, r)
 		params, _ := request["params"].([]any)
 		mu.Lock()
 		requestSizes = append(requestSizes, len(params))
@@ -438,14 +414,7 @@ func TestFortiManagerFallsBackToSingleInterfaceReadsWhenBatchIsRejected(t *testi
 	}))
 	defer server.Close()
 
-	client, err := NewFortiManager(config.ProfileConfig{
-		Name: "fmg-batch-fallback", Product: config.ProductFortiManager, URL: server.URL,
-		APIKey: "key-123", AllowInsecureHTTP: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
+	client := testKeyManager(t, "fmg-batch-fallback", server.URL)
 
 	results, err := client.ListInterfacesBatch(context.Background(), "test-adom-secondary", []string{"fgt-1", "fgt-2"})
 	if err != nil {
@@ -476,17 +445,12 @@ func TestFortiManagerSerializesInterfaceReads(t *testing.T) {
 		if r.Header.Get("Authorization") != "Bearer key-123" {
 			t.Error("missing or incorrect bearer API key")
 		}
-		var request map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Errorf("decode request: %v", err)
-			return
-		}
+		request, parameter := decodeRPC(t, r)
 		params, _ := request["params"].([]any)
 		if len(params) != 1 {
 			t.Errorf("expected a single device read, got %v", params)
 			return
 		}
-		parameter, _ := params[0].(map[string]any)
 		resource, _ := parameter["url"].(string)
 		if resource == "/dvmdb/adom/test-adom-secondary/device" {
 			w.Write([]byte(`{"result":[{"data":[{"name":"test-device-01"}]}]}`))
@@ -519,14 +483,7 @@ func TestFortiManagerSerializesInterfaceReads(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client, err := NewFortiManager(config.ProfileConfig{
-		Name: "fmg-key", Product: config.ProductFortiManager, URL: server.URL,
-		APIKey: "key-123", AllowInsecureHTTP: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
+	client := testKeyManager(t, "fmg-key", server.URL)
 
 	var wg sync.WaitGroup
 	for range 8 {
@@ -545,25 +502,14 @@ func TestFortiManagerSerializesInterfaceReads(t *testing.T) {
 func TestFortiManager74InventoryAndPolicyRoutes(t *testing.T) {
 	var paths []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var request map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Errorf("decode request: %v", err)
-			return
-		}
-		params, _ := request["params"].([]any)
-		resource := ""
-		if len(params) > 0 {
-			if parameter, ok := params[0].(map[string]any); ok {
-				resource, _ = parameter["url"].(string)
-			}
-		}
+		request, parameter := decodeRPC(t, r)
+		resource, _ := parameter["url"].(string)
 		paths = append(paths, resource)
 		w.Header().Set("Content-Type", "application/json")
 		response := map[string]any{"id": request["id"], "result": []any{map[string]any{"status": map[string]any{"code": 0}}}}
 		switch resource {
 		case "/sys/login/user":
 			response["session"] = "fmg-74-session"
-		case "/sys/logout":
 		case "/dvmdb/adom":
 			response["result"] = []any{map[string]any{"status": map[string]any{"code": 0}, "data": []any{map[string]any{"name": "test-adom-primary", "version": "7.4"}}}}
 		case "/dvmdb/adom/test-adom-primary/device":
@@ -617,25 +563,13 @@ func TestFortiManager74InventoryAndPolicyRoutes(t *testing.T) {
 func TestFortiManagerIPv6PoliciesDoNotFallBackToNAT64Table(t *testing.T) {
 	var paths []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var request map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Errorf("decode request: %v", err)
-			return
-		}
-		params, _ := request["params"].([]any)
-		resource := ""
-		if len(params) > 0 {
-			if parameter, ok := params[0].(map[string]any); ok {
-				resource, _ = parameter["url"].(string)
-			}
-		}
+		request, parameter := decodeRPC(t, r)
+		resource, _ := parameter["url"].(string)
 		paths = append(paths, resource)
 		w.Header().Set("Content-Type", "application/json")
 		switch resource {
 		case "/sys/login/user":
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "session": "policy-session", "result": []any{map[string]any{"status": map[string]any{"code": 0}}}})
-		case "/sys/logout":
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": []any{map[string]any{"status": map[string]any{"code": 0}}}})
 		case "/pm/config/adom/test-adom-primary/pkg/default/firewall/policy6":
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": []any{map[string]any{"status": map[string]any{"code": -3, "message": "unknown path"}}}})
 		case "/pm/config/adom/test-adom-primary/pkg/default/firewall/policy64":
@@ -672,33 +606,23 @@ func TestFortiManagerAPIKeyUsesBearerWithoutLogin(t *testing.T) {
 	var paths []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer key-123" {
-			t.Errorf("Authorization = %q", r.Header.Get("Authorization"))
+			t.Error("missing or incorrect bearer API key")
 		}
-		var request map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&request)
-		params, _ := request["params"].([]any)
-		if len(params) > 0 {
-			if parameter, ok := params[0].(map[string]any); ok {
-				resource := parameter["url"].(string)
-				paths = append(paths, resource)
-				if resource == "/sys/status" {
-					if _, nested := parameter["data"]; nested {
-						t.Error("FortiManager get options unexpectedly nested under data")
-					}
-					if _, present := parameter["fields"]; !present {
-						t.Error("FortiManager get options missing top-level fields")
-					}
-				}
+		_, parameter := decodeRPC(t, r)
+		resource, _ := parameter["url"].(string)
+		paths = append(paths, resource)
+		if resource == "/sys/status" {
+			if _, nested := parameter["data"]; nested {
+				t.Error("FortiManager get options unexpectedly nested under data")
+			}
+			if !reflect.DeepEqual(parameter["fields"], []any{"hostname"}) {
+				t.Errorf("status fields = %v, want hostname", parameter["fields"])
 			}
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"result": []any{map[string]any{"status": map[string]any{"code": 0}, "data": []any{map[string]any{"name": "test-adom-primary"}}}}})
 	}))
 	defer server.Close()
-	client, err := NewFortiManager(config.ProfileConfig{Name: "fmg-key", Product: config.ProductFortiManager, URL: server.URL, APIKey: "key-123", AllowInsecureHTTP: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
+	client := testKeyManager(t, "fmg-key", server.URL)
 	ctx := context.Background()
 	if _, err := client.ListADOMs(ctx); err != nil {
 		t.Fatal(err)
@@ -706,7 +630,7 @@ func TestFortiManagerAPIKeyUsesBearerWithoutLogin(t *testing.T) {
 	if _, err := client.Read(ctx, "/sys/status", map[string]any{"fields": []string{"hostname"}}); err != nil {
 		t.Fatal(err)
 	}
-	if len(paths) != 2 || strings.Contains(paths[0], "login") || strings.Contains(paths[1], "login") {
+	if !slices.Equal(paths, []string{"/dvmdb/adom", "/sys/status"}) {
 		t.Fatalf("paths = %#v, want only inventory reads", paths)
 	}
 }
@@ -715,12 +639,9 @@ func TestFortiManagerListADOMsUsesMinimalReadAndPreservesPermissionError(t *test
 	var request map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("Authorization"); got != "Bearer key-123" {
-			t.Errorf("Authorization = %q, want bearer API key", got)
+			t.Error("missing or incorrect bearer API key")
 		}
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Errorf("decode request: %v", err)
-			return
-		}
+		request, _ = decodeRPC(t, r)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"id": request["id"],
 			"result": []any{map[string]any{
@@ -730,14 +651,7 @@ func TestFortiManagerListADOMsUsesMinimalReadAndPreservesPermissionError(t *test
 	}))
 	defer server.Close()
 
-	client, err := NewFortiManager(config.ProfileConfig{
-		Name: "fmg-key", Product: config.ProductFortiManager, URL: server.URL,
-		APIKey: "key-123", AllowInsecureHTTP: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
+	client := testKeyManager(t, "fmg-key", server.URL)
 
 	if _, err := client.ListADOMs(context.Background()); err == nil {
 		t.Fatal("ListADOMs() error = nil, want permission error")
@@ -771,18 +685,8 @@ func TestFortiManagerADOMAllowlistFiltersInventoryAndBlocksReads(t *testing.T) {
 	var forbiddenCalls int
 	var discoveryCalls int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var request map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Errorf("decode request: %v", err)
-			return
-		}
-		params, _ := request["params"].([]any)
-		resource := ""
-		if len(params) > 0 {
-			if parameter, ok := params[0].(map[string]any); ok {
-				resource, _ = parameter["url"].(string)
-			}
-		}
+		request, parameter := decodeRPC(t, r)
+		resource, _ := parameter["url"].(string)
 		if strings.Contains(resource, "/adom/test-adom-denied/") {
 			mu.Lock()
 			forbiddenCalls++
@@ -844,18 +748,8 @@ func TestFortiManagerADOMAllowlistFiltersInventoryAndBlocksReads(t *testing.T) {
 func TestFortiManagerDeviceGroupMemberFallback(t *testing.T) {
 	var paths []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var request map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Errorf("decode request: %v", err)
-			return
-		}
-		params, _ := request["params"].([]any)
-		resource := ""
-		if len(params) > 0 {
-			if parameter, ok := params[0].(map[string]any); ok {
-				resource, _ = parameter["url"].(string)
-			}
-		}
+		request, parameter := decodeRPC(t, r)
+		resource, _ := parameter["url"].(string)
 		paths = append(paths, resource)
 		w.Header().Set("Content-Type", "application/json")
 		switch resource {
@@ -865,8 +759,6 @@ func TestFortiManagerDeviceGroupMemberFallback(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": []any{map[string]any{"status": map[string]any{"code": 0}, "data": []any{map[string]any{"name": "branches/east"}}}}})
 		case "/dvmdb/adom/test-adom-primary/group/branches/east/object member":
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": []any{map[string]any{"status": map[string]any{"code": 0}, "data": []any{map[string]any{"name": "branch-1", "vdom": "root"}}}}})
-		case "/sys/logout":
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": []any{map[string]any{"status": map[string]any{"code": 0}}}})
 		default:
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": []any{map[string]any{"status": map[string]any{"code": 0}}}})
 		}

@@ -16,20 +16,20 @@ import (
 	"github.com/synit-io/forti-intelligence/internal/config"
 )
 
+type ratingTarget struct {
+	adom, device, vdom string
+}
+
 type FortiManager struct {
 	rpc *rpcClient
-	// ratingPostDenied remembers that this account may not send action=post
-	// through the proxy (read-only JSON API), so later rating lookups skip it.
-	ratingPostDenied atomic.Bool
-	// ratingForm remembers which rating request form last succeeded
-	// (index+1 into ratingForms; 0 = unknown) so it is tried first.
-	ratingForm atomic.Int32
-	// ratingBlocked caches the finding that no proxy form can rate URLs for
-	// this account (GET rejected by FortiOS, POST refused by FortiManager),
-	// so lookups do not repeat known-impossible calls for ratingBlockTTL.
-	ratingMu           sync.Mutex
-	ratingBlockedUntil time.Time
-	ratingBlockedErr   error
+	// Only the FortiManager POST refusal applies across targets. Remember
+	// the last successful form and the last GET refusal in their own scopes.
+	ratingMu            sync.Mutex
+	ratingForm          int // index + 1, zero if unknown
+	ratingFormTarget    ratingTarget
+	ratingBlockedUntil  time.Time
+	ratingBlockedTarget ratingTarget
+	ratingBlockedErr    error
 	// batchRereadDenied remembers that this FortiManager denies multi-item
 	// re-reads of denied items, so they are re-read one by one directly.
 	batchRereadDenied atomic.Bool
@@ -60,7 +60,7 @@ func NewFortiManagerRatingClient(profile config.ProfileConfig) (*FortiManager, e
 }
 
 // TransientDenials reports reads that FortiManager denied once and allowed
-// on the re-check, a sign that another client shares this API credential.
+// on the re-check. This can indicate contention but cannot prove its cause.
 func (c *FortiManager) TransientDenials() int64 {
 	return c.rpc.TransientDenials()
 }
@@ -94,16 +94,7 @@ func (c *FortiManager) ListADOMs(ctx context.Context) ([]ADOM, error) {
 		// Returning the configured names guarantees that inventory never fans
 		// out into an ADOM the operator deliberately excluded.
 		adoms := make([]ADOM, 0, len(c.rpc.profile.ADOMs))
-		seen := make(map[string]struct{}, len(c.rpc.profile.ADOMs))
-		for _, configured := range c.rpc.profile.ADOMs {
-			name := strings.TrimSpace(configured)
-			if name == "" {
-				continue
-			}
-			if _, exists := seen[name]; exists {
-				continue
-			}
-			seen[name] = struct{}{}
+		for _, name := range uniqueNonEmptyStrings(c.rpc.profile.ADOMs) {
 			adoms = append(adoms, ADOM{Name: name})
 		}
 		return adoms, nil
@@ -130,9 +121,6 @@ func (c *FortiManager) ListADOMs(ctx context.Context) ([]ADOM, error) {
 }
 
 func isPermissionDenied(err error) bool {
-	if err == nil {
-		return false
-	}
 	message := strings.ToLower(err.Error())
 	return strings.Contains(message, "code -11") || strings.Contains(message, "no permission for the resource")
 }
@@ -229,20 +217,17 @@ func (c *FortiManager) ListDeviceGroups(ctx context.Context, adom string) ([]Dev
 		return nil, fmt.Errorf("list device group members in ADOM %q: %w", adom, err)
 	}
 	for position, index := range pending {
-		if position < len(items) && items[position].Err == nil {
-			items[position].Err = validateNamedCollection(items[position].Value, params[position]["url"].(string), "device", "device_name", "device-name", "name", "member")
+		item := items[position]
+		if item.Err == nil {
+			item.Err = validateNamedCollection(item.Value, params[position]["url"].(string), "device", "device_name", "device-name", "name", "member")
 		}
-		if position >= len(items) || items[position].Err != nil {
-			memberErr := fmt.Errorf("no result returned")
-			if position < len(items) {
-				memberErr = items[position].Err
-			}
+		if item.Err != nil {
 			// One unreadable member table must not hide every other group:
 			// keep the group and record why its membership is unknown.
-			groups[index].MemberError = fmt.Sprintf("list members for device group %q in ADOM %q: %v", groups[index].Name, adom, memberErr)
+			groups[index].MemberError = fmt.Sprintf("list members for device group %q in ADOM %q: %v", groups[index].Name, adom, item.Err)
 			continue
 		}
-		groups[index].Members = parsePackageMembersResult(items[position].Value)
+		groups[index].Members = parsePackageMembersResult(item.Value)
 	}
 	return groups, nil
 }
@@ -297,30 +282,6 @@ var legacyIPv6PolicyFields = []string{
 // holds IPv4 and IPv6 policies (SourceAddresses6/DestinationAddresses6).
 func (c *FortiManager) ListPolicies(ctx context.Context, adom, packageName string) ([]FirewallPolicy, error) {
 	return c.listPolicies(ctx, adom, packageName, "policy", policyReadFields, true)
-}
-
-// ListPolicyTable reads security-policy or proxy-policy entries of a
-// package without a field projection, because the tables differ in fields
-// across releases.
-func (c *FortiManager) ListPolicyTable(ctx context.Context, adom, packageName, table string) ([]FirewallPolicy, error) {
-	if table != "security-policy" && table != "proxy-policy" {
-		return nil, fmt.Errorf("unsupported policy table %q", table)
-	}
-	if err := c.validateADOM(adom); err != nil {
-		return nil, err
-	}
-	policyPath, err := normalizePathWithNestedSegment([]string{"pm", "config", "adom", adom, "pkg"}, packageName, "firewall", table)
-	if err != nil {
-		return nil, fmt.Errorf("list %s in ADOM %q package %q: %w", table, adom, packageName, err)
-	}
-	result, err := c.rpc.call(ctx, "get", []map[string]any{{"url": policyPath, "loadsub": 0}})
-	if err != nil {
-		return nil, fmt.Errorf("list %s in ADOM %q package %q: %w", table, adom, packageName, err)
-	}
-	if err := validateTableData(result, policyPath); err != nil {
-		return nil, err
-	}
-	return parsePolicies(result), nil
 }
 
 // ListIPv6Policies reads the legacy IPv6 policy table (policy6) of FortiOS
@@ -440,11 +401,7 @@ func (c *FortiManager) ListPackagePolicyTables(ctx context.Context, adom, packag
 		var value any
 		itemErr := err
 		if itemErr == nil {
-			if index < len(items) {
-				value, itemErr = items[index].Value, items[index].Err
-			} else {
-				itemErr = newRPCFailure(ErrorInfo{Kind: ErrorKindResponse, Message: "FortiManager returned no batch item", Resource: params[index]["url"].(string)}, nil)
-			}
+			value, itemErr = items[index].Value, items[index].Err
 		}
 		if itemErr != nil && table == "policy" && DescribeError(itemErr).Kind == ErrorKindInvalid && ctx.Err() == nil {
 			// The policy table always exists; an invalid answer means this
@@ -499,38 +456,15 @@ func hasConsolidatedIPv6(policies []FirewallPolicy) bool {
 }
 
 func (c *FortiManager) ListAddresses(ctx context.Context, adom string) ([]AddressObject, error) {
-	return c.listAddressTypes(ctx, adom, []string{"address", "address6", "addrgrp", "addrgrp6", "vip", "vip6", "vipgrp", "vipgrp6"})
-}
-
-// ListAddressesForFamily reads only the object tables of one IP family, which
-// halves the FortiManager reads a single-family policy lookup needs.
-func (c *FortiManager) ListAddressesForFamily(ctx context.Context, adom string, ipv6 bool) ([]AddressObject, error) {
-	if ipv6 {
-		return c.listAddressTypes(ctx, adom, []string{"address6", "addrgrp6", "vip6", "vipgrp6"})
-	}
-	return c.listAddressTypes(ctx, adom, []string{"address", "addrgrp", "vip", "vipgrp"})
-}
-
-func addressTables(ipv6 bool) []string {
-	if ipv6 {
-		return []string{"firewall/address6", "firewall/addrgrp6", "firewall/vip6", "firewall/vipgrp6"}
-	}
-	return []string{"firewall/address", "firewall/addrgrp", "firewall/vip", "firewall/vipgrp"}
-}
-
-var serviceTables = []string{"firewall/service/custom", "firewall/service/group"}
-
-func (c *FortiManager) listAddressTypes(ctx context.Context, adom string, objectTypes []string) ([]AddressObject, error) {
-	tables := make([]string, 0, len(objectTypes))
-	for _, objectType := range objectTypes {
-		tables = append(tables, "firewall/"+objectType)
-	}
+	tables := []string{"firewall/address", "firewall/address6", "firewall/addrgrp", "firewall/addrgrp6", "firewall/vip", "firewall/vip6", "firewall/vipgrp", "firewall/vipgrp6"}
 	objects, err := c.ListPolicyObjects(ctx, adom, tables)
 	if err != nil {
 		return nil, err
 	}
 	return objects.Addresses, objects.TableError("address objects", adom)
 }
+
+var serviceTables = []string{"firewall/service/custom", "firewall/service/group"}
 
 func (c *FortiManager) ListServices(ctx context.Context, adom string) ([]ServiceObject, error) {
 	objects, err := c.ListPolicyObjects(ctx, adom, serviceTables)
@@ -540,10 +474,15 @@ func (c *FortiManager) ListServices(ctx context.Context, adom string) ([]Service
 	return objects.Services, objects.TableError("service objects", adom)
 }
 
-// AddressTables and ServiceTables name the object tables ListPolicyObjects
-// reads for policy evaluation.
-func AddressTables(ipv6 bool) []string { return addressTables(ipv6) }
-func ServiceTables() []string          { return append([]string(nil), serviceTables...) }
+// AddressTables lists the firewall object tables for one address family.
+func AddressTables(ipv6 bool) []string {
+	if ipv6 {
+		return []string{"firewall/address6", "firewall/addrgrp6", "firewall/vip6", "firewall/vipgrp6"}
+	}
+	return []string{"firewall/address", "firewall/addrgrp", "firewall/vip", "firewall/vipgrp"}
+}
+
+func ServiceTables() []string { return append([]string(nil), serviceTables...) }
 
 // PolicyObjects holds address and service objects of one ADOM read in one
 // multiplexed request. Errors keys failed tables by object path.
@@ -596,11 +535,7 @@ func (c *FortiManager) ListPolicyObjects(ctx context.Context, adom string, table
 		itemErr := err
 		var value any
 		if itemErr == nil {
-			if index < len(items) {
-				value, itemErr = items[index].Value, items[index].Err
-			} else {
-				itemErr = newRPCFailure(ErrorInfo{Kind: ErrorKindResponse, Message: "FortiManager returned no batch item", Resource: params[index]["url"].(string)}, nil)
-			}
+			value, itemErr = items[index].Value, items[index].Err
 		}
 		if itemErr == nil {
 			itemErr = validateTableData(value, params[index]["url"].(string))
@@ -721,20 +656,11 @@ func (c *FortiManager) readInterfaces(ctx context.Context, adom string, names []
 		return fmt.Errorf("list interfaces in ADOM %q for %d devices: %w", adom, len(names), err)
 	}
 	for index, device := range names {
-		if index >= len(interfaceItems) {
-			results[device] = InterfaceBatchResult{InterfaceError: newRPCFailure(ErrorInfo{
-				Kind:     ErrorKindResponse,
-				Message:  fmt.Sprintf("list interfaces for %s/%s: FortiManager returned no batch item", adom, device),
-				Resource: interfaceParams[index]["url"].(string),
-				Hint:     "FortiManager returned fewer results than requested; check the appliance API response and version.",
-			}, nil)}
-			continue
-		}
 		item := interfaceItems[index]
 		if item.Err != nil {
 			itemErr := item.Err
 			if DescribeError(itemErr).Kind == ErrorKindPermission {
-				itemErr = errorWithHint(itemErr, "The API administrator cannot read this device's database (code -11 on /pm/config/device/...). Grant Device Manager read permission and confirm the ADOM/device assignment for that account; inventory keeps last-known-good interfaces meanwhile, so ownership and interface-based lookups for this device are incomplete.")
+				itemErr = errorWithHint(itemErr, devicePermissionHint+" Inventory may retain previous interfaces, so ownership and interface lookups for this device may be incomplete.")
 			}
 			results[device] = InterfaceBatchResult{InterfaceError: fmt.Errorf("list interfaces for %s/%s: %w", adom, device, itemErr)}
 			continue
@@ -781,15 +707,6 @@ func (c *FortiManager) readInterfaces(ctx context.Context, adom string, names []
 		return nil
 	}
 	for index, device := range zoneDevices {
-		if index >= len(zoneItems) {
-			results[device] = withZoneError(results[device], zoneVDOMs[index], newRPCFailure(ErrorInfo{
-				Kind:     ErrorKindResponse,
-				Message:  fmt.Sprintf("list interface zones for %s/%s: FortiManager returned no batch item", adom, device),
-				Resource: zoneParams[index]["url"].(string),
-				Hint:     "FortiManager returned fewer results than requested; check the appliance API response and version.",
-			}, nil))
-			continue
-		}
 		item := zoneItems[index]
 		if item.Err == nil {
 			item.Err = validateNamedCollection(item.Value, zoneParams[index]["url"].(string), "name", "zone", "zone_name", "zone-name")
@@ -814,7 +731,7 @@ func (c *FortiManager) readInterfaces(ctx context.Context, adom string, names []
 	return nil
 }
 
-const devicePermissionHint = "The API administrator cannot read this device's database (code -11 on /pm/config/device/...). Grant Device Manager read permission and confirm the ADOM/device assignment for that account."
+const devicePermissionHint = "The device database read was denied. Check the endpoint, Device Manager read permission and the account's ADOM and device assignments."
 
 // ListRoutesBatch reads the routing configuration of each device VDOM from
 // the FortiManager device database: router/static (and static6 when
@@ -886,13 +803,7 @@ func (c *FortiManager) readRoutes(ctx context.Context, adom string, targets []Ro
 	}
 	for index, read := range reads {
 		result := results[read.device]
-		var itemErr error
-		var value any
-		if index >= len(items) {
-			itemErr = newRPCFailure(ErrorInfo{Kind: ErrorKindResponse, Message: "FortiManager returned no batch item", Resource: params[index]["url"].(string)}, nil)
-		} else {
-			value, itemErr = items[index].Value, items[index].Err
-		}
+		value, itemErr := items[index].Value, items[index].Err
 		if itemErr == nil {
 			itemErr = validateTableData(value, params[index]["url"].(string))
 		}
@@ -905,7 +816,7 @@ func (c *FortiManager) readRoutes(ctx context.Context, adom string, targets []Ro
 		}
 		if itemErr != nil {
 			if DescribeError(itemErr).Kind == ErrorKindPermission {
-				itemErr = errorWithHint(itemErr, devicePermissionHint+" Configured routing for this device is unavailable until then.")
+				itemErr = errorWithHint(itemErr, devicePermissionHint+" The routing configuration for this device may be incomplete.")
 			}
 			result.FailedVDOMs = append(result.FailedVDOMs, read.vdom)
 			result.Err = errors.Join(result.Err, fmt.Errorf("list %s %s for %s/%s vdom %s: %w", read.family, read.table, adom, read.device, read.vdom, itemErr))
@@ -981,11 +892,7 @@ func (c *FortiManager) PackageStatusBatchWithErrors(ctx context.Context, adom st
 	}
 	for index, key := range keys {
 		target := key.Device + "/" + key.VDOM
-		if index >= len(items) || items[index].Err != nil {
-			itemErr := errors.New("no result returned")
-			if index < len(items) {
-				itemErr = items[index].Err
-			}
+		if itemErr := items[index].Err; itemErr != nil {
 			result.Errors[target] = fmt.Errorf("read package status for %s in ADOM %q: %w", target, adom, itemErr)
 			continue
 		}
@@ -1029,7 +936,8 @@ const maxBatchItems = 8
 //     that read optional tables pass false, because invalid there means
 //     "table absent".
 //
-// Successful items are never repeated.
+// On success, each request retains its slot, including errors for missing
+// results. Successful items are never repeated.
 func (c *FortiManager) callBatchReads(ctx context.Context, adom string, params []map[string]any, rereadInvalid bool) ([]rpcBatchItem, error) {
 	if len(params) > maxBatchItems {
 		items := make([]rpcBatchItem, 0, len(params))
@@ -1069,10 +977,7 @@ func (c *FortiManager) callBatchReads(ctx context.Context, adom string, params [
 		}
 	}
 	var denied []int
-	for index := range params {
-		if index >= len(items) {
-			items = append(items, rpcBatchItem{Err: newRPCFailure(ErrorInfo{Kind: ErrorKindResponse, Message: "FortiManager returned no batch item", Resource: firstRPCResource(params[index : index+1])}, nil)})
-		}
+	for index := range items {
 		itemErr := items[index].Err
 		if itemErr == nil {
 			continue
@@ -1105,7 +1010,7 @@ func (c *FortiManager) rereadDenied(ctx context.Context, adom string, params []m
 		}
 		var results []rpcBatchItem
 		if len(reread) > 1 && !c.batchRereadDenied.Load() {
-			if batch, err := c.rpc.callBatchOnce(ctx, "get", reread); err == nil && len(batch) == len(reread) {
+			if batch, err := c.rpc.callBatchOnce(ctx, "get", reread); err == nil {
 				results = batch
 			}
 		}
@@ -1135,7 +1040,7 @@ func (c *FortiManager) rereadDenied(ctx context.Context, adom string, params []m
 			if result.Err == nil {
 				c.rpc.transientDenials.Add(1)
 			} else if DescribeError(result.Err).Kind == ErrorKindPermission {
-				result.Err = errorWithHint(result.Err, "FortiManager denied this read twice, including after an ADOM-aligned re-read, so the administrator profile lacks read permission for it. Grant the read permission (Device Manager for device database paths) and the ADOM/device assignment to this API account.")
+				result.Err = errorWithHint(result.Err, "The read was denied again after selecting the ADOM. Check the endpoint, read permissions (Device Manager for device database paths) and the account's ADOM and device assignments.")
 			}
 			items[index] = result
 		}
@@ -1266,7 +1171,7 @@ func (c *FortiManager) proxyCallTimeout(ctx context.Context, adom, device, vdom,
 	}})
 	if err != nil {
 		info := DescribeError(err)
-		if info.Kind == ErrorKindPermission && strings.TrimPrefix(info.Resource, "/") == "sys/proxy/json" {
+		if info.Kind == ErrorKindPermission && !errors.Is(err, errRelayedFortiGate) && strings.TrimPrefix(info.Resource, "/") == "sys/proxy/json" {
 			info.Hint = "This live FortiGate read uses JSON-RPC exec /sys/proxy/json with action=" + action + ", not a FortiManager database get. Verify the same account can execute this proxy request and access the target ADOM/device; inspect JSON API/rpc-permit and administrator-profile permissions. Database read success does not establish proxy access. An administrator must review any permission change; retrying a persistent denial will not fix it."
 			err = newRPCFailure(info, err)
 		}
@@ -1294,9 +1199,6 @@ func (c *FortiManager) PolicyLookup(ctx context.Context, adom, device, vdom stri
 	values.Set("policy_type", "policy")
 	sourceIP := net.ParseIP(strings.TrimSpace(request.SourceIP))
 	values.Set("ipv6", strconv.FormatBool(sourceIP != nil && sourceIP.To4() == nil))
-	if vdom != "" {
-		values.Set("vdom", vdom)
-	}
 	if protocol == 1 || protocol == 58 {
 		if request.ICMPType != nil {
 			values.Set("icmptype", strconv.Itoa(*request.ICMPType))

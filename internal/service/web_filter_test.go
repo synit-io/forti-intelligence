@@ -63,7 +63,7 @@ func (m *webFilterManager) ListFortiGuardCategories(context.Context, string) (ma
 	return nil, errors.New("not supported")
 }
 func (m *webFilterManager) ListFortiGateCategories(context.Context, string, string, string) (map[int]string, error) {
-	return map[int]string{52: "Information Technology", 37: "Social Networking"}, nil
+	return map[int]string{52: "Information Technology", 37: "Social Networking", 201: "Device category"}, nil
 }
 func (m *webFilterManager) ListIPv6Policies(_ context.Context, adom, pkg string) ([]fortinet.FirewallPolicy, error) {
 	policies, ok := m.policies6[adom+"/"+pkg]
@@ -220,8 +220,6 @@ func TestCheckWebFilterMapsPoliciesForCategoryAndURL(t *testing.T) {
 		t.Fatalf("summary counts = %#v", output.Summary)
 	}
 
-	// Configuration, global objects and package status are cached; the
-	// rating is fresh per lookup.
 	if _, err := app.CheckWebFilter(context.Background(), CheckWebFilterInput{Category: "52", URL: "www.example.com"}); err != nil {
 		t.Fatal(err)
 	}
@@ -298,6 +296,66 @@ func TestCheckWebFilterStaticEntriesBlockBeforeCategories(t *testing.T) {
 	}
 	if corp := profileResult(t, output, "corp-web"); corp.URLFilter != nil {
 		t.Fatalf("disabled entry must not match: %#v", corp)
+	}
+}
+
+func TestCheckWebFilterWildcardHostAndPath(t *testing.T) {
+	app, manager := newWebFilterService(t)
+	manager.tables[0].Entries = append(manager.tables[0].Entries, fortinet.URLFilterEntry{
+		ID: 5, URL: "https://*.docs.example/files/*?view=full", Type: "wildcard", Action: "block",
+	})
+	for _, tc := range []struct{ url, decision string }{
+		{"other.example/a.blocked.example", "monitored"},
+		{"blocked.example?x=1", "blocked"},
+		{"blocked.example/?x=1", "blocked"},
+		{"x.blocked.example/path?x=1", "blocked"},
+		{"other.example/a.docs.example/files/a?view=full", "monitored"},
+		{"a.docs.example/files/a?view=full", "blocked"},
+		{"docs.example/files/a?view=brief", "monitored"},
+	} {
+		out, err := app.CheckWebFilter(t.Context(), CheckWebFilterInput{Category: "52", URL: tc.url, Device: "edge-1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := profileResult(t, out, "corp-web").Decision; got != tc.decision {
+			t.Errorf("%s: got %s, want %s", tc.url, got, tc.decision)
+		}
+	}
+}
+
+func TestCheckWebFilterLocalCategoryFilter(t *testing.T) {
+	for _, tc := range []struct{ category, decision string }{
+		{"140", "blocked"},
+		{"Intranet", "blocked"},
+		{"Games", "unknown"},
+		{"Description only", "unknown"},
+		{"Ambiguous", "unknown"},
+		{"Missing category", "unknown"},
+	} {
+		t.Run(tc.category, func(t *testing.T) {
+			app, manager := newWebFilterService(t)
+			if tc.category == "Ambiguous" {
+				manager.localCats = []fortinet.LocalCategory{{ID: 140, Description: "Ambiguous"}, {ID: 141, Description: "ambiguous"}}
+			}
+			if tc.category == "Games" {
+				manager.localCats = []fortinet.LocalCategory{{ID: 140, Description: "Games"}}
+			}
+			if tc.category == "Description only" {
+				manager.localCats = []fortinet.LocalCategory{{Description: tc.category}}
+			}
+			manager.profiles[0].Filters = []fortinet.CategoryFilter{{ID: 1, Category: tc.category, Action: "block"}}
+			out, err := app.CheckWebFilter(t.Context(), CheckWebFilterInput{URL: "intranet.example.com/portal", Device: "edge-1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := profileResult(t, out, "corp-web")
+			if got.CategorySource != "local_rating_override" || got.Decision != tc.decision {
+				t.Fatalf("local override decision = %s, want %s (filters %v)", got.Decision, tc.decision, got.CategoryFilters)
+			}
+			if tc.decision == "unknown" && (out.Complete || out.Coverage.CategoryActions != "unknown") {
+				t.Fatalf("unresolved filter has complete coverage: %+v", out.Coverage)
+			}
+		})
 	}
 }
 
@@ -447,23 +505,80 @@ func TestRateURLPrefersConfiguredRatingDevice(t *testing.T) {
 // FortiGate's category list resolves it, and "Unrated" maps to category 0.
 func TestRateURLResolvesNamedCategories(t *testing.T) {
 	app, manager := newWebFilterService(t)
-	manager.rating = fortinet.URLRating{CategoryNames: []string{"Social Networking"}}
-	output, err := app.RateURL(context.Background(), RateURLInput{URL: "jacob-tks.com", Device: "edge-1"})
+	manager.rating = fortinet.URLRating{CategoryNames: []string{"Device category"}}
+	output, err := app.RateURL(context.Background(), RateURLInput{URL: "device.example", Device: "edge-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(output.Rating.Categories) != 1 || output.Rating.Categories[0].ID != 37 || !strings.Contains(output.NextStep, `category "37"`) {
+	if len(output.Rating.Categories) != 1 || output.Rating.Categories[0].ID != 201 || output.Rating.Categories[0].NameSource != "fortigate" || !strings.Contains(output.NextStep, `category "201"`) {
 		t.Fatalf("categories = %#v next = %q", output.Rating.Categories, output.NextStep)
-	}
-	manager.rating = fortinet.URLRating{CategoryNames: []string{"Brand New Category"}}
-	output, _ = app.RateURL(context.Background(), RateURLInput{URL: "brand-new.example", Device: "edge-1"})
-	if len(output.Rating.Categories) != 1 || output.Rating.Categories[0].Name != "Brand New Category" || !strings.Contains(output.NextStep, `category "Brand New Category"`) {
-		t.Fatalf("unknown name: categories = %#v next = %q", output.Rating.Categories, output.NextStep)
 	}
 	manager.rating = fortinet.URLRating{CategoryNames: []string{"Unrated"}}
 	output, _ = app.RateURL(context.Background(), RateURLInput{URL: "unrated.example", Device: "edge-1"})
 	if len(output.Rating.Categories) != 1 || output.Rating.Categories[0].ID != 0 || !strings.Contains(output.NextStep, `category "0"`) {
 		t.Fatalf("unrated: categories = %#v next = %q", output.Rating.Categories, output.NextStep)
+	}
+}
+
+func TestRateURLUnresolvedCategoryFollowup(t *testing.T) {
+	for _, tc := range []struct {
+		names    []string
+		category string
+	}{
+		{[]string{"Brand New Category"}, ""},
+		{[]string{"Brand New Category", "Social Networking"}, "37"},
+	} {
+		app, manager := newWebFilterService(t)
+		manager.rating = fortinet.URLRating{CategoryNames: tc.names}
+		input := RateURLInput{URL: "brand-new.example", Device: "edge-1"}
+		out, err := app.RateURL(t.Context(), input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(out.Rating.Categories) != len(tc.names) || out.Rating.Categories[0].Name != tc.names[0] || out.Rating.Categories[0].NameSource != "unresolved" {
+			t.Fatalf("missing rating evidence: %+v", out.Rating.Categories)
+		}
+		if !strings.Contains(out.NextStep, "check_web_filter") || !strings.Contains(out.NextStep, "original URL") ||
+			strings.Contains(out.NextStep, tc.names[0]) || !strings.Contains(strings.Join(out.Warnings, " "), tc.names[0]) {
+			t.Errorf("unresolved category: next=%q warnings=%v", out.NextStep, out.Warnings)
+		}
+		_, after, _ := strings.Cut(out.NextStep, `category "`)
+		category, _, _ := strings.Cut(after, `"`)
+		if category != tc.category {
+			t.Errorf("expected category %q, got %q", tc.category, out.NextStep)
+		}
+		if _, err := app.CheckWebFilter(t.Context(), CheckWebFilterInput{URL: input.URL, Device: input.Device, Category: category}); err != nil {
+			t.Errorf("suggested follow-up: %v", err)
+		}
+	}
+}
+
+func TestRatingConflictingCategoryNames(t *testing.T) {
+	app, _ := newWebFilterService(t)
+	for _, ids := range [][]int{nil, {37}} {
+		var evidence RatingEvidence
+		rating := fortinet.URLRating{CategoryIDs: ids, CategoryNames: []string{"Social Networking"}}
+		app.applyRating(&evidence, rating, map[int]string{201: "Social Networking"}, staticCategoryNames())
+		refs := evidence.Categories
+		if len(refs) != 1 || (len(ids) == 0 && refs[0].NameSource != "unresolved") || (len(ids) > 0 && refs[0].ID != 37) {
+			t.Errorf("ambiguous name with explicit IDs %v produced %+v", ids, refs)
+		}
+	}
+}
+
+func TestRateURLMixedCategoryIDsAndNames(t *testing.T) {
+	app, manager := newWebFilterService(t)
+	manager.rating = fortinet.URLRating{CategoryIDs: []int{37}, CategoryNames: []string{"Social Networking", "Brand New Category"}}
+	out, err := app.RateURL(t.Context(), RateURLInput{URL: "mixed.example", Device: "edge-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := out.Rating.Categories
+	if len(refs) != 2 || refs[0].ID != 37 || refs[1].Name != "Brand New Category" || refs[1].NameSource != "unresolved" {
+		t.Fatalf("want one resolved ID and one unresolved name, got %+v", refs)
+	}
+	if !strings.Contains(out.NextStep, `category "37"`) || !strings.Contains(strings.Join(out.Warnings, " "), refs[1].Name) {
+		t.Fatalf("next=%q warnings=%v", out.NextStep, out.Warnings)
 	}
 }
 
@@ -784,7 +899,9 @@ func TestRatingOmitsQueryButLocalFilterKeepsIt(t *testing.T) {
 }
 
 func TestCategoryCatalogScope(t *testing.T) {
-	app, _ := newWebFilterService(t)
+	app, manager := newWebFilterService(t)
+	manager.devices["test-adom-primary"][1].VDOMs = []string{"root", "blue"}
+	app.store.Refresh(t.Context())
 	key := app.deviceCachePrefix() + ratingChoice{profile: "fmg-a", adom: "test-adom-primary", device: "edge-1", vdom: "root"}.key()
 	entry := fortiGateCategoryEntry{created: time.Now(), names: map[int]string{201: "Synthetic local"}}
 	app.webFilter.categories[key] = entry
@@ -800,8 +917,8 @@ func TestCategoryCatalogScope(t *testing.T) {
 			t.Errorf("category leaked to %q", device)
 		}
 	}
-	if err := check("edge-1", "blue"); err == nil {
-		t.Error("category leaked to blue")
+	if err := check("edge-1", "blue"); err == nil || !strings.Contains(err.Error(), "unknown FortiGuard category") {
+		t.Errorf("expected a category cache miss in blue, got %v", err)
 	}
 	entry.created = time.Now().Add(-2 * fortiGateCategoryTTL)
 	app.webFilter.categories[key] = entry

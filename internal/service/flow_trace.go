@@ -123,7 +123,7 @@ func (s *Service) correlateHop(ctx context.Context, input InvestigateInput, hop 
 	}
 	request := fortinet.LogSearchRequest{ADOM: adom, Device: name, LogType: "traffic", Filter: andFilter(filter, "vd="+strconv.Quote(h.VDOM)), Limit: 25, StartTime: input.LogStart, EndTime: input.LogEnd}
 	logs, err := s.investigationSearch(ctx, input, RouteLookupOutput{}, request, d.Serial, h.VDOM)
-	if err != nil && !logResultUsable(logs) {
+	if err != nil && !LogResultUsable(logs) {
 		return nil, err
 	}
 	return &logs, err

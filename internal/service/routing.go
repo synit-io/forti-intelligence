@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/synit-io/forti-intelligence/internal/fortinet"
 	"github.com/synit-io/forti-intelligence/internal/inventory"
@@ -260,18 +259,14 @@ func (s *Service) resolveRouteAddress(ctx context.Context, input RouteLookupInpu
 		}
 	}
 
-	type scopeKey struct{ profile, adom, device, vdom string }
-	seen := make(map[scopeKey]struct{})
+	seen := make(map[DeviceScope]struct{})
 	for _, candidate := range base.Candidates {
-		key := scopeKey{candidate.Profile, candidate.ADOM, candidate.Device, candidate.VDOM}
+		key := DeviceScope{Profile: candidate.Profile, ADOM: candidate.ADOM, Device: candidate.Device, VDOM: candidate.VDOM}
 		if _, done := seen[key]; done {
 			continue
 		}
 		seen[key] = struct{}{}
-		device, ok := findDevice(snapshot, candidate.Profile, candidate.ADOM, candidate.Device)
-		if !ok {
-			continue
-		}
+		device, _ := findDevice(snapshot, candidate.Profile, candidate.ADOM, candidate.Device)
 		deviceTuple := tuple
 		deviceTuple.ingress = ingressSelectors(device, candidate.VDOM, input.SourceInterface, tuple.src)
 		decision, _ := s.routeDecision(ctx, snapshot, device, candidate.VDOM, deviceTuple, &output.RouteResult)
@@ -286,7 +281,7 @@ func (s *Service) resolveRouteAddress(ctx context.Context, input RouteLookupInpu
 		}
 		consider := func(vdom string) {
 			vdom = routeVDOM(vdom)
-			key := scopeKey{d.Profile, d.ADOM, d.Name, vdom}
+			key := DeviceScope{Profile: d.Profile, ADOM: d.ADOM, Device: d.Name, VDOM: vdom}
 			if _, ok := seen[key]; ok || q.VDOM != "" && q.VDOM != vdom {
 				return
 			}
@@ -330,7 +325,7 @@ func (s *Service) resolveRouteAddress(ctx context.Context, input RouteLookupInpu
 // so a scope boundary is distinct from a gateway absent from inventory.
 func (s *Service) routeDecision(ctx context.Context, snapshot inventory.Snapshot, device fortinet.Device, vdom string, tuple routeTuple, result *inventory.RouteResult) (RouteDecision, bool) {
 	outsideScope := false
-	resolver, notes := s.routeResolver(ctx, device, vdom, tuple.dst.Is6(), snapshot.GeneratedAt, result)
+	resolver, notes := s.routeResolver(ctx, device, vdom, tuple.dst.Is6(), result)
 	decision := evaluateRouting(device, vdom, tuple, resolver)
 	decision.Notes = append(decision.Notes, notes...)
 	if gap := forwardingEvidenceGap(device, vdom); gap != "" {
@@ -370,7 +365,6 @@ func (s *Service) followRoute(ctx context.Context, snapshot, original inventory.
 	path := &RoutePath{Hops: []RouteHop{}}
 	var device fortinet.Device
 	vdom := strings.TrimSpace(input.VDOM)
-	ingress := []string(nil)
 	switch {
 	case strings.TrimSpace(input.Device) != "":
 		var matches []fortinet.Device
@@ -459,7 +453,7 @@ func (s *Service) followRoute(ctx context.Context, snapshot, original inventory.
 			return path
 		}
 	}
-	ingress = ingressSelectors(device, vdom, input.SourceInterface, tuple.src)
+	ingress := ingressSelectors(device, vdom, input.SourceInterface, tuple.src)
 	visited := make(map[string]bool)
 	for hop := 1; ; hop++ {
 		key := device.Profile + "\x00" + device.ADOM + "\x00" + device.Name + "\x00" + vdom
@@ -566,11 +560,7 @@ func (s *Service) followRoute(ctx context.Context, snapshot, original inventory.
 			return path
 		}
 		owner := decision.NextHops[0]
-		next, found := findDevice(snapshot, owner.Profile, owner.ADOM, owner.Device)
-		if !found {
-			path.End, path.Note = "not_resolved", fmt.Sprintf("Next hop %s is on %s, which is not in the inventory snapshot.", owner.Gateway, owner.Device)
-			return path
-		}
+		next, _ := findDevice(snapshot, owner.Profile, owner.ADOM, owner.Device)
 		if translation != nil {
 			tuple.src = netip.MustParseAddr(translation.After.SourceIP)
 			tuple.srcPort = translation.After.SourcePort
@@ -608,7 +598,8 @@ func findDevice(snapshot inventory.Snapshot, profile, adom, name string) (fortin
 // enters on, or the explicit interface when given.
 func ingressSelectors(device fortinet.Device, vdom, explicit string, src netip.Addr) []string {
 	if explicit = strings.TrimSpace(explicit); explicit != "" {
-		var members []string
+		var members, containing []string
+		source := net.IP(src.AsSlice())
 		for _, iface := range device.Interfaces {
 			if routeVDOM(iface.VDOM) != routeVDOM(vdom) {
 				continue
@@ -621,10 +612,13 @@ func ingressSelectors(device fortinet.Device, vdom, explicit string, src netip.A
 			}
 			if iface.Zone == explicit {
 				members = append(members, iface.Name)
+				if src.IsValid() && fortinetInterfaceContains(iface, source) {
+					containing = append(containing, iface.Name)
+				}
 			}
 		}
-		if src.IsValid() && len(members) > 0 {
-			members = interfacesContaining(device.Interfaces, members, net.IP(src.AsSlice()))
+		if len(containing) > 0 {
+			members = containing
 		}
 		return append(uniqueStrings(members), explicit)
 	}
@@ -648,7 +642,7 @@ func ingressSelectors(device fortinet.Device, vdom, explicit string, src netip.A
 
 // routeResolver loads ADOM address objects only when a policy route or
 // SD-WAN rule of this VDOM refers to object names.
-func (s *Service) routeResolver(ctx context.Context, device fortinet.Device, vdom string, ipv6 bool, snapshotAt time.Time, result *inventory.RouteResult) (*addressResolver, []string) {
+func (s *Service) routeResolver(ctx context.Context, device fortinet.Device, vdom string, ipv6 bool, result *inventory.RouteResult) (*addressResolver, []string) {
 	needsObjects := false
 	for _, route := range device.PolicyRoutes {
 		if routeVDOM(route.VDOM) == vdom && (hasObjectNames(route.SrcAddr) || hasObjectNames(route.DstAddr)) {
@@ -674,10 +668,8 @@ func (s *Service) routeResolver(ctx context.Context, device fortinet.Device, vdo
 	}
 	// Only address tables are read, in one request; routing never needs
 	// service objects.
-	objects := s.policyObjects(ctx, manager, device.ADOM, ipv6, false, snapshotAt)
-	// The same ADOM read serves every device of the ADOM, so its error would
-	// otherwise be reported once per device.
-	result.Errors = dedupeRefreshErrors(append(result.Errors, objects.errors...))
+	objects := s.policyObjects(ctx, manager, device.ADOM, ipv6, false)
+	result.Errors = append(result.Errors, objects.errors...)
 	notes := []string{"Rule address objects use scoped device mappings when verified and ADOM values otherwise. Unresolved mappings remain tentative."}
 	if len(objects.errors) > 0 {
 		notes = append(notes, "Rule address objects could not be read completely, so policy-route and SD-WAN rules that name address objects stay undecided.")
@@ -747,11 +739,7 @@ func hasObjectNames(names []string) bool {
 func evaluateRouting(device fortinet.Device, vdom string, tuple routeTuple, resolver *addressResolver) RouteDecision {
 	vdom = routeVDOM(vdom)
 	decision := RouteDecision{VRF: deviceVRF(device, vdom), Profile: device.Profile, ADOM: device.ADOM, Device: device.Name, VDOM: vdom, Confidence: "configured"}
-	family := "ipv4"
-	if tuple.dst.Is6() {
-		family = "ipv6"
-	}
-
+	family := routeFamily(tuple.dst)
 	decision.Family = family
 	switch {
 	case inventory.DeviceHasAddress(device, vdom, tuple.dst):
@@ -1064,10 +1052,7 @@ func matchIngress(devices []string, negate bool, ingress []string) (matchState, 
 			break
 		}
 	}
-	if matched != negate {
-		return fullMatch, ""
-	}
-	return noMatch, ""
+	return matchNegated(matched, negate)
 }
 
 // matchRouteAddress evaluates literal subnets and address object names.
@@ -1139,7 +1124,7 @@ func restrictedPortRange(start, end int) bool {
 }
 
 func protocolToNumber(value string) (int, bool) {
-	switch normalizeProtocol(value) {
+	switch protocol := normalizeProtocol(value); protocol {
 	case "any":
 		return 0, true
 	case "tcp":
@@ -1152,10 +1137,8 @@ func protocolToNumber(value string) (int, bool) {
 		return 1, true
 	case "icmpv6":
 		return 58, true
-	case "":
-		return 0, false
 	default:
-		number, err := strconv.Atoi(normalizeProtocol(value))
+		number, err := strconv.Atoi(protocol)
 		return number, err == nil
 	}
 }

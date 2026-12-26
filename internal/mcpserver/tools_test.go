@@ -166,12 +166,6 @@ func TestToolSchemasCarryFieldDescriptionsAndResultsAreCompact(t *testing.T) {
 		if err := json.Unmarshal(encoded, &schema); err != nil {
 			t.Fatalf("decode %s schema: %v", name, err)
 		}
-		switch name {
-		case "rate_url", "check_web_filter", "get_firewall_sessions":
-			if !strings.Contains(schema.Properties["profile"].Description, "one manager") {
-				t.Errorf("%s must explain how a scoped request selects one manager", name)
-			}
-		}
 		if schema.Properties[property].Description == "" {
 			t.Errorf("%s.%s has no description: %s", name, property, encoded)
 		}
@@ -201,8 +195,7 @@ func TestToolSchemasCarryFieldDescriptionsAndResultsAreCompact(t *testing.T) {
 	}
 }
 
-// Compare the published catalog with the input tables users read. Most prose
-// can differ, but the VDOM default must be identical in both places.
+// Check the published catalog against the input tables users read.
 func checkToolDocumentation(t *testing.T, tool *mcp.Tool) {
 	t.Helper()
 	page, err := os.ReadFile(filepath.Join("..", "..", "docs", "tools", tool.Name+".md"))
@@ -265,6 +258,20 @@ func checkToolDocumentation(t *testing.T, tool *mcp.Tool) {
 		}
 		if name == "vdom" && strings.TrimSpace(cols[4]) != field.Description {
 			t.Errorf("%s.vdom schema %q differs from docs %q", tool.Name, field.Description, cols[4])
+		}
+		if name == "device" && tool.Name == "get_ssl_ssh_profile" {
+			if !strings.Contains(field.Description, "manager") || strings.TrimSpace(cols[4]) != field.Description {
+				t.Error("get_ssl_ssh_profile.device must explain how the device helps select the manager")
+			}
+		}
+		if name == "profile" {
+			switch tool.Name {
+			case "rate_url", "check_web_filter", "get_firewall_sessions", "get_fortigate_interfaces", "get_fortigate_settings",
+				"get_nat_for_flow", "get_package_history", "get_package_install_status", "get_ssl_ssh_profile", "list_firewall_policies", "list_policy_objects":
+				if !strings.Contains(field.Description, "one manager") || strings.TrimSpace(cols[4]) != field.Description {
+					t.Errorf("%s.profile must explain the same single-manager selection in the schema and docs", tool.Name)
+				}
+			}
 		}
 		delete(schema.Properties, name)
 	}

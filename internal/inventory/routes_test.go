@@ -108,28 +108,28 @@ func TestRefreshCollectsRoutesAndResolvesThem(t *testing.T) {
 			"edge-2": {{Family: "ipv4", VDOM: "root", SeqNum: 1, Destination: "0.0.0.0/0", Gateway: "10.0.0.253", Interface: "edge-2-wan", Distance: 10, Status: "enable"}},
 		},
 	}
-	manager.refreshTestManager.adoms = []fortinet.ADOM{{Name: "test-adom-primary"}}
 	store := NewStore(map[string]fortinet.Manager{"fmg": manager}, 0, 2)
 	store.Refresh(context.Background())
 	if len(manager.targets) != 2 || manager.targets[0].VDOM != "root" || manager.targets[0].IPv6 {
 		t.Fatalf("route targets = %#v", manager.targets)
 	}
-	result, err := store.ResolveRoute(RouteQuery{IP: "8.8.8.8"})
+	snapshot := store.Snapshot()
+	result, err := ResolveRouteIn(snapshot, RouteQuery{IP: "8.8.8.8"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !result.Ready || len(result.Candidates) != 2 || result.Candidates[0].Device != "edge-1" || result.Candidates[0].Interface != "edge-1-wan" || result.Candidates[0].Kind != "default" || !result.Ambiguous {
 		t.Fatalf("route result = %#v", result)
 	}
-	if scoped, _ := store.ResolveRoute(RouteQuery{IP: "10.0.0.5", Device: "edge-2"}); len(scoped.Candidates) != 1 || scoped.Candidates[0].Kind != "connected" || scoped.Ambiguous {
+	if scoped, _ := ResolveRouteIn(snapshot, RouteQuery{IP: "10.0.0.5", Device: "edge-2"}); len(scoped.Candidates) != 1 || scoped.Candidates[0].Kind != "connected" || scoped.Ambiguous {
 		t.Fatalf("scoped result = %#v", scoped)
 	}
-	if _, err := store.ResolveRoute(RouteQuery{IP: "not-an-ip"}); err == nil {
+	if _, err := ResolveRouteIn(snapshot, RouteQuery{IP: "not-an-ip"}); err == nil {
 		t.Fatal("invalid ip accepted")
 	}
 
 	manager.routeErr = errors.New("fmg API result: code -11: No permission for the resource")
-	snapshot := store.Refresh(context.Background())
+	snapshot = store.Refresh(context.Background())
 	var routeErrors []RefreshError
 	for _, failure := range snapshot.Errors {
 		if failure.Stage == "list_routes" {
@@ -144,7 +144,7 @@ func TestRefreshCollectsRoutesAndResolvesThem(t *testing.T) {
 			t.Fatalf("edge-2 must keep last-known-good routes: %#v", device.Routes)
 		}
 	}
-	result, _ = store.ResolveRoute(RouteQuery{IP: "8.8.8.8", Device: "edge-2"})
+	result, _ = ResolveRouteIn(snapshot, RouteQuery{IP: "8.8.8.8", Device: "edge-2"})
 	if len(result.Errors) != 1 || !strings.Contains(result.Errors[0].Message, "-11") {
 		t.Fatalf("scoped errors = %#v", result.Errors)
 	}

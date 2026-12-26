@@ -71,7 +71,7 @@ func TestRequestPolicyBlocksWritesBeforeSending(t *testing.T) {
 		{"proxy encoded null", manager.rpc, "exec", proxy("get", "/api/v2/monitor/router/ipv4%00", nil)},
 		{"proxy encoded tab", manager.rpc, "exec", proxy("get", "/api/v2/monitor/router/ipv4%09", nil)},
 		{"fmg private key", manager.rpc, "get", []map[string]any{{"url": "/pm/config/adom/test-adom-primary/obj/vpn.certificate/local/example"}}},
-		{"batch hides a write", manager.rpc, "set", []map[string]any{{"url": "/dvmdb/adom/test-adom-primary/device"}, {"url": "/dvmdb/adom/test-adom-primary/device/fgt"}}},
+		{"second batch item blocked", manager.rpc, "get", []map[string]any{{"url": "/dvmdb/adom/test-adom-primary/device"}, {"url": "/cli/global/system/admin/admin"}}},
 	}
 	for _, testCase := range cases {
 		_, err := testCase.client.callOnce(context.Background(), testCase.method, testCase.params)

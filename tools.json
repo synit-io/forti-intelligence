@@ -19,7 +19,7 @@
             "type": "string"
           },
           "category": {
-            "description": "FortiGuard category id or name from rate_url, for example 52 or Information Technology; several as a comma-separated list. Optional when url is given, then category actions are reported as unknown.",
+            "description": "Verified FortiGuard category ID or recognized name, for example 52 or Information Technology. Separate multiple values with commas. Omit unresolved categories and supply the original URL.",
             "type": "string"
           },
           "device": {
@@ -392,7 +392,7 @@
             "type": "boolean"
           },
           "profile": {
-            "description": "FortiManager profile name from the server configuration. The default profile is used when omitted.",
+            "description": "FortiManager profile. Omit only when the device scope identifies one manager.",
             "type": "string"
           },
           "vdom": {
@@ -429,7 +429,7 @@
             "type": "string"
           },
           "profile": {
-            "description": "FortiManager profile name from the server configuration. The default profile is used when omitted.",
+            "description": "FortiManager profile. Omit only when the device scope identifies one manager.",
             "type": "string"
           },
           "resource": {
@@ -582,7 +582,7 @@
             "type": "integer"
           },
           "profile": {
-            "description": "FortiManager profile name. The default profile is used when omitted.",
+            "description": "FortiManager profile. Omit only when the device scope identifies one manager.",
             "type": "string"
           },
           "source_ip": {
@@ -627,7 +627,7 @@
             "type": "string"
           },
           "profile": {
-            "description": "FortiManager profile name. The default profile is used when omitted.",
+            "description": "FortiManager profile. Omit only when the device scope identifies one manager.",
             "type": "string"
           },
           "vdom": {
@@ -664,7 +664,7 @@
             "type": "string"
           },
           "profile": {
-            "description": "FortiManager profile name. The default profile is used when omitted.",
+            "description": "FortiManager profile. Omit only when the device scope identifies one manager.",
             "type": "string"
           },
           "vdom": {
@@ -1023,7 +1023,7 @@
             "type": "string"
           },
           "device": {
-            "description": "FortiGate name, used only to find the ADOM when adom is omitted",
+            "description": "FortiGate name. Helps select one manager when profile is omitted and supplies the ADOM when adom is omitted.",
             "type": "string"
           },
           "name": {
@@ -1031,7 +1031,7 @@
             "type": "string"
           },
           "profile": {
-            "description": "FortiManager profile. The default profile is used when omitted.",
+            "description": "FortiManager profile. Omit only when the ADOM and any device supplied identify one manager.",
             "type": "string"
           }
         },
@@ -1472,7 +1472,7 @@
             "type": "integer"
           },
           "profile": {
-            "description": "FortiManager profile name from the server configuration. The default profile is used when omitted.",
+            "description": "FortiManager profile. Omit only when the ADOM and any device supplied identify one manager.",
             "type": "string"
           }
         },
@@ -1523,7 +1523,7 @@
             "type": "integer"
           },
           "profile": {
-            "description": "FortiManager profile name from the server configuration. The default profile is used when omitted.",
+            "description": "FortiManager profile. Omit only when the ADOM identifies one manager. A device can supply the ADOM.",
             "type": "string"
           }
         },
@@ -1676,7 +1676,7 @@
         "readOnlyHint": true,
         "title": "FortiGuard category of a URL"
       },
-      "description": "Get the FortiGuard category (id/name/group) via a managed FortiGate through FortiManager. Only the host and escaped path go to the rating service. The server never visits the site or auto-selects a device. Cached 15m: inspect rating.cached/rated_at and attempt_errors for failures. Pass category and url to check_web_filter for filtering decisions. No dedicated rating FortiGate: device is required.",
+      "description": "Get the FortiGuard category (id/name/group) via a managed FortiGate through FortiManager. Only the host and escaped path go to the rating service. The server never visits the site or auto-selects a device. Ratings are cached for 15 minutes. Check rating.cached, rating.rated_at and attempt_errors. Pass the original URL and verified category IDs to check_web_filter. Omit category if no ID is verified. No dedicated rating FortiGate: device is required.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

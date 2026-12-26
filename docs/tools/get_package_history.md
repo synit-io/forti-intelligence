@@ -8,7 +8,7 @@ Compare inventory package identity, stored installation state, device configurat
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
-| `profile` | string | No | FortiManager profile name. The default profile is used when omitted. |
+| `profile` | string | No | FortiManager profile. Omit only when the device scope identifies one manager. |
 | `adom` | string | No | ADOM that manages the FortiGate; taken from the inventory when omitted |
 | `device` | string | Yes | Managed FortiGate name as shown in inventory_status |
 | `vdom` | string | No | Limit package assignments and install status to one VDOM. Omit for all assignments and up to 48 inventoried VDOMs. |

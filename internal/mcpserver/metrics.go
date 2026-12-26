@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"time"
 )
 
 type resultKey struct{ outcome, state string }
@@ -140,12 +139,8 @@ func numberGauge(value any) float64 {
 	switch typed := value.(type) {
 	case int:
 		return float64(typed)
-	case int64:
-		return float64(typed)
 	case float64:
 		return typed
-	case time.Duration:
-		return typed.Seconds()
 	default:
 		return 0
 	}

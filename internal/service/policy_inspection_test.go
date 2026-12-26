@@ -54,7 +54,6 @@ func inspectionFixture(t *testing.T) (*Service, *inspectionManager, *focusAnalyz
 	rules[0].UUID = "uuid-four"
 	rules[0].UTMStatus = "enable"
 	rules[0].IPSSensor = "omit-me"
-	base.policies["test-adom-primary/pkg"] = rules
 	m := &inspectionManager{deskManager: base, objects: map[string]any{
 		"firewall/profile-group/staff": map[string]any{"name": "staff", "ips-sensor": "server protection", "application-list": []any{map[string]any{"name": "apps"}}, "av-profile": "files", "dnsfilter-profile": "dns", "webfilter-profile": "web", "ssl-ssh-profile": "deep", "comments": "omit-me"},
 		"application/list/apps":        map[string]any{"name": "apps", "other-application-action": "pass", "entries": []any{map[string]any{"id": 2, "action": "block", "category": []any{1, 2}, "comments": "omit-me"}}},

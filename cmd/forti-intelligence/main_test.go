@@ -16,18 +16,25 @@ import (
 	"github.com/synit-io/forti-intelligence/internal/mcpserver"
 )
 
+type denialCounter struct{ fortinet.Manager }
+
+func (denialCounter) TransientDenials() int64 { return 2 }
+
 func TestInventoryHealthReportsReadiness(t *testing.T) {
 	store := inventory.NewStore(map[string]fortinet.Manager{}, 0, 1)
-	health := inventoryHealth(store)
-	if health["inventory_ready"] != false || health["devices"] != 0 || inventoryReady(store) {
+	health := inventoryHealth(store, nil)
+	if health["inventory_ready"] != false || health["devices"] != 0 || store.Usable() {
 		t.Fatalf("health before refresh = %#v", health)
 	}
 	store.Refresh(context.Background())
-	health = inventoryHealth(store)
+	health = inventoryHealth(store, map[string]fortinet.Manager{"fmg": denialCounter{}})
+	if counts, _ := health["transient_permission_denials"].(map[string]int64); counts["fmg"] != 2 {
+		t.Fatalf("transient denials = %v", counts)
+	}
 	if health["inventory_ready"] != true || health["refresh_errors"] != 0 || health["inventory_generated_at"] == nil {
 		t.Fatalf("health after refresh = %#v", health)
 	}
-	if !inventoryReady(store) {
+	if !store.Usable() {
 		t.Fatal("ready became false after the first snapshot")
 	}
 	if _, ok := health["last_refresh_duration_seconds"].(float64); !ok {
@@ -39,8 +46,8 @@ func TestReadyStaysJSONAndAuthenticated(t *testing.T) {
 	store := inventory.NewStore(map[string]fortinet.Manager{}, 0, 1)
 	mcp := &mcpserver.Server{}
 	mux := newHTTPMux(http.NotFoundHandler(), "/mcp", "secret", nil, mcp, func() map[string]any {
-		return inventoryHealth(store)
-	}, func() bool { return inventoryReady(store) })
+		return inventoryHealth(store, nil)
+	}, store.Usable)
 
 	unready := httptest.NewRecorder()
 	mux.ServeHTTP(unready, httptest.NewRequest(http.MethodGet, "/ready", nil))

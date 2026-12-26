@@ -14,6 +14,7 @@ import (
 type offlineReadManager struct {
 	batchRefreshManager
 	failDevices map[string]error
+	zoneErr     error
 }
 
 func (m *offlineReadManager) ListInterfacesBatch(ctx context.Context, adom string, devices []string) (map[string]fortinet.InterfaceBatchResult, error) {
@@ -21,12 +22,49 @@ func (m *offlineReadManager) ListInterfacesBatch(ctx context.Context, adom strin
 	if err != nil {
 		return nil, err
 	}
+	for device, result := range results {
+		result.ZoneError = m.zoneErr
+		results[device] = result
+	}
 	for device, failure := range m.failDevices {
 		if _, ok := results[device]; ok && failure != nil {
 			results[device] = fortinet.InterfaceBatchResult{InterfaceError: failure}
 		}
 	}
 	return results, nil
+}
+
+func TestOfflineZoneFailureKeepsFreshInterfaces(t *testing.T) {
+	manager := &offlineReadManager{
+		devices: []fortinet.Device{{Name: "edge", Serial: "unit-a", ConnectionStatus: "down"}},
+		zoneErr: errors.New("zone read failed"),
+	}
+	store := NewStore(map[string]fortinet.Manager{"fmg": manager}, 0, 1)
+	snapshot := store.Refresh(t.Context())
+	if len(snapshot.UnavailableDevices) != 1 || len(snapshot.Devices) != 1 || len(snapshot.Devices[0].Interfaces) != 1 {
+		t.Fatalf("missing offline device or interfaces: %+v", snapshot)
+	}
+	notice := snapshot.UnavailableDevices[0]
+	if notice.DataSource != "fortimanager_database" || notice.DataAsOf.IsZero() || notice.DataAsOf != snapshot.Devices[0].DataAsOf || !strings.Contains(notice.ReadError, "list_interface_zones") {
+		t.Fatalf("notice = %+v", notice)
+	}
+}
+
+func TestOfflineRouteFailureOnlyMarksReusedTablesRetained(t *testing.T) {
+	manager := &outageManager{devices: []fortinet.Device{{Name: "edge", Serial: "unit-a", ConnectionStatus: "down"}}}
+	store := NewStore(map[string]fortinet.Manager{"fmg": manager}, 0, 1)
+	manager.routeErr = errors.New("static routes missing")
+	first := store.Refresh(t.Context())
+	if got := first.UnavailableDevices[0]; got.DataSource != "fortimanager_database" || !strings.Contains(got.ReadError, "list_routes") {
+		t.Errorf("first route failure = %+v", got)
+	}
+	manager.routeErr = nil
+	success := store.Refresh(t.Context())
+	manager.routeErr = errors.New("static routes missing")
+	next := store.Refresh(t.Context())
+	if got := next.UnavailableDevices[0]; got.DataSource != "retained" || len(next.Devices[0].Routes) != 1 || next.Devices[0].RoutesAsOf != success.Devices[0].RoutesAsOf {
+		t.Errorf("route fallback = %+v", got)
+	}
 }
 
 func TestOfflineDeviceReadFailureKeepsProfileFreshAndRetainsData(t *testing.T) {
@@ -110,7 +148,7 @@ func TestSnapshotReportsLoadingUntilFirstRefreshCompletes(t *testing.T) {
 	if err != nil || ownership.Ready || !ownership.RefreshInProgress {
 		t.Fatalf("ownership while loading = %+v, %v", ownership, err)
 	}
-	route, err := store.ResolveRoute(RouteQuery{IP: "10.0.0.1"})
+	route, err := ResolveRouteIn(snapshot, RouteQuery{IP: "10.0.0.1"})
 	if err != nil || route.Ready || !route.RefreshInProgress || !strings.Contains(strings.Join(route.Warnings, " "), "still loading") {
 		t.Fatalf("route while loading = %+v, %v", route, err)
 	}

@@ -32,7 +32,7 @@ const (
 // RateURLInput asks for the live FortiGuard category of one URL.
 type RateURLInput struct {
 	URL     string `json:"url" jsonschema:"Hostname or URL to rate (up to 4,096 bytes after trimming). Rating omits user information, query and fragment."`
-	Profile string `json:"profile,omitempty" jsonschema:"FortiManager profile name. The default FortiManager profile is used when omitted."`
+	Profile string `json:"profile,omitempty" jsonschema:"FortiManager profile. The ADOM or device must identify one manager when omitted. Without either selector the default applies."`
 	ADOM    string `json:"adom,omitempty" jsonschema:"ADOM of the device; resolved from inventory when omitted."`
 	Device  string `json:"device,omitempty" jsonschema:"FortiGate that filters the user's web traffic (trace the client with resolve_ip_ownership and resolve_route). Used when the server has no dedicated rating FortiGate configured, or as fallback. Without device and without a configured rating FortiGate no rating is made."`
 	VDOM    string `json:"vdom,omitempty" jsonschema:"VDOM for the rating lookup; root when omitted."`
@@ -51,9 +51,9 @@ type RateURLOutput struct {
 // CheckWebFilterInput asks which web filter profiles block or allow a
 // FortiGuard category, optionally for a concrete URL.
 type CheckWebFilterInput struct {
-	Category string `json:"category,omitempty" jsonschema:"FortiGuard category id or name from rate_url, for example 52 or Information Technology; several as a comma-separated list. Optional when url is given, then category actions are reported as unknown."`
+	Category string `json:"category,omitempty" jsonschema:"Verified FortiGuard category ID or recognized name, for example 52 or Information Technology. Separate multiple values with commas. Omit unresolved categories and supply the original URL."`
 	URL      string `json:"url,omitempty" jsonschema:"Original hostname or URL (up to 4,096 bytes after trimming). Include the query for local matching against static entries and rating overrides."`
-	Profile  string `json:"profile,omitempty" jsonschema:"FortiManager profile name. The default FortiManager profile is used when omitted."`
+	Profile  string `json:"profile,omitempty" jsonschema:"FortiManager profile. The ADOM or device must identify one manager when omitted. Without either selector the default applies."`
 	ADOM     string `json:"adom,omitempty" jsonschema:"Limit evaluation to one ADOM. All inventoried ADOMs of the profile are evaluated when omitted and no device is given."`
 	Device   string `json:"device,omitempty" jsonschema:"One inventoried FortiGate. Specify profile and adom for duplicate names. Only assigned packages are read."`
 	VDOM     string `json:"vdom,omitempty" jsonschema:"Limit results to this VDOM of the device."`
@@ -260,9 +260,9 @@ type policySet struct {
 // reporting order.
 var policyTableNames = []string{"policy", "policy6", "security-policy", "proxy-policy"}
 
-func (c *webFilterConfig) policyCount() int {
+func policyCount(tables map[string]map[string][]fortinet.FirewallPolicy) int {
 	count := 0
-	for _, packages := range c.policies {
+	for _, packages := range tables {
 		for _, policies := range packages {
 			count += len(policies)
 		}
@@ -341,19 +341,14 @@ func (s *Service) RateURL(ctx context.Context, input RateURLInput) (RateURLOutpu
 		output.Warnings = append(output.Warnings, inventory.NotReadyMessage(snapshot)+" The device ADOM is resolved from inventory; pass adom meanwhile.")
 	}
 	output.Rating = s.liveRating(ctx, manager.Name(), choices, input.URL, staticCategoryNames())
-	var labels []string
-	for _, ref := range output.Rating.Categories {
-		switch {
-		case ref.ID > 0 || strings.EqualFold(ref.Name, "Not Rated") || strings.EqualFold(ref.Name, "Unrated"):
-			labels = append(labels, strconv.Itoa(ref.ID))
-		case ref.Name != "":
-			// check_web_filter also resolves names through the category
-			// lists read from the FortiGates.
-			labels = append(labels, ref.Name)
-		}
+	category, unresolved := categoryIDs(output.Rating.Categories)
+	if len(unresolved) > 0 {
+		output.Warnings = append(output.Warnings, fmt.Sprintf("No verified ID for %q. Category actions for these ratings remain unknown.", strings.Join(unresolved, ", ")))
 	}
-	if len(labels) > 0 {
-		output.NextStep = fmt.Sprintf("Call check_web_filter with category %q and the original URL for each FortiGate that filters the user's traffic.", strings.Join(labels, ","))
+	if category != "" {
+		output.NextStep = fmt.Sprintf("Call check_web_filter with category %q and the original URL for each FortiGate that filters the user's traffic.", category)
+	} else if len(unresolved) > 0 {
+		output.NextStep = "Call check_web_filter with only the original URL for each FortiGate that filters the user's traffic. Omit category."
 	}
 	return output, nil
 }
@@ -394,7 +389,7 @@ func resolveRequestedCategories(value string, names map[int]CategoryRef) ([]int,
 			ids = append(ids, id)
 			continue
 		}
-		return nil, fmt.Errorf("unknown FortiGuard category %q; pass the numeric id returned by rate_url", part)
+		return nil, fmt.Errorf("unknown FortiGuard category %q; pass a verified numeric ID or omit category and supply the original URL", part)
 	}
 	return uniqueInts(ids), nil
 }
@@ -502,14 +497,13 @@ func (s *Service) CheckWebFilter(ctx context.Context, input CheckWebFilterInput)
 			return output, fmt.Errorf("vdom %q is not inventoried on device %q", input.VDOM, input.Device)
 		}
 		adoms = []string{selected.ADOM}
-		packageScope = append([]string{}, packageNamesForCandidate(*selected, input.VDOM)...)
+		packageScope = packageNamesForCandidate(*selected, input.VDOM)
 		if input.Package != "" {
 			if !slices.Contains(packageScope, input.Package) {
 				return output, fmt.Errorf("package is not assigned in the selected device and VDOM scope")
 			}
 			packageScope = []string{input.Package}
 		}
-		sort.Strings(packageScope)
 	}
 
 	names := staticCategoryNames()
@@ -531,7 +525,6 @@ func (s *Service) CheckWebFilter(ctx context.Context, input CheckWebFilterInput)
 	if len(requestedIDs) == 0 {
 		output.Warnings = append(output.Warnings, "No category given: category actions are reported as unknown unless a URL filter entry or local rating override decides. Get the category with rate_url.")
 	}
-	ratingIDs := requestedIDs
 	ratingSource := "none"
 	if len(requestedIDs) > 0 {
 		ratingSource = "requested_category"
@@ -594,8 +587,8 @@ func (s *Service) CheckWebFilter(ctx context.Context, input CheckWebFilterInput)
 			coverage.PolicyUsage = "unknown"
 			output.Warnings = append(output.Warnings, fmt.Sprintf("Policy usage in ADOM %s could not be verified completely because package or policy reads failed; see errors.", adom))
 		}
-		output.Summary.PoliciesEvaluated += config.policyCount()
-		adomNames := cloneCategoryNames(names)
+		output.Summary.PoliciesEvaluated += policyCount(config.policies)
+		adomNames := maps.Clone(names)
 		for id, name := range config.fmgCategories {
 			adomNames[id] = CategoryRef{ID: id, Name: name, Group: adomNames[id].Group, NameSource: "fortimanager"}
 		}
@@ -678,7 +671,7 @@ func (s *Service) CheckWebFilter(ctx context.Context, input CheckWebFilterInput)
 				tables = append(slices.Clone(tables), loadGlobal().tables...)
 				canReadGlobalTables = false
 			}
-			result := evaluateWebFilterProfile(profile, tables, config, target, ratingIDs, ratingSource, adomNames)
+			result := evaluateWebFilterProfile(profile, tables, config, target, requestedIDs, ratingSource, adomNames)
 			result.ADOM = adom
 			result.Manager = manager.Name()
 			result.Source = sources[profile.Name]
@@ -842,11 +835,7 @@ func (s *Service) attachPackageStatus(ctx context.Context, manager fortinet.Mana
 	prefix := s.deviceCachePrefix() + manager.Name() + "\x00" + adom + "\x00"
 	statuses := make(map[string]fortinet.PackageStatus, len(wanted))
 	missing := make([]fortinet.PackageMember, 0, len(wanted))
-	keys := make([]string, 0, len(wanted))
-	for key := range wanted {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(wanted))
 	s.webFilter.mu.Lock()
 	for _, key := range keys {
 		if entry, cached := s.webFilter.status[prefix+key]; cached && time.Since(entry.created) < webFilterConfigTTL {
@@ -867,13 +856,12 @@ func (s *Service) attachPackageStatus(ctx context.Context, manager fortinet.Mana
 		for i, member := range missing {
 			memberKey[i] = member.Device + "/" + member.VDOM
 		}
-		shared, flightErr := s.sharedRead(ctx, "pkgstatus\x00"+prefix+strings.Join(memberKey, ","), func() (any, error) {
+		shared, err := s.sharedRead(ctx, "pkgstatus\x00"+prefix+strings.Join(memberKey, ","), func() (any, error) {
 			return readPackageStatuses(ctx, reader, adom, missing)
 		})
-		var read packageStatusRead
-		err := flightErr
-		if flightErr == nil {
-			read, _ = shared.(packageStatusRead)
+		var read fortinet.PackageStatusResult
+		if err == nil {
+			read, _ = shared.(fortinet.PackageStatusResult)
 		}
 		if err != nil {
 			*warnings = append(*warnings, fmt.Sprintf("Package installation status in ADOM %s unavailable: %v; config_status from inventory is shown instead.", adom, err))
@@ -885,12 +873,12 @@ func (s *Service) attachPackageStatus(ctx context.Context, manager fortinet.Mana
 		}
 		for _, member := range missing {
 			key := member.Device + "/" + member.VDOM
-			if failure, failed := read.failures[key]; failed {
+			if failure, failed := read.Errors[key]; failed {
 				// Never cache or display a failure as the installed state.
 				*warnings = append(*warnings, fmt.Sprintf("Package installation status for %s in ADOM %s unavailable: %v.", key, adom, failure))
 				continue
 			}
-			status, found := read.statuses[key]
+			status, found := read.Statuses[key]
 			if found {
 				statuses[key] = status
 			}
@@ -1112,22 +1100,28 @@ func (s *Service) applyRating(evidence *RatingEvidence, rating fortinet.URLRatin
 	for _, id := range rating.CategoryIDs {
 		evidence.Categories = append(evidence.Categories, resolveCategory(id, names))
 	}
-	if len(rating.CategoryIDs) == 0 {
-		// FortiOS answered with names only: resolve them through the
-		// FortiGate's own category list first, which also knows categories
-		// newer than the static table.
-		byName := make(map[string]int, len(names))
+	if len(rating.CategoryNames) > 0 {
+		// Names may describe the IDs above or additional categories.
+		byName := make(map[string][]int, len(names))
 		for id, ref := range names {
-			byName[strings.ToLower(ref.Name)] = id
+			key := strings.ToLower(strings.TrimSpace(ref.Name))
+			byName[key] = append(byName[key], id)
 		}
 		for _, name := range rating.CategoryNames {
-			if id, ok := byName[strings.ToLower(strings.TrimSpace(name))]; ok {
-				evidence.Categories = append(evidence.Categories, resolveCategory(id, names))
-			} else if category, ok := fortinet.StaticCategoryByName(name); ok {
-				evidence.Categories = append(evidence.Categories, resolveCategory(category.ID, names))
-			} else {
-				evidence.Categories = append(evidence.Categories, CategoryRef{Name: name, NameSource: "fortigate"})
+			matches := byName[strings.ToLower(strings.TrimSpace(name))]
+			if len(matches) == 0 {
+				if category, known := fortinet.StaticCategoryByName(name); known {
+					matches = []int{category.ID}
+				}
 			}
+			if slices.ContainsFunc(matches, func(id int) bool { return slices.Contains(rating.CategoryIDs, id) }) {
+				continue
+			}
+			if len(matches) != 1 {
+				evidence.Categories = append(evidence.Categories, CategoryRef{Name: name, NameSource: "unresolved"})
+				continue
+			}
+			evidence.Categories = append(evidence.Categories, resolveCategory(matches[0], names))
 		}
 	}
 }
@@ -1230,13 +1224,7 @@ func (s *Service) webFilterLoadFor(reader fortinet.WebFilterReader, manager fort
 		}
 		load.policies = s.loadPolicySet(ctx, manager, adom, scopePackages(packages, packageScope), table, snapshotAt)
 		requests := stats.Snapshot()
-		policies := 0
-		for _, packages := range load.policies.tables {
-			for _, list := range packages {
-				policies += len(list)
-			}
-		}
-		slog.Info("web filter configuration loaded", "profile", manager.Name(), "adom", adom, "packages", len(load.policies.packages), "policies", policies,
+		slog.Info("web filter configuration loaded", "profile", manager.Name(), "adom", adom, "packages", len(load.policies.packages), "policies", policyCount(load.policies.tables),
 			"errors", len(load.config.errors)+len(load.policies.errors), "duration", time.Since(started).Round(time.Millisecond), "objects_duration", objectsDone.Round(time.Millisecond),
 			"fortinet_requests", requests.Requests, "lane_wait", requests.LaneWait.Round(time.Millisecond), "lane_wait_failures", requests.LaneFailures, "wire_time", requests.Wire.Round(time.Millisecond), "slowest_resource", requests.SlowestResource)
 	})
@@ -1277,7 +1265,7 @@ func scopePackages(packages []fortinet.PolicyPackage, scope []string) []fortinet
 	}
 	var scoped []fortinet.PolicyPackage
 	for _, pkg := range packages {
-		if containsString(scope, pkg.Name) {
+		if slices.Contains(scope, pkg.Name) {
 			scoped = append(scoped, pkg)
 		}
 	}
@@ -1558,11 +1546,7 @@ func webFilterPolicyUsage(config *webFilterConfig, groups []fortinet.ProfileGrou
 						Device: candidate.device.Name, VDOM: vdom, Package: packageName,
 						ConfigStatus: candidate.device.ConfigStatus, ConnectionStatus: candidate.device.ConnectionStatus,
 					})
-					label := candidate.device.Name
-					if vdom != "" {
-						label += "/" + vdom
-					}
-					entry.Devices = append(entry.Devices, label)
+					entry.Devices = append(entry.Devices, candidate.device.Name+"/"+vdom)
 				}
 			}
 			if input.Device != "" && len(entry.devices) == 0 && len(byPackage[packageName]) > 0 {
@@ -1577,12 +1561,7 @@ func webFilterPolicyUsage(config *webFilterConfig, groups []fortinet.ProfileGrou
 			names[name] = struct{}{}
 		}
 	}
-	packageNames := make([]string, 0, len(names))
-	for name := range names {
-		packageNames = append(packageNames, name)
-	}
-	sort.Strings(packageNames)
-	for _, name := range packageNames {
+	for _, name := range slices.Sorted(maps.Keys(names)) {
 		for _, table := range policyTableNames {
 			add(name, table, config.policies[table][name])
 		}
@@ -1674,11 +1653,8 @@ func evaluateWebFilterProfile(profile fortinet.WebFilterProfile, tables []fortin
 	if hasURL && !profile.FortiGuardDisabled && config.failedStage("list_local_ratings") {
 		result.categoryUnknown = true
 	}
-	effective := append([]int(nil), ratingIDs...)
+	effective := ratingIDs
 	result.CategorySource = ratingSource
-	if len(ratingIDs) == 0 {
-		result.CategorySource = "none"
-	}
 	for _, local := range config.localRatings {
 		if !hasURL || local.Status == "disable" || !matchSimpleURL(local.URL, target) {
 			continue
@@ -1686,12 +1662,7 @@ func evaluateWebFilterProfile(profile fortinet.WebFilterProfile, tables []fortin
 		ids := make([]int, 0, len(local.Rating))
 		refs := make([]CategoryRef, 0, len(local.Rating))
 		for _, value := range local.Rating {
-			if id, ok := fortinet.ParseCategoryReference(value); ok {
-				ids = append(ids, id)
-				refs = append(refs, resolveCategory(id, names))
-				continue
-			}
-			if id, ok := localCategoryByName(config.localCategory, value); ok {
+			if id, ok := config.categoryID(value); ok {
 				ids = append(ids, id)
 				refs = append(refs, resolveCategory(id, names))
 				continue
@@ -1724,7 +1695,6 @@ func evaluateWebFilterProfile(profile fortinet.WebFilterProfile, tables []fortin
 	}
 	if len(effective) == 0 {
 		result.categoryUnknown = true
-		result.Decision = "unknown"
 		result.Reason = "No category is known (none given and no local rating override matched), so the category action cannot be determined; get it with rate_url."
 		return result
 	}
@@ -1740,16 +1710,22 @@ func evaluateWebFilterProfile(profile fortinet.WebFilterProfile, tables []fortin
 			token := strings.ToLower(strings.TrimSpace(filter.Category))
 			viaGroup := ""
 			if members, isGroup := fortinet.CategoryGroupMembers(token); isGroup {
-				if !containsInt(members, id) {
+				if !slices.Contains(members, id) {
 					continue
 				}
 				viaGroup = token
+			} else if filterID, ok := config.categoryID(token); ok {
+				if filterID != id {
+					continue
+				}
 			} else if strings.HasPrefix(token, "g") && len(token) == 3 {
 				result.categoryUnknown = true
 				result.Warnings = append(result.Warnings, fmt.Sprintf("Category group %q in filter entry %d is unknown to this server; verify its members on the FortiGate.", filter.Category, filter.ID))
 				continue
-			} else if filterID, ok := fortinet.ParseCategoryReference(filter.Category); !ok || filterID != id {
-				continue
+			} else {
+				result.Warnings = append(result.Warnings, fmt.Sprintf("Category %q in filter entry %d could not be resolved.", filter.Category, filter.ID))
+				applied = &CategoryFilterEvidence{EntryID: filter.ID, Category: categoryLabel(id, names), Action: "unknown"}
+				break
 			}
 			action := filter.Action
 			if action == "" {
@@ -1809,14 +1785,21 @@ func findURLFilterTable(tables []fortinet.URLFilterTable, reference string) *for
 	return nil
 }
 
-func localCategoryByName(categories []fortinet.LocalCategory, name string) (int, bool) {
-	wanted := strings.ToLower(strings.TrimSpace(name))
-	for _, category := range categories {
-		if strings.ToLower(strings.TrimSpace(category.Description)) == wanted {
-			return category.ID, true
+func (c *webFilterConfig) categoryID(value string) (int, bool) {
+	wanted := strings.TrimSpace(value)
+	if id, err := strconv.Atoi(wanted); err == nil {
+		return id, true
+	}
+	id, found := fortinet.ParseCategoryReference(wanted)
+	for _, category := range c.localCategory {
+		if wanted != "" && strings.EqualFold(strings.TrimSpace(category.Description), wanted) {
+			if category.ID == 0 || (found && id != category.ID) {
+				return 0, false
+			}
+			id, found = category.ID, true
 		}
 	}
-	return 0, false
+	return id, found
 }
 
 func resolveCategory(id int, names map[int]CategoryRef) CategoryRef {
@@ -1835,24 +1818,21 @@ func categoryLabel(id int, names map[int]CategoryRef) string {
 	return fmt.Sprintf("%d (%s)", id, ref.Name)
 }
 
-func categoryIDs(refs []CategoryRef) []int {
-	ids := make([]int, 0, len(refs))
+// A name without an ID has the same zero value as the real Unrated category.
+// Only forward resolved IDs accepted by check_web_filter, even across scopes.
+func categoryIDs(refs []CategoryRef) (category string, unresolved []string) {
+	var ids []string
 	for _, ref := range refs {
-		if ref.ID > 0 || strings.EqualFold(ref.Name, "Not Rated") || strings.EqualFold(ref.Name, "Unrated") {
-			ids = append(ids, ref.ID)
+		switch {
+		case ref.NameSource == "unresolved":
+			unresolved = append(unresolved, ref.Name)
+		case ref.ID < 0 || ref.ID > 255:
+			unresolved = append(unresolved, strconv.Itoa(ref.ID))
+		default:
+			ids = append(ids, strconv.Itoa(ref.ID))
 		}
 	}
-	return ids
-}
-
-func cloneCategoryNames(names map[int]CategoryRef) map[int]CategoryRef {
-	clone := make(map[int]CategoryRef, len(names))
-	maps.Copy(clone, names)
-	return clone
-}
-
-func containsInt(values []int, wanted int) bool {
-	return slices.Contains(values, wanted)
+	return strings.Join(ids, ","), unresolved
 }
 
 func firstNonEmpty(values ...string) string {
@@ -1866,7 +1846,7 @@ func firstNonEmpty(values ...string) string {
 
 func appendUniqueStrings(target *[]string, values ...string) {
 	for _, value := range values {
-		if value == "" || containsString(*target, value) {
+		if value == "" || slices.Contains(*target, value) {
 			continue
 		}
 		*target = append(*target, value)

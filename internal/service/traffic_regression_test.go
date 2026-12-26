@@ -18,13 +18,19 @@ func TestPolicyDNSAddressesHaveIndependentEgress(t *testing.T) {
 	app, _ := lookupFixture(t, []fortinet.FirewallPolicy{lanToWAN(1, "accept", "ALL"), deny}, nil, nil)
 	app.resolver = &fakeDNSResolver{ips: []net.IPAddr{{IP: net.ParseIP("203.0.113.50")}, {IP: net.ParseIP("10.0.5.50")}}}
 	out := lookup(t, app, PolicyLookupInput{DestinationIP: "multi.example"})
-	if len(out.Decisions) != 2 {
-		t.Fatalf("decisions=%+v; want both DNS addresses", out.Decisions)
-	}
-	for _, decision := range out.Decisions {
-		if decision.DestinationIP == "10.0.5.50" && decision.PolicyID != 2 {
-			t.Fatalf("dmz destination selected WAN policy: decisions=%+v; want dmz deny policy 2", out.Decisions)
+	checkDestinationPolicies(t, out.Decisions, map[string]int{"203.0.113.50": 1, "10.0.5.50": 2})
+}
+
+func checkDestinationPolicies(t *testing.T, decisions []PolicyDecision, want map[string]int) {
+	t.Helper()
+	for _, d := range decisions {
+		if id, ok := want[d.DestinationIP]; !ok || d.PolicyID != id {
+			t.Fatalf("unexpected or repeated destination policy: %+v", d)
 		}
+		delete(want, d.DestinationIP)
+	}
+	if len(want) != 0 {
+		t.Errorf("missing destination policies: %v", want)
 	}
 }
 

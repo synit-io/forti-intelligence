@@ -3,9 +3,9 @@ package service
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -42,10 +42,7 @@ type LiveRouteNextHop struct {
 }
 
 func (s *Service) liveRoute(ctx context.Context, snapshot inventory.Snapshot, scope inventory.RouteQuery, dest netip.Addr) *LiveRouteEvidence {
-	resource := "/api/v2/monitor/router/ipv4"
-	if dest.Is6() {
-		resource = "/api/v2/monitor/router/ipv6"
-	}
+	resource := "/api/v2/monitor/router/" + routeFamily(dest)
 	evidence := &LiveRouteEvidence{
 		DeviceScope: DeviceScope{Profile: scope.Profile, ADOM: scope.ADOM, Device: scope.Device, VDOM: scope.VDOM}, VRF: scope.VRF,
 		Status: "unavailable", Resource: resource, Matches: []LiveRouteMatch{},
@@ -81,15 +78,20 @@ func (s *Service) liveRoute(ctx context.Context, snapshot inventory.Snapshot, sc
 		return evidence
 	}
 	evidence.ReadAt = proxy.ReadAt
-	readLiveRoute(proxy.Data, dest, evidence)
-	if _, meta, _ := monitorRecords(proxy.Raw); meta.truncated && evidence.Status == "available" {
-		evidence.Status = "partial"
-		evidence.Warnings = append(evidence.Warnings, "The appliance indicated that more routing rows were available.")
-	}
+	readLiveRoute(proxy, dest, evidence)
 	return evidence
 }
 
-func readLiveRoute(data any, dest netip.Addr, evidence *LiveRouteEvidence) {
+func readLiveRoute(proxy fortinet.ProxyResult, dest netip.Addr, evidence *LiveRouteEvidence) {
+	// A VRF can be present only on the envelope stripped by the proxy decoder.
+	family := routeFamily(dest)
+	var table routingTable
+	_, rawOK := table.unwrap(proxy.Raw, family)
+	data, ok := table.unwrap(proxy.Data, family)
+	if !rawOK || !ok || table.vrf != nil && evidence.VRF != nil && *table.vrf != *evidence.VRF {
+		evidence.Error = "The routing monitor returned conflicting tables, address families or VRFs."
+		return
+	}
 	rows, envelope, skipped := monitorRecords(data)
 	if rows == nil {
 		evidence.Error = "The routing monitor returned an unrecognized response."
@@ -104,7 +106,7 @@ func readLiveRoute(data any, dest netip.Addr, evidence *LiveRouteEvidence) {
 		evidence.Status = "partial"
 		evidence.Warnings = append(evidence.Warnings, warning)
 	}
-	if envelope.truncated {
+	if table.incomplete || envelope.truncated {
 		partial("The appliance indicated that more routing rows were available.")
 	}
 	type bestPrefix struct {
@@ -125,11 +127,15 @@ func readLiveRoute(data any, dest netip.Addr, evidence *LiveRouteEvidence) {
 			skipped++
 			continue
 		}
+		vrf, ok := routingLabels(row, family, table.vrf)
+		if !ok {
+			skipped++
+			continue
+		}
 		parsed++
 		if !prefix.Contains(dest) {
 			continue
 		}
-		vrf := monitorNumber(row, "vrf")
 		vrfKey := unknownVRF
 		if vrf != nil {
 			vrfKey = *vrf
@@ -149,7 +155,7 @@ func readLiveRoute(data any, dest netip.Addr, evidence *LiveRouteEvidence) {
 		}
 	}
 	if skipped > 0 {
-		partial(fmt.Sprintf("%d routing monitor rows could not be interpreted for this address family and VDOM.", skipped))
+		partial(fmt.Sprintf("%d routing monitor rows could not be interpreted for this address family, VDOM and VRF.", skipped))
 	}
 	if parsed == 0 && skipped > 0 {
 		evidence.Status = "unavailable"
@@ -159,13 +165,8 @@ func readLiveRoute(data any, dest netip.Addr, evidence *LiveRouteEvidence) {
 	if missingVRF {
 		partial("Some matching rows omit VRF. They are grouped separately and cannot establish equal-cost paths in a known routing instance.")
 	}
-	vrfs := make([]int, 0, len(best))
-	for vrf := range best {
-		vrfs = append(vrfs, vrf)
-	}
-	sort.Ints(vrfs)
 	unknownCost := false
-	for _, vrf := range vrfs {
+	for _, vrf := range slices.Sorted(maps.Keys(best)) {
 		match := best[vrf].match
 		hops := match.NextHops
 		type cost struct {

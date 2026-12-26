@@ -366,18 +366,17 @@ type AddressObject struct {
 }
 
 type ServiceObject struct {
-	Name           string         `json:"name"`
-	Protocol       string         `json:"protocol,omitempty"`
-	ProtocolNumber *int           `json:"protocol_number,omitempty"`
-	ICMPType       *int           `json:"icmp_type,omitempty"`
-	ICMPCode       *int           `json:"icmp_code,omitempty"`
-	TCPPortRange   string         `json:"tcp_port_range,omitempty"`
-	UDPPortRange   string         `json:"udp_port_range,omitempty"`
-	SCTPPortRange  string         `json:"sctp_port_range,omitempty"`
-	PortRange      string         `json:"port_range,omitempty"`
-	Members        []string       `json:"members,omitempty"`
-	Type           string         `json:"type,omitempty"`
-	Raw            map[string]any `json:"raw,omitempty"`
+	Name           string   `json:"name"`
+	Protocol       string   `json:"protocol,omitempty"`
+	ProtocolNumber *int     `json:"protocol_number,omitempty"`
+	ICMPType       *int     `json:"icmp_type,omitempty"`
+	ICMPCode       *int     `json:"icmp_code,omitempty"`
+	TCPPortRange   string   `json:"tcp_port_range,omitempty"`
+	UDPPortRange   string   `json:"udp_port_range,omitempty"`
+	SCTPPortRange  string   `json:"sctp_port_range,omitempty"`
+	PortRange      string   `json:"port_range,omitempty"`
+	Members        []string `json:"members,omitempty"`
+	Type           string   `json:"type,omitempty"`
 }
 
 type ProxyResult struct {
@@ -510,34 +509,28 @@ type Analyzer interface {
 }
 
 // WebFilterProfile is the FortiManager web filter profile subset needed to
-// explain a URL decision. Raw keeps the appliance record for auditing.
+// explain a URL decision.
 type WebFilterProfile struct {
 	Name               string           `json:"name"`
-	Comment            string           `json:"comment,omitempty"`
 	InspectionMode     string           `json:"inspection_mode,omitempty"`
 	FeatureSet         string           `json:"feature_set,omitempty"`
 	FortiGuardDisabled bool             `json:"fortiguard_disabled"`
-	FortiGuardOptions  []string         `json:"fortiguard_options,omitempty"`
 	Filters            []CategoryFilter `json:"filters,omitempty"`
 	URLFilterTable     string           `json:"urlfilter_table,omitempty"`
-	Raw                map[string]any   `json:"raw,omitempty"`
 }
 
 // CategoryFilter is one ftgd-wf filter entry. Category keeps the appliance
 // representation (numeric id, name, or group token such as g01).
 type CategoryFilter struct {
-	ID            int      `json:"id"`
-	Category      string   `json:"category"`
-	Action        string   `json:"action"`
-	Log           bool     `json:"log,omitempty"`
-	WarningPrompt string   `json:"warning_prompt,omitempty"`
-	AuthGroups    []string `json:"auth_groups,omitempty"`
+	ID       int    `json:"id"`
+	Category string `json:"category"`
+	Action   string `json:"action"`
+	Log      bool   `json:"log,omitempty"`
 }
 
 type URLFilterTable struct {
 	ID      int              `json:"id,omitempty"`
 	Name    string           `json:"name"`
-	Comment string           `json:"comment,omitempty"`
 	Entries []URLFilterEntry `json:"entries,omitempty"`
 }
 
@@ -553,10 +546,9 @@ type URLFilterEntry struct {
 
 // LocalRating is a FortiGuard local rating override stored in FortiManager.
 type LocalRating struct {
-	URL     string   `json:"url"`
-	Rating  []string `json:"rating"`
-	Status  string   `json:"status,omitempty"`
-	Comment string   `json:"comment,omitempty"`
+	URL    string   `json:"url"`
+	Rating []string `json:"rating"`
+	Status string   `json:"status,omitempty"`
 }
 
 type LocalCategory struct {
@@ -576,7 +568,6 @@ type URLRating struct {
 	CategoryIDs   []int    `json:"category_ids"`
 	CategoryNames []string `json:"category_names,omitempty"`
 	Resource      string   `json:"resource,omitempty"`
-	Raw           any      `json:"raw,omitempty"`
 }
 
 // WebFilterReader is an optional Manager capability used by the web filter
@@ -622,10 +613,4 @@ type WebFilterObjectReader interface {
 // FortiManager waits for the FortiGate.
 type ProxyTimeoutReader interface {
 	ProxyGetTimeout(context.Context, string, string, string, string, int) (ProxyResult, error)
-}
-
-// AddressFamilyReader lets callers skip the IPv6 (or IPv4) object tables when
-// a lookup only needs one family.
-type AddressFamilyReader interface {
-	ListAddressesForFamily(context.Context, string, bool) ([]AddressObject, error)
 }
