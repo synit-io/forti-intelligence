@@ -47,7 +47,6 @@ func main() {
 		fmt.Printf("Forti Intelligence MCP Server version %s\n", mcpserver.ServerVersion)
 		os.Exit(0)
 	}
-	// Determine log level
 	logLevel := slog.LevelInfo
 	if *debug {
 		logLevel = slog.LevelDebug
@@ -134,7 +133,6 @@ func main() {
 		}
 	}()
 
-	healthManagers = managers
 	store := inventory.NewStore(managers, cfg.RefreshIntervalDuration(), cfg.Server.MaxConcurrentCalls)
 	store.SetRefreshTimeout(cfg.RefreshTimeoutDuration())
 	store.SetLogger(logger)
@@ -202,8 +200,9 @@ func main() {
 		// Both tool calls and background refresh work may outlast the default
 		// HTTP budget; allow either configured timeout plus response overhead.
 		writeTimeout := max(2*time.Minute,
-			max(cfg.RequestTimeoutDuration(), cfg.RefreshTimeoutDuration())+30*time.Second)
-		if err := runHTTP(ctx, mcpServer, cfg.Server.ListenAddress, cfg.Server.MCPPath, cfg.Server.HTTPBearerToken, writeTimeout, httpDrainTimeout, logger, func() map[string]any { return inventoryHealth(store) }, func() bool { return inventoryReady(store) }); err != nil {
+			max(cfg.Server.RequestTimeoutDuration(), cfg.RefreshTimeoutDuration())+30*time.Second)
+		health := func() map[string]any { return inventoryHealth(store, managers) }
+		if err := runHTTP(ctx, mcpServer, cfg.Server.ListenAddress, cfg.Server.MCPPath, cfg.Server.HTTPBearerToken, writeTimeout, httpDrainTimeout, logger, health, store.Usable); err != nil {
 			logger.Error("HTTP server stopped", "error", err)
 			exitCode = 1
 			return
@@ -299,20 +298,10 @@ func buildClients(cfg config.Config, logger *slog.Logger) (map[string]fortinet.M
 	return managers, analyzers, closeBuilt, nil
 }
 
-// healthManagers lets /healthz report per-profile transient denials.
-var healthManagers map[string]fortinet.Manager
-
-// inventoryReady is true once a refresh published inventory that a tool can
-// use. A later refresh keeps serving that snapshot, so the process stays ready;
-// a first refresh that produced only errors is not ready.
-func inventoryReady(store *inventory.Store) bool {
-	return store.Usable()
-}
-
 // inventoryHealth summarizes inventory readiness for /healthz. The endpoint
 // stays HTTP 200 while the process serves requests; readiness and stale
 // profiles are reported in the body for monitoring.
-func inventoryHealth(store *inventory.Store) map[string]any {
+func inventoryHealth(store *inventory.Store, managers map[string]fortinet.Manager) map[string]any {
 	snapshot := store.Snapshot()
 	stale := make([]string, 0)
 	for _, profile := range snapshot.Profiles {
@@ -329,14 +318,13 @@ func inventoryHealth(store *inventory.Store) map[string]any {
 		"stale_profiles":      stale,
 	}
 	transient := make(map[string]int64)
-	for name, manager := range healthManagers {
+	for name, manager := range managers {
 		if counter, ok := manager.(interface{ TransientDenials() int64 }); ok && counter.TransientDenials() > 0 {
 			transient[name] = counter.TransientDenials()
 		}
 	}
 	if len(transient) > 0 {
-		// Denials that vanished on re-check mean another client uses the same
-		// API credential concurrently; give each server its own API account.
+		// A successful retry alone cannot identify the cause of the denial.
 		health["transient_permission_denials"] = transient
 	}
 	if !snapshot.GeneratedAt.IsZero() {
@@ -412,9 +400,6 @@ func newHTTPMux(mcpHandler http.Handler, mcpPath, bearerToken string, logger *sl
 		var snapshot map[string]any
 		if health != nil {
 			snapshot = health()
-		}
-		if mcp == nil {
-			return
 		}
 		_, _ = io.WriteString(w, mcp.Prometheus(snapshot))
 	}))))

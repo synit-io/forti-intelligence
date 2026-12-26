@@ -8,9 +8,9 @@ Inspect the SSL/SSH profile referenced by the policy carrying a website or encry
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
-| `profile` | string | No | FortiManager profile. The default profile is used when omitted. |
+| `profile` | string | No | FortiManager profile. Omit only when the ADOM and any device supplied identify one manager. |
 | `adom` | string | No | ADOM that stores the profile; taken from the inventory when device is set |
-| `device` | string | No | FortiGate name, used only to find the ADOM when adom is omitted |
+| `device` | string | No | FortiGate name. Helps select one manager when profile is omitted and supplies the ADOM when adom is omitted. |
 | `name` | string | Yes | ssl-ssh-profile name, as shown on the firewall policy |
 
 Required means required by the tool schema; conditional scope requirements are described below. Live MCP schemas are authoritative.

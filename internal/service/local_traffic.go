@@ -121,7 +121,7 @@ func (s *Service) InvestigateLocal(ctx context.Context, in InvestigateInput) (an
 			// A missing zone must not rule out its members or a corresponding VIP.
 			ingress = nil
 		}
-		objects := s.policyObjects(ctx, m.manager, m.ADOM, dst.Is6(), true, snapshot)
+		objects := s.policyObjects(ctx, m.manager, m.ADOM, dst.Is6(), true)
 		addresses := scopedAddressResolver(objects.addresses, d, m.VDOM)
 		addresses.ingress = ingress
 		services := newServiceResolver(objects.services)

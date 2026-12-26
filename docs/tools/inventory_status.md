@@ -46,9 +46,9 @@ A profile, ADOM or device absent from the published inventory returns a scope er
 
 A profile is `stale` when an ADOM-level inventory read fails. A failed device read sets `data_error`. Check `data_as_of` for interfaces, `routes_as_of` for static routes, `policy_routes_as_of` for policy routes and `sdwan_as_of` for SD-WAN. A new device record must have the same nonempty serial and scope to inherit earlier evidence. Missing zone membership is unknown after a failed read. Check `failed_zone_vdoms` and `failed_route_vdoms` for affected VDOMs. An offline FortiGate is informational and does not make the profile stale; FortiManager can still serve its device database.
 
-Check `unavailable_devices[].status_as_of` for the last reported outage. A notice with `stale: true` came from an earlier device list after discovery failed or an ADOM was skipped. It remains in the count. Verify current connectivity separately. A fresh device list replaces earlier notices for its scope.
+For an offline device, `data_source: retained` means the server reused earlier interface or routing data. A failed zone read can leave fresh interfaces marked `fortimanager_database`. Check `unavailable_devices[].status_as_of` for the last reported outage. A notice with `stale: true` came from an earlier device list after discovery failed or an ADOM was skipped. It remains in the count. Verify current connectivity separately. A fresh device list replaces earlier notices for its scope.
 
-Errors preserve the failed stage, kind, FortiManager code or HTTP status, request path without query values, retry attempts, retryability, and an operator hint. `attempts` includes the initial attempt and transient retries for the failed read. A zone error can coexist with usable interface data. Inspect those details before treating a missing device or old record as absence.
+Errors preserve the failed stage, kind, FortiManager code or HTTP status, request path without query values, retry attempts, retryability, and an operator hint. `attempts` includes the initial attempt and transient retries for the failed read. An HTTP 403 by itself does not establish a FortiManager code or the cause of the denial. Inspect those details before treating a missing device or old record as absence.
 
 ### Following a large inventory
 

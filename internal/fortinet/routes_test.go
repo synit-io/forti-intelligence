@@ -170,10 +170,6 @@ func TestPackageStatusBatchAndGlobalWebFilterPaths(t *testing.T) {
 				response = append(response, map[string]any{"status": map[string]any{"code": 0}, "url": resource, "data": []any{}})
 			}
 		}
-		if len(response) == 1 {
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": response})
-			return
-		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": response})
 	}))
 	defer server.Close()

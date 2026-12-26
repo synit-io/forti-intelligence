@@ -50,6 +50,10 @@ func TestRevisionMetadataBoundary(t *testing.T) {
 	q := RevisionQuery{Device: "fgt", VDOM: "root", From: 7, To: 8, Package: "pkg", PolicyID: new(4)}
 	first := map[string]any{"revision": 7, "time": "2026-01-01T04:05:06Z", "content": "omit-me", "comment": "omit-me"}
 	second := map[string]any{"id": "8", "created": 1767225600, "config": map[string]any{"field": "omit-me"}}
+	page := make([]map[string]any, 101)
+	for i := range page {
+		page[i] = map[string]any{"revision": i + 1}
+	}
 	for _, tc := range []struct {
 		name string
 		rows any
@@ -62,7 +66,8 @@ func TestRevisionMetadataBoundary(t *testing.T) {
 		{"conflict", []any{first, map[string]any{"id": 8, "adom": "test-adom-other"}}, nil, "unavailable"},
 		{"vdom", map[string]any{"vd": "blue", "revinfo": []any{first, second}}, nil, "unavailable"},
 		{"permission", nil, errors.New("permission denied omit-me"), "unavailable"},
-		{"oversized", make([]map[string]any, 101), nil, "unavailable"},
+		{"full", page[:100], nil, "metadata_only"},
+		{"oversized", page, nil, "unavailable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m.rows, m.err = tc.rows, tc.err
@@ -74,6 +79,15 @@ func TestRevisionMetadataBoundary(t *testing.T) {
 			result := v.(map[string]any)
 			if result["comparison"] != tc.want || result["partial"] != true || result["changes"] != nil || result["currently_assigned"] != true || !strings.Contains(result["next_action"].(string), "Revision Diff") {
 				t.Fatal(result)
+			}
+			if tc.name == "full" || tc.name == "oversized" {
+				reason := "reached the 100 row limit"
+				if tc.name == "oversized" {
+					reason = "exceeded the metadata limit"
+				}
+				if !strings.Contains(fmt.Sprint(result["errors"]), reason) {
+					t.Fatalf("missing %q in %v", reason, result["errors"])
+				}
 			}
 			if tc.name == "pair" {
 				if result["from"].(revisionMetadata).Created.IsZero() || result["to"].(revisionMetadata).Created.IsZero() {
@@ -255,7 +269,7 @@ func TestNamedVPNFlow(t *testing.T) {
 			d := m.devices[forwardingADOM][0]
 			d.Routes = []fortinet.Route{{Family: "ipv4", VDOM: "root", Interface: "hub", Destination: "10.30.0.0/24", Status: "enable"}}
 			m.interfaces[forwardingADOM+"/fgt"] = append(m.interfaces[forwardingADOM+"/fgt"], fortinet.Interface{Name: "hub", VDOM: "root", Status: "up"})
-			app.store = inventory.NewStore(map[string]fortinet.Manager{"fmg": &routeInventoryManager{fakeManager: m.fakeManager, device: d}}, 0, 1)
+			app.store = inventory.NewStore(map[string]fortinet.Manager{"fmg": &multiRouteManager{fakeManager: m.fakeManager, routed: map[string]fortinet.Device{d.Name: d}}}, 0, 1)
 			app.store.Refresh(t.Context())
 			q := VPNQuery{Device: "fgt", Tunnel: "hub", SourceIP: "10.0.0.42", DestinationIP: "10.30.0.20", SourcePort: 54321, DestinationPort: 443, Protocol: "tcp"}
 			if scenario == "name only" {

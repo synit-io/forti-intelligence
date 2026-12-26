@@ -8,7 +8,7 @@ Inspect address, service, VIP, IP pool, or other firewall objects referenced by 
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
-| `profile` | string | No | FortiManager profile name from the server configuration. The default profile is used when omitted. |
+| `profile` | string | No | FortiManager profile. Omit only when the ADOM identifies one manager. A device can supply the ADOM. |
 | `adom` | string | No | ADOM containing the objects; taken from the inventory when device is given |
 | `device` | string | No | A managed FortiGate name, used only to find the ADOM when adom is omitted |
 | `object_type` | string | Yes | Object path after /obj/, must start with firewall/: firewall/address, firewall/addrgrp, firewall/vip, firewall/service/custom, firewall/service/group, firewall/ippool |

@@ -17,6 +17,32 @@ func (m *trafficWebManager) ListRoutesBatch(ctx context.Context, adom string, ta
 	return (&trafficRouteManager{fakeManager: m.fakeManager}).ListRoutesBatch(ctx, adom, targets)
 }
 
+func TestInvestigateUnresolvedRatingChecksOriginalURL(t *testing.T) {
+	base := trafficEdge("fmg").fakeManager
+	base.packages = map[string][]fortinet.PolicyPackage{"test-adom-primary": {
+		{Name: "pkg", Members: []fortinet.PackageMember{{Device: "edge", VDOM: "root"}}},
+	}}
+	policy := lanToWAN(5, "accept", "ALL")
+	policy.UTMStatus, policy.WebFilterProfile = "enable", "web"
+	base.policies = map[string][]fortinet.FirewallPolicy{"test-adom-primary/pkg": {policy}}
+	reader := &trafficWebManager{&webFilterManager{
+		fakeManager: base,
+		profiles:    []fortinet.WebFilterProfile{{Name: "web", URLFilterTable: "sites"}},
+		tables:      []fortinet.URLFilterTable{{Name: "sites", Entries: []fortinet.URLFilterEntry{{URL: "site.example/page?x=1", Action: "block"}}}},
+		rating:      fortinet.URLRating{CategoryNames: []string{"Brand New Category"}},
+	}}
+	app := trafficRoutingService(t, map[string]fortinet.Manager{"fmg": reader})
+	t.Cleanup(app.WaitBackground)
+	in := InvestigateInput{SourceIP: "10.0.0.42", DestinationIP: "192.0.2.1", DestinationPort: 443, Protocol: "tcp", URL: "https://site.example/page?x=1"}
+	out, err := app.Investigate(t.Context(), in)
+	if err != nil || len(out.Errors) != 0 || out.WebFilter == nil {
+		t.Fatalf("web filter missing: errors=%v err=%v", out.Errors, err)
+	}
+	if out.WebFilter.Query.Category != "" || out.WebFilter.Query.URL != in.URL || profileResult(t, *out.WebFilter, "web").Decision != "blocked" {
+		t.Fatalf("expected a URL-only block, got %+v", out.WebFilter)
+	}
+}
+
 func TestInvestigateChecksEveryWebsiteHopAndAddress(t *testing.T) {
 	for _, hostname := range []bool{false, true} {
 		name := "IP"

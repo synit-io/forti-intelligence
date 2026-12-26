@@ -7,9 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/synit-io/forti-intelligence/internal/config"
 	"github.com/synit-io/forti-intelligence/internal/fortinet"
-	"github.com/synit-io/forti-intelligence/internal/inventory"
 )
 
 // lookupFixture builds one FortiGate (fgt, VDOM root) with lan 10.0.0.0/24,
@@ -37,11 +35,7 @@ func lookupFixture(t *testing.T, policies []fortinet.FirewallPolicy, addresses [
 		services:  map[string][]fortinet.ServiceObject{"test-adom-primary": services},
 		live:      map[string]fortinet.ProxyResult{},
 	}
-	cfg := config.Default()
-	cfg.Profiles = []config.ProfileConfig{{Name: "fmg", Product: config.ProductFortiManager, URL: "https://fmg.invalid", Username: "u", Password: "p"}}
-	store := inventory.NewStore(map[string]fortinet.Manager{"fmg": manager}, 0, 1)
-	store.Refresh(context.Background())
-	return New(cfg, store, map[string]fortinet.Manager{"fmg": manager}, nil), manager
+	return trafficRoutingService(t, map[string]fortinet.Manager{"fmg": manager}), manager
 }
 
 func lanToWAN(id int, action string, services ...string) fortinet.FirewallPolicy {
@@ -105,11 +99,7 @@ func TestLookupStatesImplicitDenyOnlyWhenComplete(t *testing.T) {
 
 	// A failed package read must not look like "no policy matches".
 	failing := &failingPolicyListManager{fakeManager: manager}
-	cfg := config.Default()
-	cfg.Profiles = []config.ProfileConfig{{Name: "fmg", Product: config.ProductFortiManager, URL: "https://fmg.invalid", Username: "u", Password: "p"}}
-	store := inventory.NewStore(map[string]fortinet.Manager{"fmg": failing}, 0, 1)
-	store.Refresh(context.Background())
-	failingApp := New(cfg, store, map[string]fortinet.Manager{"fmg": failing}, nil)
+	failingApp := trafficRoutingService(t, map[string]fortinet.Manager{"fmg": failing})
 	output = lookup(t, failingApp, PolicyLookupInput{})
 	if output.Complete || len(output.Decisions) != 1 || output.Decisions[0].Action != "unknown" {
 		t.Fatalf("complete = %v decisions = %#v, want an undecided package", output.Complete, output.Decisions)
@@ -219,11 +209,7 @@ func TestLookupRunsBoundedLiveLookupsAfterConfiguredVerdict(t *testing.T) {
 	}
 
 	slow := &timeoutLookupManager{fakeManager: manager}
-	cfg := config.Default()
-	cfg.Profiles = []config.ProfileConfig{{Name: "fmg", Product: config.ProductFortiManager, URL: "https://fmg.invalid", Username: "u", Password: "p"}}
-	store := inventory.NewStore(map[string]fortinet.Manager{"fmg": slow}, 0, 1)
-	store.Refresh(context.Background())
-	slowApp := New(cfg, store, map[string]fortinet.Manager{"fmg": slow}, nil)
+	slowApp := trafficRoutingService(t, map[string]fortinet.Manager{"fmg": slow})
 	manager.policyLookupCalls = 0
 	output = lookup(t, slowApp, PolicyLookupInput{Protocol: "any"})
 	if manager.policyLookupCalls != 1 || len(output.Decisions) != 2 || output.Decisions[0].PolicyID != 7 || output.Decisions[1].PolicyID != 7 {

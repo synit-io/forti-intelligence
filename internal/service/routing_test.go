@@ -3,10 +3,10 @@ package service
 import (
 	"context"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
-	"github.com/synit-io/forti-intelligence/internal/config"
 	"github.com/synit-io/forti-intelligence/internal/fortinet"
 	"github.com/synit-io/forti-intelligence/internal/inventory"
 )
@@ -123,14 +123,9 @@ func TestResolveRouteAndPolicyLookupUseSDWANZones(t *testing.T) {
 			{PolicyID: 2, Status: "enable", Action: "accept", SourceInterfaces: []string{"z_lan"}, DestinationInterfaces: []string{"z_mpls"}, SourceAddresses: []string{"all"}, DestinationAddresses: []string{"all"}, Services: []string{"HTTPS"}},
 		}},
 		addresses: map[string][]fortinet.AddressObject{"test-adom-primary": {{Name: "o365-net", Subnet: "52.96.0.0 255.240.0.0"}, {Name: "partner-net", Subnet: "100.64.0.0 255.255.0.0"}}},
-		live:      map[string]fortinet.ProxyResult{},
 	}
-	routes := &routeInventoryManager{fakeManager: manager, device: device}
-	cfg := config.Default()
-	cfg.Profiles = []config.ProfileConfig{{Name: "fmg-a", Product: config.ProductFortiManager, URL: "https://fmg.invalid", Username: "u", Password: "p", Default: true}}
-	store := inventory.NewStore(map[string]fortinet.Manager{"fmg-a": routes}, 0, 1)
-	store.Refresh(context.Background())
-	app := New(cfg, store, map[string]fortinet.Manager{"fmg-a": routes}, nil)
+	routes := &multiRouteManager{fakeManager: manager, routed: map[string]fortinet.Device{device.Name: device}}
+	app := trafficRoutingService(t, map[string]fortinet.Manager{"fmg-a": routes})
 
 	route, err := app.ResolveRoute(context.Background(), RouteLookupInput{IP: "52.97.1.1", SourceIP: "10.49.1.5", Protocol: "tcp", DestinationPort: 443})
 	if err != nil {
@@ -164,22 +159,6 @@ func TestResolveRouteAndPolicyLookupUseSDWANZones(t *testing.T) {
 	if len(partner.Matches) != 1 || partner.Matches[0].Policy.PolicyID != 2 || partner.CandidateDevices[0].Routing[0].Stage != "policy_route" {
 		t.Fatalf("partner matches = %#v routing=%#v", partner.Matches, partner.CandidateDevices[0].Routing)
 	}
-}
-
-// routeInventoryManager serves the fixture's routing tables to inventory.
-type routeInventoryManager struct {
-	*fakeManager
-	device fortinet.Device
-}
-
-func (m *routeInventoryManager) ListRoutesBatch(_ context.Context, _ string, targets []fortinet.RouteTarget) (map[string]fortinet.RouteBatchResult, error) {
-	result := make(map[string]fortinet.RouteBatchResult)
-	for _, target := range targets {
-		if target.Device == m.device.Name {
-			result[target.Device] = fortinet.RouteBatchResult{Routes: m.device.Routes, PolicyRoutes: m.device.PolicyRoutes, SDWAN: m.device.SDWAN}
-		}
-	}
-	return result, nil
 }
 
 func TestRouteInterfaceStateAndZonesStayInVDOM(t *testing.T) {
@@ -221,7 +200,7 @@ func TestRouteInterfaceStateForPolicyAndSDWAN(t *testing.T) {
 		}
 		root := evaluateRouting(d, "root", tuple, nil)
 		blue := evaluateRouting(d, "blue", tuple, nil)
-		if (root.PolicyRoute != nil) != policy || len(root.EgressInterfaces) != 1 || !containsString(root.EgressZones, "outside") || blue.PolicyRoute != nil || len(blue.EgressInterfaces) != 0 {
+		if (root.PolicyRoute != nil) != policy || len(root.EgressInterfaces) != 1 || !slices.Contains(root.EgressZones, "outside") || blue.PolicyRoute != nil || len(blue.EgressInterfaces) != 0 {
 			t.Errorf("policy=%v root=%+v blue=%+v", policy, root, blue)
 		}
 	}

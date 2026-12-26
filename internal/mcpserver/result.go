@@ -15,6 +15,8 @@ type resultMeasurement struct {
 	encoded, returned int
 }
 
+// Return compact JSON in the text block only. A typed output would make the
+// SDK encode and send the same result a second time.
 func (s *Server) encodeResult(tool string, value any) (*mcp.CallToolResult, any, error) {
 	response, measurement, err := encodeResult(tool, value, s.config.MaxResultBytes)
 	s.recordResult(tool, measurement)

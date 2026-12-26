@@ -8,7 +8,7 @@ Read a supported FortiGate monitor or CMDB resource when focused tools leave a s
 
 | Input | Type | Required | Description |
 | --- | --- | --- | --- |
-| `profile` | string | No | FortiManager profile name from the server configuration. The default profile is used when omitted. |
+| `profile` | string | No | FortiManager profile. Omit only when the device scope identifies one manager. |
 | `adom` | string | No | ADOM that manages the FortiGate; taken from the inventory when omitted |
 | `device` | string | Yes | Managed FortiGate name; the read is proxied live to this device |
 | `vdom` | string | No | VDOM for the FortiOS request; root when omitted |

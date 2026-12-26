@@ -33,11 +33,7 @@ func (s *Service) GetNATMapping(ctx context.Context, input NATQuery) (any, error
 	if input.Port < 0 || input.Port > 65535 {
 		return nil, fmt.Errorf("port must be between 0 and 65535")
 	}
-	adom, err := s.scopeADOM(input.Profile, input.ADOM, input.Device)
-	if err != nil {
-		return nil, err
-	}
-	manager, err := s.managerForScope(input.Profile, adom, input.Device)
+	manager, adom, err := s.resolveDeviceScope(input.Profile, input.ADOM, input.Device)
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +49,7 @@ func (s *Service) GetNATMapping(ctx context.Context, input NATQuery) (any, error
 	var resolver *addressResolver
 	resolve := func() *addressResolver {
 		if resolver == nil {
-			objects := s.policyObjects(ctx, manager, adom, (src != nil && src.To4() == nil) || (dst != nil && dst.To4() == nil), false, s.snapshotGeneratedAt())
+			objects := s.policyObjects(ctx, manager, adom, ipv6, false)
 			resolver = scopedAddressResolver(objects.addresses, target, vdom)
 			for _, e := range objects.errors {
 				errors = append(errors, e)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -19,11 +20,7 @@ func multiplexServer(t *testing.T, answer func(param map[string]any) map[string]
 	var mu sync.Mutex
 	var requests [][]string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var request map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Errorf("decode request: %v", err)
-			return
-		}
+		request, _ := decodeRPC(t, r)
 		params, _ := request["params"].([]any)
 		urls := make([]string, 0, len(params))
 		results := make([]any, 0, len(params))
@@ -88,6 +85,13 @@ func TestPolicyObjectsAreReadInOneRequest(t *testing.T) {
 	}
 	if err := objects.TableError("address objects", "test-adom-primary"); err == nil || DescribeError(err).Kind != ErrorKindNotFound {
 		t.Fatalf("TableError = %v, want the table's not-found kind", err)
+	}
+	addresses, err := client.ListAddresses(t.Context(), "test-adom-primary")
+	sent = requests()
+	const prefix = "/pm/config/adom/test-adom-primary/obj/firewall/"
+	want := []string{prefix + "address", prefix + "address6", prefix + "addrgrp", prefix + "addrgrp6", prefix + "vip", prefix + "vip6", prefix + "vipgrp", prefix + "vipgrp6"}
+	if len(sent) != 2 || !slices.Equal(sent[1], want) || len(addresses) != 2 || DescribeError(err).Kind != ErrorKindNotFound {
+		t.Errorf("dual-family read: requests=%v addresses=%d err=%v", sent, len(addresses), err)
 	}
 }
 

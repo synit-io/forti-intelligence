@@ -29,10 +29,7 @@ func TestCompactInvestigationPreservesDiagnosticEvidence(t *testing.T) {
 				policy.Services = []string{"restricted-https"}
 				services = []fortinet.ServiceObject{{Name: "restricted-https", Protocol: "TCP/UDP/SCTP", TCPPortRange: "443:1024-65535"}}
 			}
-			app, manager := lookupFixture(t, []fortinet.FirewallPolicy{policy}, nil, services)
-			manager.interfaces["test-adom-primary/fgt"][0].Networks = []string{"10.0.0.0/24"}
-			manager.interfaces["test-adom-primary/fgt"][2].Networks = []string{"203.0.113.0/24"}
-			app.store.Refresh(context.Background())
+			app, _ := lookupFixture(t, []fortinet.FirewallPolicy{policy}, nil, services)
 			input := InvestigateInput{SourceIP: "10.0.0.42", DestinationIP: "203.0.113.50", DestinationPort: 443, Protocol: "tcp", SourcePort: 54321, IncludeLogs: true}
 			if tc.unknownPort {
 				input.SourcePort = 0
@@ -126,8 +123,6 @@ func TestCompactInvestigationPreservesPathAmbiguityAndDisagreement(t *testing.T)
 		app, manager := lookupFixture(t, []fortinet.FirewallPolicy{lanToWAN(7, "accept", "ALL")}, nil, nil)
 		manager.devices["test-adom-primary"][0].VDOMs = []string{"root", "blue"}
 		manager.interfaces["test-adom-primary/fgt"] = append(manager.interfaces["test-adom-primary/fgt"], fortinet.Interface{Name: "blue-lan", VDOM: "blue", IP: "10.0.0.1/24", Networks: []string{"10.0.0.0/24"}}, fortinet.Interface{Name: "blue-wan", VDOM: "blue", IP: "203.0.113.2/24", Networks: []string{"203.0.113.0/24"}})
-		manager.interfaces["test-adom-primary/fgt"][0].Networks = []string{"10.0.0.0/24"}
-		manager.interfaces["test-adom-primary/fgt"][2].Networks = []string{"203.0.113.0/24"}
 		manager.packages["test-adom-primary"] = append(manager.packages["test-adom-primary"], fortinet.PolicyPackage{Name: "blue-pkg", Members: []fortinet.PackageMember{{Device: "fgt", VDOM: "blue"}}})
 		app.store.Refresh(context.Background())
 		input := InvestigateInput{SourceIP: "10.0.0.42", DestinationIP: "203.0.113.50", DestinationPort: 443, Protocol: "tcp"}
@@ -142,10 +137,7 @@ func TestCompactInvestigationPreservesPathAmbiguityAndDisagreement(t *testing.T)
 	})
 	t.Run("configured_live_disagreement", func(t *testing.T) {
 		app, manager := lookupFixture(t, []fortinet.FirewallPolicy{lanToWAN(7, "accept", "ALL")}, nil, nil)
-		manager.interfaces["test-adom-primary/fgt"][0].Networks = []string{"10.0.0.0/24"}
-		manager.interfaces["test-adom-primary/fgt"][2].Networks = []string{"203.0.113.0/24"}
 		manager.live["test-adom-primary/fgt/root/lan/tcp"] = fortinet.ProxyResult{Data: map[string]any{"policyid": float64(9)}}
-		app.store.Refresh(context.Background())
 		input := InvestigateInput{SourceIP: "10.0.0.42", DestinationIP: "203.0.113.50", DestinationPort: 443, Protocol: "tcp"}
 		full, err := app.Investigate(context.Background(), input)
 		if err != nil {

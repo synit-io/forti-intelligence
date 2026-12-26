@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"testing"
 
@@ -126,7 +125,6 @@ func TestTraceVRFIsolation(t *testing.T) {
 	// deskFixture simulates a failed route read. Model a successful empty
 	// static table here to isolate connected routes in each VRF.
 	snapshot.Errors = nil
-	snapshot.Devices = slices.Clone(snapshot.Devices)
 	snapshot.Devices[0].DataError = ""
 	snapshot.Devices[0].FailedRouteVDOMs = nil
 	both, err := app.resolveRouteAddress(t.Context(), q, snapshot)
@@ -154,7 +152,6 @@ func TestTraceRouteComparison(t *testing.T) {
 	}
 	snapshot := app.store.Snapshot()
 	snapshot.Errors = nil
-	snapshot.Devices = slices.Clone(snapshot.Devices)
 	snapshot.Devices[0].DataError = ""
 	snapshot.Devices[0].FailedRouteVDOMs = nil
 	out, err := app.resolveRouteAddress(t.Context(), q, snapshot)

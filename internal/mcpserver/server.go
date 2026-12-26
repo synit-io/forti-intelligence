@@ -56,9 +56,6 @@ const maxConcurrentToolCalls = 16
 // before its deadline is told the server is busy instead of queueing behind
 // every other call.
 func (s *Server) admit(ctx context.Context) error {
-	if s.admission == nil {
-		return nil
-	}
 	select {
 	case s.admission <- struct{}{}:
 		return nil
@@ -68,9 +65,6 @@ func (s *Server) admit(ctx context.Context) error {
 }
 
 func (s *Server) releaseSlot() {
-	if s.admission == nil {
-		return
-	}
 	<-s.admission
 }
 
@@ -157,15 +151,10 @@ func validOrigin(r *http.Request, trustedProxy bool) bool {
 		strings.EqualFold(origins[0], scheme+"://"+host)
 }
 
-// Authorize requires Authorization: Bearer when token is set. The scheme is
+// AuthorizeWithLogger requires Authorization: Bearer when token is set. The scheme is
 // case-insensitive. An empty token leaves the handler open. Rejections are
 // counted and logged (rate-limited) so token guessing, a rotated token and a
 // stale client are visible in the diagnostics and in the metrics.
-func Authorize(token string, next http.Handler) http.Handler {
-	return AuthorizeWithLogger(token, slog.Default(), next)
-}
-
-// AuthorizeWithLogger is Authorize with an explicit diagnostics logger.
 func AuthorizeWithLogger(token string, logger *slog.Logger, next http.Handler) http.Handler {
 	configured := strings.TrimSpace(token)
 	if configured == "" || next == nil {
@@ -325,16 +314,6 @@ func (s *Server) recordTool(name, outcome string, duration, admission time.Durat
 
 func (s *Server) RunStdio(ctx context.Context) error {
 	return s.mcp.Run(ctx, &mcp.StdioTransport{})
-}
-
-// result encodes the value once as compact JSON text. Returning it again as
-// the typed output would make the SDK marshal it a second time and send both
-// copies on the wire; MCP clients read the text block. A result above
-// maxBytes is replaced by an explicit error with bounded recovery metadata
-// where supported.
-func result(tool string, value any, maxBytes int) (*mcp.CallToolResult, any, error) {
-	response, _, err := encodeResult(tool, value, maxBytes)
-	return response, nil, err
 }
 
 // narrowingAdvice says how to make a tool's result smaller.

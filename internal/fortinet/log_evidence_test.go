@@ -37,6 +37,61 @@ func TestLogPageEvidence(t *testing.T) {
 	}
 }
 
+func TestLogPageDistinguishesTaskSummariesFromRows(t *testing.T) {
+	summaries := []any{
+		map[string]any{"taskid": 41, "progress_percent": 25},
+		map[string]any{"taskid": 42, "progress_percent": 50},
+	}
+	for _, page := range []any{summaries, map[string]any{"data": summaries}} {
+		result := logSearchResult("faz", LogSearchRequest{Limit: 25}, "", "", 0, 25, page, false, nil)
+		if result.Complete || result.PageReadable || result.Count != 0 || taskID(page) != "" {
+			t.Errorf("task summaries returned as traffic: complete=%v readable=%v count=%d", result.Complete, result.PageReadable, result.Count)
+		}
+	}
+	row := map[string]any{"tid": 7, "srcip": "192.0.2.1"}
+	for _, page := range [][]any{{row}, {row, row}} {
+		if rows, _, _, _, _ := logPage(page); taskID(page) != "" || len(rows) != len(page) {
+			t.Errorf("mistook a log row with tid for task metadata: %v", page)
+		}
+	}
+}
+
+func TestLogTaskUsesOuterProgressForNestedMetadata(t *testing.T) {
+	metadata := map[string]any{"tid": 42, "data": []any{}}
+	page := map[string]any{"percentage": 25, "data": metadata}
+	if id := taskID(page); id != "42" {
+		t.Errorf("incomplete page lost task ID: %q", id)
+	}
+	page["percentage"] = 100
+	if id := taskID(page); id != "" {
+		t.Errorf("completed page supplied a task to poll: %q", id)
+	}
+}
+
+func TestSearchLogsPollsUnfinishedSubmissionWithEmptyPage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		request, param := decodeRPC(t, r)
+		result := map[string]any{"tid": 42, "percentage": 25, "data": []any{}}
+		if request["method"] == "get" {
+			if param["url"] != "/logview/adom/test-adom-primary/logsearch/42" {
+				t.Errorf("unexpected poll resource %v", param["url"])
+			}
+			result = map[string]any{"percentage": 100, "data": []any{map[string]any{"srcip": "192.0.2.1"}}}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"result": result})
+	}))
+	defer server.Close()
+	client, err := NewFortiAnalyzer(apiKeyProfile("faz", config.ProductFortiAnalyzer, server.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	result, err := client.SearchLogs(t.Context(), LogSearchRequest{ADOM: "test-adom-primary"})
+	if err != nil || result.TaskID != "42" || !result.Complete || result.Count != 1 {
+		t.Fatalf("task=%v complete=%v count=%d err=%v", result.TaskID, result.Complete, result.Count, err)
+	}
+}
+
 func legacyAnalyzer(t *testing.T, zone string) *FortiAnalyzer {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

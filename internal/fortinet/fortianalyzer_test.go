@@ -33,16 +33,8 @@ func TestFortiAnalyzerSessionStatusAndTwoStepLogSearch(t *testing.T) {
 	var resources []string
 	logFetches := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var request map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Errorf("decode request: %v", err)
-			return
-		}
-		params, _ := request["params"].([]any)
-		resource := ""
-		if len(params) > 0 {
-			resource, _ = params[0].(map[string]any)["url"].(string)
-		}
+		request, parameter := decodeRPC(t, r)
+		resource, _ := parameter["url"].(string)
 		resources = append(resources, resource)
 		w.Header().Set("Content-Type", "application/json")
 		switch resource {
@@ -54,10 +46,10 @@ func TestFortiAnalyzerSessionStatusAndTwoStepLogSearch(t *testing.T) {
 			if request["method"] != "add" {
 				t.Errorf("submit method = %v, want add", request["method"])
 			}
-			parameter, _ := params[0].(map[string]any)
 			devices, ok := parameter["device"].([]any)
 			if !ok || len(devices) != 1 {
-				t.Fatalf("search device selector = %#v, want one All_Devices selector", parameter["device"])
+				t.Errorf("search device selector = %#v, want one All_Devices selector", parameter["device"])
+				return
 			}
 			device, _ := devices[0].(map[string]any)
 			if device["devid"] != "All_Devices" {
@@ -74,7 +66,6 @@ func TestFortiAnalyzerSessionStatusAndTwoStepLogSearch(t *testing.T) {
 			if request["method"] != "get" {
 				t.Errorf("result method = %v, want get", request["method"])
 			}
-			parameter, _ := params[0].(map[string]any)
 			if parameter["limit"] != float64(10) || parameter["offset"] != float64(0) {
 				t.Errorf("fetch pagination = %#v, want top-level limit/offset", parameter)
 			}
@@ -89,8 +80,6 @@ func TestFortiAnalyzerSessionStatusAndTwoStepLogSearch(t *testing.T) {
 					"data": []any{map[string]any{"srcip": "10.0.0.1", "dstport": 443}},
 				}})
 			}
-		case "/sys/logout":
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": []any{map[string]any{"status": map[string]any{"code": 0}}}})
 		default:
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": request["id"], "result": []any{map[string]any{"status": map[string]any{"code": 0}}}})
 		}
@@ -127,7 +116,7 @@ func TestFortiAnalyzerSessionStatusAndTwoStepLogSearch(t *testing.T) {
 	if err := client.Close(); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}
-	if len(resources) != 6 {
+	if len(resources) != 6 || resources[5] != "/sys/logout" {
 		t.Fatalf("resources = %#v, want login, status, submit, two fetches, logout", resources)
 	}
 }
@@ -141,12 +130,15 @@ func TestFortiAnalyzerLogSearchRejectsUnsafeBounds(t *testing.T) {
 	}
 	defer client.Close()
 
-	for _, request := range []LogSearchRequest{
-		{Offset: -1},
-		{StartTime: time.Date(2026, 9, 21, 2, 0, 0, 0, time.UTC), EndTime: time.Date(2026, 9, 21, 1, 0, 0, 0, time.UTC)},
+	for _, tc := range []struct {
+		request LogSearchRequest
+		want    string
+	}{
+		{LogSearchRequest{ADOM: "test-adom-primary", Offset: -1}, "offset must not be negative"},
+		{LogSearchRequest{ADOM: "test-adom-primary", StartTime: time.Date(2026, 9, 21, 2, 0, 0, 0, time.UTC), EndTime: time.Date(2026, 9, 21, 1, 0, 0, 0, time.UTC)}, "before start time"},
 	} {
-		if _, err := client.SearchLogs(context.Background(), request); err == nil {
-			t.Fatalf("SearchLogs(%#v) error = nil", request)
+		if _, err := client.SearchLogs(t.Context(), tc.request); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("SearchLogs(%+v) = %v, want %q", tc.request, err, tc.want)
 		}
 	}
 }
@@ -169,13 +161,7 @@ func TestFortiAnalyzerAPIV3ReadUsesTopLevelParameters(t *testing.T) {
 		if token := r.URL.Query().Get("access_token"); token != "" {
 			t.Errorf("access_token query parameter = %q, want API key header only", token)
 		}
-		var request map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Errorf("decode request: %v", err)
-			return
-		}
-		params, _ := request["params"].([]any)
-		parameter, _ := params[0].(map[string]any)
+		request, parameter := decodeRPC(t, r)
 		if parameter["apiver"] != float64(3) || parameter["limit"] != float64(25) {
 			t.Errorf("API-v3 parameter envelope = %#v", parameter)
 		}
@@ -283,10 +269,11 @@ func TestNestedLogPageMetadata(t *testing.T) {
 		t.Fatalf("nested page: %+v", out)
 	}
 	empty := map[string]any{"payload": map[string]any{"items": []any{}}}
-	if _, _, done := logSearchState(empty); !done || countFromResult(empty) != 0 {
+	rows, _, _, _, _ := logPage(empty)
+	if _, _, done := logSearchState(empty); !done || len(rows) != 0 {
 		t.Fatal("empty page incomplete")
 	}
-	if taskID([]any{row}) != "" || countFromResult([]any{row}) != 1 {
+	if rows, _, _, _, _ := logPage([]any{row}); taskID([]any{row}) != "" || len(rows) != 1 {
 		t.Fatal("misread single row as metadata")
 	}
 }

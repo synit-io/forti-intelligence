@@ -6,9 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/synit-io/forti-intelligence/internal/config"
 	"github.com/synit-io/forti-intelligence/internal/fortinet"
-	"github.com/synit-io/forti-intelligence/internal/inventory"
 )
 
 // multiRouteManager serves the routing tables of several fixture devices.
@@ -21,7 +19,10 @@ func (m *multiRouteManager) ListRoutesBatch(_ context.Context, _ string, targets
 	result := make(map[string]fortinet.RouteBatchResult)
 	for _, target := range targets {
 		if device, ok := m.routed[target.Device]; ok {
-			result[target.Device] = fortinet.RouteBatchResult{Routes: device.Routes, StaticOK: true, PolicyOK: true, SDWANOK: true}
+			result[target.Device] = fortinet.RouteBatchResult{
+				Routes: device.Routes, PolicyRoutes: device.PolicyRoutes, SDWAN: device.SDWAN,
+				StaticOK: true, PolicyOK: true, SDWANOK: true,
+			}
 		}
 	}
 	return result, nil
@@ -57,14 +58,9 @@ func twoHopFixture(t *testing.T) *Service {
 		adoms:      []fortinet.ADOM{{Name: "test-adom-primary"}},
 		devices:    map[string][]fortinet.Device{"test-adom-primary": {branch, hub}},
 		interfaces: map[string][]fortinet.Interface{"test-adom-primary/branch": branch.Interfaces, "test-adom-primary/hub": hub.Interfaces},
-		live:       map[string]fortinet.ProxyResult{},
 	}
 	manager := &multiRouteManager{fakeManager: base, routed: map[string]fortinet.Device{"branch": branch, "hub": hub}}
-	cfg := config.Default()
-	cfg.Profiles = []config.ProfileConfig{{Name: "fmg", Product: config.ProductFortiManager, URL: "https://fmg.invalid", Username: "u", Password: "p", Default: true}}
-	store := inventory.NewStore(map[string]fortinet.Manager{"fmg": manager}, 0, 1)
-	store.Refresh(context.Background())
-	return New(cfg, store, map[string]fortinet.Manager{"fmg": manager}, nil)
+	return trafficRoutingService(t, map[string]fortinet.Manager{"fmg": manager})
 }
 
 func TestResolveRouteFollowsManagedPathToTheInternetEdge(t *testing.T) {

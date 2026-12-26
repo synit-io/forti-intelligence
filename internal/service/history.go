@@ -117,9 +117,6 @@ func (s *Service) InvestigateHistory(ctx context.Context, in InvestigateInput, s
 			return History{}, e
 		}
 	}
-	if _, _, err = s.resolveAnalyzerADOMField(in.LogProfile, in.LogADOM, "log_adom"); err != nil {
-		return History{}, err
-	}
 	h := History{Mode: "historical", LogProfile: in.LogProfile, LogADOM: in.LogADOM, Start: in.LogStart, End: in.LogEnd, Original: flow, InspectionType: inspection, Stop: "gap",
 		Note: "Hop order is supplied. Events within 60 seconds are candidates. Session IDs are device-local. Current inventory establishes identity only. Delivery is unverified."}
 	generation := s.deviceCachePrefix()

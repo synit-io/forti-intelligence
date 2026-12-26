@@ -2,7 +2,7 @@ package inventory
 
 import (
 	"context"
-	"strings"
+	"slices"
 	"sync"
 	"testing"
 
@@ -56,14 +56,8 @@ func TestRefreshKeepsEachADOMsRequestsTogether(t *testing.T) {
 	if len(snapshot.Devices) != 6 || len(snapshot.Errors) != 0 {
 		t.Fatalf("snapshot devices=%d errors=%#v", len(snapshot.Devices), snapshot.Errors)
 	}
-	// Collapse consecutive duplicates: every ADOM must appear as one block.
-	var blocks []string
-	for _, adom := range manager.calls {
-		if len(blocks) == 0 || blocks[len(blocks)-1] != adom {
-			blocks = append(blocks, adom)
-		}
-	}
-	if strings.Join(blocks, ",") != "test-adom-primary,test-adom-tenant-internal,test-adom-secondary" {
+	blocks := slices.Compact(slices.Clone(manager.calls))
+	if !slices.Equal(blocks, []string{"test-adom-primary", "test-adom-tenant-internal", "test-adom-secondary"}) {
 		t.Fatalf("ADOM call order = %v (blocks %v), want one contiguous block per ADOM", manager.calls, blocks)
 	}
 }

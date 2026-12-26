@@ -197,7 +197,9 @@ For structured diagnostics, pass `--log-json` or set `FORTI_INTELLIGENCE_LOG_JSO
 
 Server startup requires at least one FortiManager or FortiAnalyzer profile. A missing configuration or empty profile list exits with status 2. FortiAnalyzer-only deployments can serve log tools without a FortiManager inventory.
 
-Every `profiles` entry is an independent named connection. Add as many FortiManager (`product: fortimanager`) and FortiAnalyzer (`product: fortianalyzer`) profiles as needed. Profile names must be unique. For profile-specific tools, `default: true` is selected separately per product when a tool call does not specify `profile`; mark at most one profile of each product as the default. If none is marked, the first profile of that product is the default. `lookup_firewall_policy` is intentionally cross-profile when `profile` is omitted and searches all inventoried FortiManager profiles.
+Every `profiles` entry is an independent named connection. Add as many FortiManager (`product: fortimanager`) and FortiAnalyzer (`product: fortianalyzer`) profiles as needed. Profile names must be unique. Mark at most one default profile per product with `default: true`. Otherwise the first profile for that product is the default. Unscoped reads such as `get_fortimanager_status` use this default.
+
+For tools scoped to one FortiManager, supply `profile` when several managers could own the ADOM or device. Without it, the server selects the unique inventory match or falls back to the sole configured FortiManager. For `list_policy_objects`, the device can supply the ADOM, but the ADOM alone must identify the manager. `lookup_firewall_policy` is intentionally cross-profile when `profile` is omitted and searches all inventoried FortiManager profiles.
 
 **Set scope explicitly.** On either product, omitting `adoms` or setting `adoms: []` allows every ADOM the appliance account can access. To restrict a profile, use a nonempty list such as `adoms: ["test-adom-east"]`. Set the list separately on each profile.
 

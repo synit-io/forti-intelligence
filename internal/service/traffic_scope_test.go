@@ -66,22 +66,13 @@ func TestDNSMixedConnectedAndRoutedDestinations(t *testing.T) {
 	app = trafficRoutingService(t, map[string]fortinet.Manager{"fmg": manager})
 	app.resolver = &fakeDNSResolver{ips: []net.IPAddr{{IP: net.ParseIP("203.0.113.50")}, {IP: net.ParseIP("8.8.8.8")}}}
 	out := lookup(t, app, PolicyLookupInput{DestinationIP: "mixed.example", SourceInterface: "lan"})
-	if len(out.Decisions) != 2 {
-		t.Fatalf("decisions=%+v", out.Decisions)
-	}
-	for _, decision := range out.Decisions {
-		expected := 1
-		if decision.DestinationIP == "8.8.8.8" {
-			expected = 2
-		}
-		if decision.PolicyID != expected {
-			t.Fatalf("destination borrowed another egress: %+v", out.Decisions)
-		}
-	}
+	checkDestinationPolicies(t, out.Decisions, map[string]int{"203.0.113.50": 1, "8.8.8.8": 2})
 }
 
 func TestPolicyLookupSeparatesOverlappingVDOMs(t *testing.T) {
-	app, manager := lookupFixture(t, []fortinet.FirewallPolicy{lanToWAN(7, "accept", "ALL")}, nil, nil)
+	otherVDOM := lanToWAN(6, "deny", "ALL")
+	otherVDOM.VDOM = "blue"
+	app, manager := lookupFixture(t, []fortinet.FirewallPolicy{otherVDOM, lanToWAN(7, "accept", "ALL")}, nil, nil)
 	manager.devices["test-adom-primary"][0].VDOMs = []string{"root", "blue"}
 	manager.interfaces["test-adom-primary/fgt"] = append(manager.interfaces["test-adom-primary/fgt"],
 		fortinet.Interface{Name: "blue-lan", IP: "10.0.0.1/24", VDOM: "blue"},

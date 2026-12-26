@@ -113,12 +113,12 @@ func TestToolErrorsAreLoggedWithToolName(t *testing.T) {
 }
 
 func TestParseTimeRequiresExplicitTimezone(t *testing.T) {
-	if _, err := parseTime("2026-09-22 14:05:00"); err == nil {
-		t.Fatal("parseTime() accepted an unzoned timestamp")
+	if _, err := service.ParseLogTime("2026-09-22T14:05:00"); err == nil {
+		t.Fatal("service.ParseLogTime() accepted an unzoned timestamp")
 	}
-	parsed, err := parseTime("2026-09-22T14:05:00+02:00")
+	parsed, err := service.ParseLogTime("2026-09-22T14:05:00+02:00")
 	if err != nil || !parsed.Equal(time.Date(2026, 9, 22, 12, 5, 0, 0, time.UTC)) {
-		t.Fatalf("parseTime() = %v, %v; want RFC3339 timestamp", parsed, err)
+		t.Fatalf("service.ParseLogTime() = %v, %v; want RFC3339 timestamp", parsed, err)
 	}
 }
 

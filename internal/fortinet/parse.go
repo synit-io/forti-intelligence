@@ -67,23 +67,22 @@ func recordMaps(result any) []map[string]any {
 			return recordMaps(data)
 		}
 		// Some DVMDB endpoints return a map keyed by object name.
-		if _, hasName := typed["name"]; !hasName {
-			var records []map[string]any
-			allMaps := len(typed) > 0
-			for key, value := range typed {
-				record, ok := value.(map[string]any)
-				if !ok {
-					allMaps = false
-					break
+		if _, hasName := typed["name"]; !hasName && len(typed) > 0 {
+			for _, value := range typed {
+				if record, ok := value.(map[string]any); !ok || record == nil {
+					return []map[string]any{typed}
 				}
+			}
+			records := make([]map[string]any, 0, len(typed))
+			for key, value := range typed {
+				record := value.(map[string]any)
 				if _, ok := record["name"]; !ok {
+					record = maps.Clone(record)
 					record["name"] = key
 				}
 				records = append(records, record)
 			}
-			if allMaps {
-				return records
-			}
+			return records
 		}
 		return []map[string]any{typed}
 	default:
@@ -118,7 +117,7 @@ func validateUnpagedCollection(value any, path string) error {
 		if MoreRecords(row) {
 			return invalidResponse(path, "Incomplete collection. Check paging and scope")
 		}
-		nested := field(row, "data", "results", "payload", "items", "records")
+		nested := field(row, "data", "payload", "records", "results", "items", "response")
 		if nested == nil {
 			return nil
 		}
@@ -145,12 +144,14 @@ func validateTableData(result any, resource string) error {
 			return invalid
 		}
 		if _, status := envelope["status"].(map[string]any); status || envelope["url"] != nil {
-			value = field(envelope, "data", "payload", "results", "records", "items")
+			value = field(envelope, "data", "payload", "records", "results", "items")
 		} else if data, exists := envelope["data"]; exists {
 			value = data
 		}
 	}
-	switch rows := value.(type) {
+	// Check the same nested collection recordMaps will consume before it
+	// filters out non-object rows.
+	switch rows := dataFromResult(value).(type) {
 	case []any:
 		for _, row := range rows {
 			if record, ok := row.(map[string]any); !ok || len(record) == 0 {
@@ -503,16 +504,7 @@ func interfaceAddressValues(value any) []string {
 		}
 	}
 	walk(value)
-	seen := make(map[string]struct{}, len(values))
-	result := make([]string, 0, len(values))
-	for _, value := range values {
-		if _, exists := seen[value]; exists {
-			continue
-		}
-		seen[value] = struct{}{}
-		result = append(result, value)
-	}
-	return result
+	return uniqueNonEmptyStrings(values)
 }
 
 func interfaceNetwork(address, netmask string) string {
@@ -582,7 +574,7 @@ func (i Interface) ConnectedNetworks() []string {
 func interfaceNetworks(ip, netmask string, secondary, ipv6 []string) []string {
 	var networks []string
 	appendNetwork := func(value string, mask string) {
-		if network := interfaceNetwork(value, mask); network != "" && !containsInterfaceNetwork(networks, network) {
+		if network := interfaceNetwork(value, mask); network != "" && !slices.Contains(networks, network) {
 			networks = append(networks, network)
 		}
 	}
@@ -652,34 +644,7 @@ func interfaceMemberNames(value any) []string {
 		}
 	}
 	walk(value)
-	seen := make(map[string]struct{}, len(names))
-	result := make([]string, 0, len(names))
-	for _, name := range names {
-		name = strings.TrimSpace(name)
-		if name == "" {
-			continue
-		}
-		if _, exists := seen[name]; exists {
-			continue
-		}
-		seen[name] = struct{}{}
-		result = append(result, name)
-	}
-	return result
-}
-
-func applyInterfaceZones(interfaces []Interface, memberships []interfaceZoneMembership) {
-	for _, membership := range memberships {
-		for index := range interfaces {
-			if interfaces[index].Name == membership.Interface {
-				interfaces[index].Zone = membership.Zone
-			}
-		}
-	}
-}
-
-func containsInterfaceNetwork(values []string, want string) bool {
-	return slices.Contains(values, want)
+	return uniqueNonEmptyStrings(names)
 }
 
 func ipv6AddressStrings(value any) []string {
@@ -709,16 +674,7 @@ func ipv6AddressStrings(value any) []string {
 		}
 	}
 	walk(value)
-	seen := make(map[string]struct{}, len(result))
-	unique := make([]string, 0, len(result))
-	for _, item := range result {
-		if _, ok := seen[item]; ok {
-			continue
-		}
-		seen[item] = struct{}{}
-		unique = append(unique, item)
-	}
-	return unique
+	return uniqueNonEmptyStrings(result)
 }
 
 // parseRoutes reads FortiOS router/static or router/static6 records from the
@@ -964,15 +920,6 @@ func statusLabel(row map[string]any, keys ...string) (string, bool) {
 		label = value
 	}
 	return label, true
-}
-
-func firstNonEmptyString(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
 }
 
 func routeDestination(value, family string) string {
@@ -1299,7 +1246,6 @@ func parseServices(result any) []ServiceObject {
 			PortRange:      joinStrings(stringSlice(field(record, "portrange", "port-range", "port"))),
 			Members:        stringSlice(field(record, "member", "members")),
 			Type:           stringValueValue(field(record, "type")),
-			Raw:            record,
 		})
 	}
 	return objects
