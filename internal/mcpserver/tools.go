@@ -35,7 +35,7 @@ type investigateToolInput struct {
 	ADOM              string                `json:"adom,omitempty" jsonschema:"Limit candidates to one ADOM"`
 	Device            string                `json:"device,omitempty" jsonschema:"Limit candidates to one managed FortiGate"`
 	VDOM              string                `json:"vdom,omitempty" jsonschema:"Limit ownership, routing, policy and web-filter scope to this VDOM"`
-	URL               string                `json:"url,omitempty" jsonschema:"Optional hostname or URL for current mode (up to 4,096 bytes after trimming). Only local filter checks use the query."`
+	URL               string                `json:"url,omitempty" jsonschema:"Optional hostname or URL for current mode (up to 4,096 bytes after trimming). Invalid addresses leave routing evidence available. Local filters use the query."`
 	IncludeLogs       bool                  `json:"include_logs,omitempty" jsonschema:"Also submit a FortiAnalyzer traffic log search for this flow"`
 	LogProfile        string                `json:"log_profile,omitempty" jsonschema:"Required in historical mode and for local logs. Current log searches default to the configured analyzer."`
 	LogADOM           string                `json:"log_adom,omitempty" jsonschema:"FortiAnalyzer ADOM. Required in historical mode and for local logs. Omit for the single configured ADOM or root on unrestricted profiles. Required with multiple ADOMs."`

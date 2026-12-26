@@ -52,13 +52,11 @@
           },
           "url": {
             "description": "Original hostname or URL (up to 4,096 bytes after trimming). Include the query for local matching against static entries and rating overrides.",
-            "if": {
-              "pattern": "^[^/?#]*://"
-            },
-            "pattern": "^[\\s\\v\\x85   - \u2028\u2029  　]*([\\w!$-.:;=@\\[\\]~]+([/?#][\\S\\s]*|[\\s\\v\\x85   - \u2028\u2029  　]*))?$",
-            "then": {
-              "pattern": "^[\\s\\v\\x85   - \u2028\u2029  　]*[A-Za-z][A-Za-z0-9+.-]*://[\\w!$-.:;=@\\[\\]~]+([/?#][\\S\\s]*|[\\s\\v\\x85   - \u2028\u2029  　]*)$"
-            },
+            "examples": [
+              "intranet",
+              "https://example.test/docs",
+              "[2001:db8::1]:8443"
+            ],
             "type": "string"
           },
           "vdom": {
@@ -1397,14 +1395,12 @@
             "type": "boolean"
           },
           "url": {
-            "description": "Optional hostname or URL for current mode (up to 4,096 bytes after trimming). Only local filter checks use the query.",
-            "if": {
-              "pattern": "^[^/?#]*://"
-            },
-            "pattern": "^[\\s\\v\\x85   - \u2028\u2029  　]*([\\w!$-.:;=@\\[\\]~]+([/?#][\\S\\s]*|[\\s\\v\\x85   - \u2028\u2029  　]*))?$",
-            "then": {
-              "pattern": "^[\\s\\v\\x85   - \u2028\u2029  　]*[A-Za-z][A-Za-z0-9+.-]*://[\\w!$-.:;=@\\[\\]~]+([/?#][\\S\\s]*|[\\s\\v\\x85   - \u2028\u2029  　]*)$"
-            },
+            "description": "Optional hostname or URL for current mode (up to 4,096 bytes after trimming). Invalid addresses leave routing evidence available. Local filters use the query.",
+            "examples": [
+              "intranet",
+              "https://example.test/docs",
+              "[2001:db8::1]:8443"
+            ],
             "type": "string"
           },
           "vdom": {
@@ -1698,13 +1694,12 @@
           },
           "url": {
             "description": "Hostname or URL to rate (up to 4,096 bytes after trimming). Rating omits user information, query and fragment.",
-            "if": {
-              "pattern": "^[^/?#]*://"
-            },
-            "pattern": "^[\\s\\v\\x85   - \u2028\u2029  　]*[\\w!$-.:;=@\\[\\]~]+([/?#][\\S\\s]*|[\\s\\v\\x85   - \u2028\u2029  　]*)$",
-            "then": {
-              "pattern": "^[\\s\\v\\x85   - \u2028\u2029  　]*[A-Za-z][A-Za-z0-9+.-]*://[\\w!$-.:;=@\\[\\]~]+([/?#][\\S\\s]*|[\\s\\v\\x85   - \u2028\u2029  　]*)$"
-            },
+            "examples": [
+              "intranet",
+              "https://example.test/docs",
+              "[2001:db8::1]:8443"
+            ],
+            "minLength": 1,
             "type": "string"
           },
           "vdom": {

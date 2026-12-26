@@ -28,7 +28,7 @@ Trace a forwarded connection, check traffic to or from a firewall interface, or 
 | `include_return_path` | boolean | No | Trace inferred replies and evaluate reverse policy separately |
 | `per_hop_logs` | boolean | No | Search each verified hop instead of one source-side search |
 | `vdom` | string | No | Limit ownership, routing, policy and web-filter scope to this VDOM |
-| `url` | string | No | Optional hostname or URL for current mode (up to 4,096 bytes after trimming). Only local filter checks use the query. |
+| `url` | string | No | Optional hostname or URL for current mode (up to 4,096 bytes after trimming). Invalid addresses leave routing evidence available. Local filters use the query. |
 | `include_logs` | boolean | No | Also submit a FortiAnalyzer traffic log search for this flow |
 | `log_profile` | string | No | Required in historical mode and for local logs. Current log searches default to the configured analyzer. |
 | `log_adom` | string | No | Required in historical mode and for local logs. For current log searches, use the FortiAnalyzer ADOM. Omit for the single configured ADOM or root on unrestricted profiles. Required with multiple ADOMs. |
@@ -121,7 +121,7 @@ For each hop, compare `route.egress` with the candidate policies. Keep each inte
 
 In current mode, the server routes to `destination_ip`. It uses the optional [web address](rate_url.md) for a FortiGate category lookup and local filter checks without visiting the site. Rating uses only the host and escaped path. Local filtering keeps the query string. Avoid sensitive values in tool inputs.
 
-Omit `url` when you only have a path or query. An address that fails schema validation stops the call before routing starts. If rating fails after validation, the investigation still returns the available routing evidence.
+Omit `url` when you only have a path, query or fragment. If the address is invalid or too long, the investigation keeps available ownership, routing and policy evidence and reports the rating failure in `errors`. Compact results omit the rejected address from `flow.url`. A valid address stays in the compact flow, including its query string.
 
 `investigate_traffic` accepts a source, destination, protocol and ports, plus optional explicit scope and `url`. Its `hops` array joins route, policy, web-filter, warnings and errors for each traced hop and destination address. In the full view, top-level `policy` and `web_filter` duplicate the first hop's evidence when hops exist; a policy lookup without traced hops remains at top level. With `url`, the server rates once and reuses the category across scoped hop checks. A configured denial skips web filtering on that policy; its confidence and unresolved conditions still apply; an unresolved carrying policy returns candidate profiles with a warning. One hop's failure does not suppress other evidence.
 
