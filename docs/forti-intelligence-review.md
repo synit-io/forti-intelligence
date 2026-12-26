@@ -213,7 +213,7 @@ The [MCP comparison](../internal/mcpserver/admin_test.go) uses a fresh in-memory
 
 ## Release review for 5.0.0
 
-The [upgrade guide](configuration.md#upgrade-from-4x) covers the client changes. A major version reflects inventory paging, narrower history and receipt responses, stricter input checks and the removal of static `Authorization` overrides. The [registry manifest](../server.json) uses `5.0.0`. The proposed Git tag is `v5.0.0`.
+The [upgrade guide](configuration.md#upgrade-from-4x) covers the client changes. A major version reflects inventory paging, narrower history and receipt responses, stricter input checks and the removal of static `Authorization` overrides. The [v5.0.0 release](https://github.com/synit-io/forti-intelligence/releases/tag/v5.0.0) used [registry manifest version 5.0.0](https://github.com/synit-io/forti-intelligence/blob/v5.0.0/server.json).
 
 - [FortiManager reads](../internal/fortinet/fortimanager.go) verify device membership before ADOM-less route requests. Incomplete collections, invalid policy IDs and conflicting install targets stay unresolved.
 - [Forwarding tests](../internal/service/forwarding_test.go) cover independent egress for each destination and stopping at a failed downstream read. [Live comparisons](../internal/service/traffic_regression_test.go) reject conflicting scope and ambiguous IDs. Policy lists retain the source table.

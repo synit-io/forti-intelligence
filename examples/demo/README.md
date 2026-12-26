@@ -30,7 +30,7 @@ go test -v -count=1 ./examples/demo -run '^TestDemo$'
 
 ## Connect your MCP client
 
-Build the demo binary from the same checkout. For a reproducible 5.0.0 walkthrough, use the `v5.0.0` tag once published.
+Build the demo binary from the same checkout. For a reproducible walkthrough, use the `v5.0.1` tag.
 
 ```sh
 go build -o ./bin/forti-demo ./examples/demo
