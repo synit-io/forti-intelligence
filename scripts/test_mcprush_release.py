@@ -352,17 +352,22 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.deletes, [42])
         self.assertFalse(self.edits or self.summary.exists())
 
+    def assert_recovery_warning(self, asset_id):
+        self.pages = [[self.current]]
+        with patch("builtins.print") as warning:
+            m.recover(self.run)
+        warning.assert_called_once()
+        self.assertIn(f"::warning::Cannot verify temporary asset {asset_id} on release 2.",
+                      warning.call_args.args[0])
+
     def test_duplicate_temporary_name_does_not_authorize_recovery(self):
         other = self.add_asset(99, self.pending)
         self.upload.side_effect = subprocess.CalledProcessError(1, "gh")
         with self.assertRaises(subprocess.CalledProcessError):
             m.publish(self.event, self.tools)
-        self.pages = [[self.current]]
-        with patch("builtins.print") as warning:
-            m.recover(self.run)
+        self.assert_recovery_warning(99)
         self.assertFalse(self.deletes)
         self.assertEqual(self.current["assets"], [other])
-        self.assertIn("::warning::", warning.call_args.args[0])
 
     def test_interruption_before_upload_response_requires_manual_review(self):
         def interrupt():
@@ -371,18 +376,13 @@ class PublishTests(unittest.TestCase):
         self.hooks["upload"] = interrupt
         with self.assertRaises(KeyboardInterrupt):
             m.publish(self.event, self.tools)
-        self.pages = [[self.current]]
-        with patch("builtins.print") as warning:
-            m.recover(self.run)
+        self.assert_recovery_warning(42)
         self.assertFalse(self.deletes)
-        self.assertIn("asset 42", warning.call_args.args[0])
         self.assertFalse(self.edits or self.summary.exists())
 
     def test_recovery_preserves_replacement_with_copied_temporary_label(self):
         self.add_asset(99, self.pending, f"{self.pending} (asset 42)")
-        self.pages = [[self.current]]
-        with patch("builtins.print"):
-            m.recover(self.run)
+        self.assert_recovery_warning(99)
         self.assertFalse(self.deletes)
 
     def test_unexpected_upload_response_stops_before_labeling(self):
@@ -436,10 +436,33 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.deletes, [42])
         self.assertEqual(m.find_asset(self.current)["id"], 99)
 
-    def test_cleanup_stops_if_temporary_label_changes_between_retries(self):
+    def test_recovery_warns_if_temporary_label_changes_between_retries(self):
         item = self.add_asset(42, self.pending, f"{self.pending} (asset 42)")
         self.delete_failures = 1
         m.time.sleep.side_effect = lambda _: item.update(label="different")
-        m.cleanup(2, 42, self.pending)
+        self.assert_recovery_warning(42)
         self.assertEqual(self.deletes, [42])
         self.assertEqual(self.current["assets"], [item])
+
+    def test_recovery_warns_about_the_replacement_id_on_retry(self):
+        def replace(_):
+            self.current["assets"].clear()
+            self.add_asset(99, self.pending, f"{self.pending} (asset 42)")
+
+        self.add_asset(42, self.pending, f"{self.pending} (asset 42)")
+        self.delete_failures = 1
+        m.time.sleep.side_effect = replace
+        self.assert_recovery_warning(99)
+        self.assertEqual(self.deletes, [42])
+        self.assertEqual(m.find_asset(self.current, self.pending)["id"], 99)
+
+    def test_cleanup_ignores_missing_or_unrelated_temporary_uploads(self):
+        with patch("builtins.print") as warning:
+            m.cleanup(2, 42, self.pending)
+            self.add_asset(99, self.pending, owner="other-user")
+            self.add_asset(100, "mcprush-pending-2-51-1.json")
+            m.cleanup(2, 42, self.pending)
+            self.pages = [[self.current]]
+            m.recover(self.run)
+        warning.assert_not_called()
+        self.assertFalse(self.deletes)
