@@ -1166,9 +1166,14 @@ func (s *Store) viewLocked() Snapshot {
 
 // HasSnapshot reports whether a refresh has published inventory at least once.
 func (s *Store) HasSnapshot() bool {
+	return !s.GeneratedAt().IsZero()
+}
+
+// GeneratedAt returns the published timestamp without copying inventory rows.
+func (s *Store) GeneratedAt() time.Time {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return !s.snapshot.GeneratedAt.IsZero()
+	return s.snapshot.GeneratedAt
 }
 
 // Usable reports whether the published inventory can answer queries. The first

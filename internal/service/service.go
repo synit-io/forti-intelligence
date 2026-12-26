@@ -478,22 +478,36 @@ func (s *Service) ListFortiGates(ctx context.Context, profile, adom string, incl
 }
 
 func (s *Service) filterInventory(snapshot inventory.Snapshot, q InventoryQuery) (inventory.Snapshot, error) {
+	view, devices, err := s.scopeInventory(snapshot, q)
+	if err != nil {
+		return inventory.Snapshot{}, err
+	}
+	view.Devices = projectDevices(devices, q)
+	return view, nil
+}
+
+// Return scoped metadata and read-only device references separately so
+// paging can count all assignments but copy only the devices it returns.
+func (s *Service) scopeInventory(snapshot inventory.Snapshot, q InventoryQuery) (inventory.Snapshot, []*fortinet.Device, error) {
 	profile, adom := q.Profile, q.ADOM
-	includeInterfaces, includeRoutes, includeRaw := q.IncludeInterfaces, q.IncludeRoutes, q.IncludeRaw
 	stored := snapshot
+	devices := make([]*fortinet.Device, 0, len(snapshot.Devices))
 	{
 		filtered := snapshot
 		matchingProfiles := make(map[string]struct{})
 		type domain struct{ profile, adom string }
 		selected := make(map[domain]bool)
-		for _, device := range snapshot.Devices {
+		filtered.Devices = nil
+		for i := range snapshot.Devices {
+			device := &snapshot.Devices[i]
 			if (profile == "" || device.Profile == profile) && (adom == "" || device.ADOM == adom) && (q.Device == "" || device.Name == q.Device) && s.profileAllowsADOM(device.Profile, device.ADOM) {
+				devices = append(devices, device)
 				matchingProfiles[device.Profile] = struct{}{}
 				selected[domain{device.Profile, device.ADOM}] = true
 			}
 		}
 		if q.Device != "" && len(selected) == 0 {
-			return inventory.Snapshot{}, fmt.Errorf("device %q is not inventoried in the selected scope", q.Device)
+			return inventory.Snapshot{}, nil, fmt.Errorf("device %q is not inventoried in the selected scope", q.Device)
 		}
 		filtered.ADOMs = make([]inventory.ADOMRecord, 0, len(snapshot.ADOMs))
 		for _, record := range snapshot.ADOMs {
@@ -559,40 +573,41 @@ func (s *Service) filterInventory(snapshot inventory.Snapshot, q InventoryQuery)
 		}
 		snapshot = filtered
 	}
-	filteredDevices := make([]fortinet.Device, 0, len(snapshot.Devices))
-	for _, device := range snapshot.Devices {
-		if q.Device != "" && device.Name != q.Device || profile != "" && device.Profile != profile || adom != "" && device.ADOM != adom || !s.profileAllowsADOM(device.Profile, device.ADOM) {
-			continue
-		}
-		if !includeInterfaces {
-			device.Interfaces = nil
-		}
-		if !includeRoutes {
-			device.Routes = nil
-			device.PolicyRoutes = nil
-			device.SDWAN = nil
-		}
-		if !includeRaw {
-			stripDeviceRaw(&device)
-		}
-		filteredDevices = append(filteredDevices, device)
-	}
-	snapshot.Devices = filteredDevices
 	if profile != "" || adom != "" {
 		if !scopeKnown(stored, profile, adom) {
 			scope := profile
 			if adom != "" {
 				scope = profile + "/" + adom
 			}
-			return inventory.Snapshot{}, fmt.Errorf("no inventory record matches %q; check the profile and ADOM names, or run refresh_inventory", scope)
+			return inventory.Snapshot{}, nil, fmt.Errorf("no inventory record matches %q; check the profile and ADOM names, or run refresh_inventory", scope)
 		}
 	}
-	if !includeRaw {
+	if !q.IncludeRaw {
 		for index := range snapshot.ADOMs {
 			snapshot.ADOMs[index].ADOM.Raw = nil
 		}
 	}
-	return snapshot, nil
+	return snapshot, devices, nil
+}
+
+func projectDevices(rows []*fortinet.Device, q InventoryQuery) []fortinet.Device {
+	devices := make([]fortinet.Device, len(rows))
+	for i, row := range rows {
+		devices[i] = *row
+		device := &devices[i]
+		if !q.IncludeInterfaces {
+			device.Interfaces = nil
+		}
+		if !q.IncludeRoutes {
+			device.Routes = nil
+			device.PolicyRoutes = nil
+			device.SDWAN = nil
+		}
+		if !q.IncludeRaw {
+			stripDeviceRaw(device)
+		}
+	}
+	return devices
 }
 
 // scopeKnown reports whether the stored snapshot knows the requested profile

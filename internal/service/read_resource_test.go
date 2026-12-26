@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -105,6 +106,56 @@ func TestLivePolicyIDPreservesRPCInteger(t *testing.T) {
 		if got := livePolicyID(data); got == nil || *got != 7 {
 			t.Fatalf("livePolicyID(%v) = %v, want 7", number, got)
 		}
+	}
+}
+
+func TestInventoryPagesPreserveScopeAndAssignmentOrder(t *testing.T) {
+	const adom = "test-adom-fleet"
+	raw := map[string]any{"marker": "raw-only"}
+	snapshot := inventory.Snapshot{
+		ADOMs: []inventory.ADOMRecord{{Profile: "fmg", ADOM: fortinet.ADOM{Name: adom, Raw: raw}, Packages: []fortinet.PolicyPackage{
+			{Name: "first", Members: []fortinet.PackageMember{{Device: "a"}, {Device: "b"}, {Device: "c"}}},
+			{Name: "second", Members: []fortinet.PackageMember{{Device: "b"}}},
+		}}},
+		Devices: []fortinet.Device{
+			{Profile: "fmg", ADOM: adom, Name: "a", Groups: []string{"east", "all"}},
+			{Profile: "other", ADOM: adom, Name: "hidden", Groups: []string{"hidden"}},
+			{Profile: "fmg", ADOM: adom, Name: "b", Packages: []string{"second"}, Raw: raw,
+				Interfaces: []fortinet.Interface{{Name: "wan", Raw: raw}}, Routes: []fortinet.Route{{Raw: raw}}},
+			{Profile: "fmg", ADOM: adom, Name: "c"},
+		},
+	}
+	app := &Service{}
+	for _, limit := range []int{1, 2, 3, 5} {
+		q := InventoryQuery{Profile: "fmg", Limit: limit, IncludeInterfaces: true, IncludeRoutes: true}
+		var got []string
+		for {
+			page, err := app.PageInventory(snapshot, q, 0)
+			if err != nil || page.Totals["devices"] != 3 || !page.AssignmentsPaged {
+				t.Fatalf("limit %d, offset %d: totals=%v err=%v", limit, q.Offset, page.Totals, err)
+			}
+			encoded, err := json.Marshal(page)
+			if err != nil || strings.Contains(string(encoded), "raw-only") || strings.Contains(string(encoded), "hidden") {
+				t.Fatalf("unexpected page content at offset %d: %s", q.Offset, encoded)
+			}
+			for _, row := range page.Assignments {
+				got = append(got, row.Kind+"/"+row.Name+"/"+row.Member)
+			}
+			if page.Next == nil {
+				break
+			}
+			if page.Next.Offset <= q.Offset {
+				t.Fatal("cursor did not advance")
+			}
+			q = *page.Next
+		}
+		want := []string{"adom_package/first/", "package_member/first/a", "package_member/first/b", "package_member/first/c", "adom_package/second/", "package_member/second/b", "device_group/east/", "device_group/all/", "device_package/second/"}
+		if !slices.Equal(got, want) {
+			t.Errorf("limit %d: assignments = %v", limit, got)
+		}
+	}
+	if snapshot.Devices[2].Routes[0].Raw == nil || snapshot.Devices[2].Interfaces[0].Raw == nil || len(snapshot.ADOMs[0].Packages) != 2 {
+		t.Fatal("paging changed the source snapshot")
 	}
 }
 

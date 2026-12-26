@@ -898,7 +898,7 @@ func (s *Service) snapshotGeneratedAt() time.Time {
 	if s == nil || s.store == nil {
 		return time.Time{}
 	}
-	return s.store.Snapshot().GeneratedAt
+	return s.store.GeneratedAt()
 }
 
 // resolveAnalyzerADOMField names the caller's own field in the error, so an

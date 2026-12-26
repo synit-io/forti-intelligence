@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/synit-io/forti-intelligence/internal/fortinet"
 	"github.com/synit-io/forti-intelligence/internal/inventory"
 )
 
@@ -80,16 +81,16 @@ func (s *Service) PageInventory(snapshot inventory.Snapshot, q InventoryQuery, m
 		q.SnapshotAt, q.Offset = "", 0
 		return InventoryPage{Snapshot: inventory.Snapshot{GeneratedAt: snapshot.GeneratedAt}, RestartRequired: true, RestartReason: "The requested inventory snapshot is no longer current. Discard earlier pages and restart with next.", Next: &q}, nil
 	}
-	view, err := s.filterInventory(snapshot, q)
+	view, selected, err := s.scopeInventory(snapshot, q)
 	if err != nil {
 		return InventoryPage{}, err
 	}
-	totals := map[string]int{"devices": len(view.Devices), "profiles": len(view.Profiles), "adoms": len(view.ADOMs), "errors": len(view.Errors), "unavailable_devices": len(view.UnavailableDevices)}
+	totals := map[string]int{"devices": len(selected), "profiles": len(view.Profiles), "adoms": len(view.ADOMs), "errors": len(view.Errors), "unavailable_devices": len(view.UnavailableDevices)}
 	rows := 0
 	for _, n := range totals {
 		rows = max(rows, n)
 	}
-	assignments, total := pageAssignments(&view, q.Offset, q.Limit)
+	assignments, total := pageAssignments(&view, selected, q.Offset, q.Limit)
 	totals["assignments"] = total
 	split := total > q.Limit
 	if split {
@@ -98,9 +99,19 @@ func (s *Service) PageInventory(snapshot inventory.Snapshot, q InventoryQuery, m
 	if q.Offset > rows {
 		return InventoryPage{}, fmt.Errorf("offset exceeds the scoped inventory. Restart at offset 0")
 	}
+	// Smaller retries are prefixes of this window. Strip raw data only once
+	// and avoid copying interfaces and routes from devices on other pages.
+	devices := projectDevices(inventoryWindow(selected, q.Offset, q.Limit), q)
+	if split {
+		for i := range devices {
+			devices[i].Groups = nil
+			devices[i].Packages = nil
+			devices[i].PackageTargets = nil
+		}
+	}
 	for limit := q.Limit; ; limit = max(1, limit/2) {
 		page := InventoryPage{Snapshot: view, Totals: totals, Limit: limit, Offset: q.Offset, AssignmentsPaged: split}
-		page.Devices = inventoryWindow(view.Devices, q.Offset, limit)
+		page.Devices = inventoryWindow(devices, 0, limit)
 		page.Returned = len(page.Devices)
 		page.ADOMs = inventoryWindow(view.ADOMs, q.Offset, limit)
 		page.Profiles = inventoryWindow(view.Profiles, q.Offset, limit)
@@ -130,26 +141,27 @@ func inventoryWindow[T any](items []T, offset, limit int) []T {
 	if offset >= len(items) {
 		return nil
 	}
-	return items[offset : offset+min(limit, len(items)-offset)]
+	end := offset + min(limit, len(items)-offset)
+	return items[offset:end:end]
 }
 
 // Keep small results in their original shape. When a single package or
 // device can dominate a page, move the nested lists to a scoped stream.
 // Only collect this window, without copying all members or modifying the store.
-func pageAssignments(view *inventory.Snapshot, offset, limit int) ([]inventoryAssignment, int) {
+func pageAssignments(view *inventory.Snapshot, devices []*fortinet.Device, offset, limit int) ([]inventoryAssignment, int) {
 	total := 0
 	for _, domain := range view.ADOMs {
 		for _, pkg := range domain.Packages {
 			total += 1 + len(pkg.Members)
 		}
 	}
-	for _, d := range view.Devices {
+	for _, d := range devices {
 		total += len(d.Groups) + len(d.Packages) + len(d.PackageTargets)
 	}
 	if total <= limit {
 		return nil, total
 	}
-	var rows []inventoryAssignment
+	rows := make([]inventoryAssignment, 0, min(limit, max(0, total-offset)))
 	skip := offset
 	add := func(row inventoryAssignment) {
 		if skip > 0 {
@@ -163,17 +175,27 @@ func pageAssignments(view *inventory.Snapshot, offset, limit int) ([]inventoryAs
 	for i, domain := range view.ADOMs {
 		view.ADOMs[i].Packages = nil
 		for _, pkg := range domain.Packages {
+			if len(rows) == limit {
+				break
+			}
+			if n := 1 + len(pkg.Members); skip >= n {
+				skip -= n
+				continue
+			}
 			add(inventoryAssignment{Profile: domain.Profile, ADOM: domain.ADOM.Name, Kind: "adom_package", Name: pkg.Name, Type: pkg.Type, OID: pkg.OID})
-			for _, member := range pkg.Members {
+			members := inventoryWindow(pkg.Members, skip, limit-len(rows))
+			skip = 0
+			for _, member := range members {
 				add(inventoryAssignment{Profile: domain.Profile, ADOM: domain.ADOM.Name, Kind: "package_member", Name: pkg.Name, Member: member.Device, VDOM: member.VDOM})
 			}
 		}
 	}
-	for i, d := range view.Devices {
-		view.Devices[i].Groups = nil
-		view.Devices[i].Packages = nil
-		view.Devices[i].PackageTargets = nil
+	for _, d := range devices {
 		if len(rows) == limit {
+			break
+		}
+		if n := len(d.Groups) + len(d.Packages) + len(d.PackageTargets); skip >= n {
+			skip -= n
 			continue
 		}
 		for _, name := range d.Groups {
